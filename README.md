@@ -1,0 +1,74 @@
+# zl-gateway
+
+Gateway lưu tin Zalo của một tài khoản cá nhân vào Postgres, rồi cho các ứng dụng được cấp key tra cứu qua API. Kèm theo là các job chạy định kỳ: bản tin sáng, báo tin gấp, bot hỏi đáp trên Telegram, báo cáo lên Google Sheets. Phạm vi và quyết định v1 nằm trong [spec v1](docs/specs/2026-12-07-zl-gateway-v1.md). Cài cho tài khoản của bạn: [docs/cai-dat-cho-nguoi-moi.md](docs/cai-dat-cho-nguoi-moi.md).
+
+> **Đọc trước khi dùng.** Gateway nghe Zalo qua [zca-js](https://github.com/RFS-ADRENO/zca-js), một thư viện không chính thức. Zalo không hỗ trợ cách này và có thể khoá tài khoản. Tin nhắn là dữ liệu cá nhân của bạn và của người nhắn cho bạn: tự lo chỗ lưu, quyền đọc và thời gian giữ. Gửi tin mặc định tắt (`SEND_MODE=off`).
+
+```sh
+pnpm install
+cp .env.example .env
+pnpm dev
+```
+
+Trạng thái hiện tại: đã có listener, đăng nhập QR, báo qua Telegram, API đọc, webhook, sự kiện chung, nháp trả lời kèm hình và file. Gửi tin chỉ qua nút Gửi của nháp, khi gateway đặt `SEND_MODE=approve`.
+
+## Chạy trên Coolify
+
+Đặt restart policy là `unless-stopped`. Khi Zalo từ chối đăng nhập, tiến trình ghi `accounts.status = 'need_qr'`, báo động rồi đứng chờ, không tự thoát. Đừng thêm healthcheck hay script khởi động lại container ở trạng thái này, vì mỗi lần khởi động là một lần đăng nhập Zalo nữa. Giới hạn 60 giây giữa hai lần đăng nhập chỉ tính trong một tiến trình, nên khởi động lại liên tục sẽ vượt qua giới hạn đó.
+
+Daemon giữ khoá Postgres `zalo_gateway_zalo_api` suốt thời gian chạy. Muốn chạy `node dist/cli.js sync:directory --force` thì dừng daemon trước.
+
+## Đăng nhập Zalo bằng QR
+
+Cần `TELEGRAM_BOT_TOKEN` và `TELEGRAM_CHAT_ID`. Khi mất phiên, bot nhắn cho bạn, còn mã QR chỉ được tạo khi bạn chạy lệnh này trong container:
+
+```sh
+node dist/cli.js login:qr
+```
+
+Daemon đang chạy thì lệnh chỉ ghi yêu cầu rồi thoát, và daemon gửi ảnh QR qua Telegram trong khoảng 30 giây (thêm tối đa một phút nếu vừa có lần đăng nhập trước đó). Daemon không chạy thì lệnh tự gửi QR và chờ bạn quét. Mã hết hạn được thay mã mới tối đa 5 lần.
+
+Phiên được mã hoá bằng `SESSION_ENC_KEY` rồi lưu trong database. Đổi khoá này thì phải quét lại. `ZALO_CREDENTIALS_FILE` chỉ dùng khi chạy thử: còn đặt biến đó thì lần khởi động sau vẫn đọc file, không đọc phiên vừa quét.
+
+## API và key
+
+API nghe ở `API_HOST:API_PORT`, chạy chung tiến trình với listener. `GET /healthz` không cần key. Mọi đường `/v1` cần header `Authorization: Bearer <key>`.
+
+Tạo key trong container. Key chỉ hiện một lần, database chỉ giữ mã băm:
+
+```sh
+node dist/cli.js key:create --name bao-cao --tags khach-hang,noi-bo
+```
+
+Quyền thêm khi tạo key: `--tasks` (đọc và ghi việc), `--tasks-read` (chỉ đọc việc), `--outbox` (nháp tin, bấm Gửi). Nút Gửi chỉ gửi thật khi gateway đặt `SEND_MODE=approve`; mặc định `off` thì trả 409 `send_disabled` (ADR-001 mục 6). `--events` (phát sự kiện), `--events-read` (đọc sự kiện, đăng ký webhook sự kiện); `--all` không tự bật hai quyền này. Key đang dùng cần thêm quyền thì `key:grant --name <app> --events` (không đổi giá trị key, không tắt quyền nào).
+
+Các lệnh còn lại: `key:list`, `key:grant`, `key:revoke`, `tag:list`, `tag:add`, `tag:remove`, `tag:rule:add`, `tag:apply-rules`, `alias:add`. Gõ `node dist/cli.js` để xem tham số.
+
+### Bảng route
+
+Chi tiết từng route, tham số và mã lỗi ở [`openapi.yaml`](openapi.yaml).
+
+| Route | Quyền | Việc |
+|---|---|---|
+| `GET /healthz` | không cần key | trạng thái listener và DB |
+| `GET /v1/threads`, `GET /v1/threads/{id}` | đọc | danh sách cuộc chat, một cuộc chat kèm thành viên |
+| `GET /v1/threads/{id}/messages`, `GET /v1/messages` | đọc | tin theo thời gian; mỗi tin có trường `file` |
+| `GET /v1/messages/{msg_id}/file` | đọc | tải file, hình khách gửi (gateway tải hộ từ Zalo, không lưu, tối đa 25 MB) |
+| `GET /v1/search` | đọc | tìm tin theo từ khoá |
+| `GET /v1/people`, `GET /v1/people/{uid}` | đọc | người trong các cuộc chat thuộc phạm vi |
+| `POST`, `GET /v1/webhooks`; `DELETE /v1/webhooks/{id}` | đọc (`--events-read` cho loại khác `message.created`) | đăng ký, xem, xoá webhook |
+| `GET`, `POST /v1/tasks`; `PATCH /v1/tasks/{id}` | `--tasks-read` / `--tasks` | việc cần theo dõi |
+| `GET`, `POST /v1/outbox`; `GET`, `PATCH /v1/outbox/{id}` | `--outbox` | nháp trả lời (chữ được rỗng nếu có file) |
+| `POST /v1/outbox/{id}/files`; `DELETE /v1/outbox/{id}/files/{file_id}` | `--outbox` | thêm, bỏ hình hay file của nháp (tối đa 5 file, 20 MB mỗi file, 25 MB tổng) |
+| `POST /v1/outbox/{id}/reject` | `--outbox` | bỏ nháp |
+| `POST /v1/outbox/{id}/send` | `--outbox` | gửi thật, chỉ khi `SEND_MODE=approve`, body `{"confirm": true}`, luôn do người bấm |
+| `POST /v1/events` | `--events` | job phát sự kiện |
+| `GET /v1/events`, `GET /v1/events/{id}` | `--events-read` | đọc sự kiện |
+
+Đọc tin mới theo kiểu nối tiếp: lưu `last_cursor` của lần đọc trước rồi gửi lại qua `cursor`. Còn `next_cursor` là `null` khi đã hết trang.
+
+Webhook được ký bằng header `X-ZG-Signature: sha256=<HMAC của thân request>`. Hàng đợi nằm trong bộ nhớ, nên tiến trình khởi động lại thì tin đang chờ gửi bị mất. Bên nhận đọc bù qua `GET /v1/messages`.
+
+## Giấy phép
+
+[MIT](LICENSE). Phần mềm được cung cấp nguyên trạng, không bảo hành. Bạn tự chịu rủi ro khi dùng zca-js với tài khoản Zalo của mình.

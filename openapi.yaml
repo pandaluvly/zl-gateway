@@ -1,0 +1,1369 @@
+openapi: 3.1.0
+info:
+  title: zl-gateway API
+  version: 1.0.0
+  summary: API tra cứu tin nhắn Zalo đã lưu, kèm việc cần theo dõi (`/v1/tasks`), nháp trả lời (`/v1/outbox`) và sự kiện chung (`/v1/events`).
+  description: |
+    Hợp đồng của API `/v1` và `/healthz`. Nguồn thật là code (`src/api/routes.ts`, `src/api/server.ts`);
+    test `src/api/openapi.test.ts` đối chiếu danh sách đường và tham số query với route Fastify đã đăng ký.
+
+    Quy ước chung:
+    - Mọi đường `/v1/*` cần header `Authorization: Bearer zg_<43 ký tự>`. `/healthz` không cần key.
+    - Key chỉ thấy thread trong phạm vi của nó. Thread ngoài phạm vi trả 404 giống hệt thread không tồn tại.
+    - Query param lạ bị từ chối (400), không bị bỏ qua lặng lẽ.
+    - Phân trang theo cursor: `next_cursor` là null khi hết trang. Chuỗi cursor là mờ, đừng tự dựng.
+    - `GET /v1/tasks` cần quyền đọc việc (`key:create --tasks-read`) hoặc quyền ghi (`--tasks`, đã gồm đọc); `POST`/`PATCH /v1/tasks` cần quyền ghi. Key khác nhận 403 `forbidden`, kể cả khi body sai dạng.
+    - `/v1/outbox` cần quyền nháp (`key:create --outbox`). Nháp và tệp kèm chỉ nằm trong DB gateway; byte tệp kèm bị xoá 7 ngày sau khi nháp xong (gửi, bỏ, hỏng) hoặc 30 ngày nếu nháp còn treo.
+    - `GET /v1/messages/{msg_id}/file` chỉ cần key đọc thường; gateway tải hộ từ máy chủ file của Zalo, không lưu lại.
+    - Gửi thật (`POST /v1/outbox/{id}/send`) chỉ chạy khi gateway đặt `SEND_MODE=approve`. Mặc định `off`: mọi lần gửi trả 409 `send_disabled`, nháp giữ nguyên.
+    - `POST /v1/events` cần quyền phát (`key:create --events`); `GET /v1/events*` và đăng ký webhook loại khác `message.created` cần quyền đọc (`--events-read`). `--all` không tự bật hai quyền này.
+servers:
+  - url: http://localhost:8790
+    description: Gateway chạy trên máy này. Thực tế thay bằng địa chỉ gateway đang nghe (vd IP tailnet); trong mạng Docker dùng tên dịch vụ.
+security:
+  - bearerAuth: []
+tags:
+  - name: threads
+  - name: messages
+  - name: people
+  - name: webhooks
+  - name: tasks
+  - name: outbox
+  - name: events
+  - name: health
+paths:
+  /healthz:
+    get:
+      tags: [health]
+      operationId: healthz
+      summary: Tình trạng listener và DB
+      security: []
+      responses:
+        "200":
+          description: DB truy vấn được.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+        "503":
+          description: DB không truy vấn được.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Health"
+  /v1/threads:
+    get:
+      tags: [threads]
+      operationId: listThreads
+      summary: Danh sách thread trong phạm vi key
+      description: Xếp theo thời điểm tạo (không đổi) rồi theo id, nên tin mới đến không làm lệch trang.
+      parameters:
+        - name: tag
+          in: query
+          description: Chỉ thread có nhãn này.
+          schema: { $ref: "#/components/schemas/Text" }
+        - name: type
+          in: query
+          schema: { type: string, enum: [group, user] }
+        - name: q
+          in: query
+          description: Chuỗi con trong tên thread, không phân biệt hoa thường và dấu. `%` và `_` là ký tự thường.
+          schema: { $ref: "#/components/schemas/Text" }
+        - $ref: "#/components/parameters/Limit200"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Một trang thread.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ThreadPage"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/threads/{id}:
+    get:
+      tags: [threads]
+      operationId: getThread
+      summary: Một thread kèm thành viên và nhãn
+      parameters:
+        - $ref: "#/components/parameters/ThreadId"
+      responses:
+        "200":
+          description: Thread trong phạm vi.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ThreadDetail"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/threads/{id}/messages:
+    get:
+      tags: [messages]
+      operationId: listThreadMessages
+      summary: Tin của một thread, tăng dần theo (ts, id)
+      parameters:
+        - $ref: "#/components/parameters/ThreadId"
+        - name: since
+          in: query
+          description: Chỉ tin có `ts` >= mốc này.
+          schema: { $ref: "#/components/schemas/Timestamp" }
+        - name: until
+          in: query
+          description: Chỉ tin có `ts` < mốc này.
+          schema: { $ref: "#/components/schemas/Timestamp" }
+        - $ref: "#/components/parameters/Limit500"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Include"
+      responses:
+        "200":
+          description: Một trang tin.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessagePage"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/messages:
+    get:
+      tags: [messages]
+      operationId: listMessages
+      summary: Luồng tin theo thời gian qua mọi thread trong phạm vi
+      description: |
+        Tăng dần theo (ts, id). Đọc tiếp từ chỗ dừng bằng `last_cursor` của lần đọc trước:
+        `last_cursor` là cursor của tin cuối trang (hoặc cursor đã gửi nếu trang rỗng), nên vẫn dùng được khi `next_cursor` là null.
+        Route này không nhận `until`.
+      parameters:
+        - name: tag
+          in: query
+          description: Chỉ thread có nhãn này.
+          schema: { $ref: "#/components/schemas/Text" }
+        - name: sender
+          in: query
+          description: Chỉ tin của người gửi có uid này (uid số). Vẫn trong phạm vi key; cursor không đổi.
+          schema: { type: string, pattern: "^\\d{1,30}$" }
+        - name: since
+          in: query
+          description: Chỉ tin có `ts` >= mốc này.
+          schema: { $ref: "#/components/schemas/Timestamp" }
+        - $ref: "#/components/parameters/Limit500"
+        - $ref: "#/components/parameters/Cursor"
+        - $ref: "#/components/parameters/Include"
+      responses:
+        "200":
+          description: Một trang tin.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessagePage"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/messages/{msg_id}/file:
+    get:
+      tags: [messages]
+      operationId: downloadMessageFile
+      summary: Tải file hoặc hình khách gửi trong một tin
+      description: |
+        Gateway tải byte từ máy chủ file của Zalo rồi trả thẳng cho app; không lưu lại. Chỉ tin ảnh (`chat.photo`)
+        và tin file (`share.file`) chưa thu hồi; tin khác trả 404 `no_file`. Trường `file` của tin trong danh sách cho biết
+        tin có file tải được hay không. Tin ngoài phạm vi key trả 404 `not_found` như tin không tồn tại.
+        Trần 25 MB (413 `file_too_large`), chờ tối đa 30 giây (504 `file_timeout`). Link không thuộc máy chủ Zalo,
+        không phải https, chuyển hướng sang máy chủ lạ, hay Zalo trả lỗi (link hết hạn): 502 `file_unavailable`.
+      parameters:
+        - name: msg_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: |
+            Byte của file. `Content-Type` lấy từ Zalo (loại chung chung thì nhận diện theo byte đầu),
+            `Content-Disposition: attachment; filename*=UTF-8''<tên>` (tên file gốc, ảnh thì `<msg_id>.<đuôi>`),
+            `Cache-Control: no-store`.
+          content:
+            application/octet-stream:
+              schema: { type: string, contentMediaType: application/octet-stream }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: Tin không tồn tại hoặc ngoài phạm vi (`not_found`), hoặc tin không có file tải được (`no_file`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: File lớn hơn 25 MB (`file_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502":
+          description: Không lấy được file từ Zalo (`file_unavailable`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "504":
+          description: Máy chủ file của Zalo không trả trong 30 giây (`file_timeout`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /v1/search:
+    get:
+      tags: [messages]
+      operationId: searchMessages
+      summary: Tìm toàn văn (có hoặc không dấu) trong tin của phạm vi key
+      description: Mới nhất trước. Không phân trang bằng cursor; chỉ lấy tối đa `limit` kết quả.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 2, maxLength: 200 }
+        - name: tag
+          in: query
+          schema: { $ref: "#/components/schemas/Text" }
+        - name: thread
+          in: query
+          description: Id thread.
+          schema: { $ref: "#/components/schemas/Text" }
+        - name: sender
+          in: query
+          description: uid người gửi.
+          schema: { $ref: "#/components/schemas/Text" }
+        - name: from
+          in: query
+          description: Chỉ tin có `ts` >= mốc này.
+          schema: { $ref: "#/components/schemas/Timestamp" }
+        - name: to
+          in: query
+          description: Chỉ tin có `ts` < mốc này.
+          schema: { $ref: "#/components/schemas/Timestamp" }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - $ref: "#/components/parameters/Include"
+      responses:
+        "200":
+          description: Kết quả tìm kiếm.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/MessageList"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/people:
+    get:
+      tags: [people]
+      operationId: listPeople
+      summary: Người là thành viên hoặc đã gửi tin trong thread thuộc phạm vi key
+      description: Xếp theo uid.
+      parameters:
+        - name: q
+          in: query
+          description: Chuỗi con trong tên hiển thị, tên Zalo hoặc bí danh; không phân biệt hoa thường và dấu.
+          schema: { $ref: "#/components/schemas/Text" }
+        - $ref: "#/components/parameters/Limit200"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Một trang người.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PersonPage"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/people/{uid}:
+    get:
+      tags: [people]
+      operationId: getPerson
+      summary: Một người trong phạm vi key
+      parameters:
+        - name: uid
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Người có mặt trong phạm vi.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Person"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/webhooks:
+    get:
+      tags: [webhooks]
+      operationId: listWebhooks
+      summary: Webhook do chính key này tạo
+      description: Không trả `secret`.
+      responses:
+        "200":
+          description: Danh sách webhook.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items: { $ref: "#/components/schemas/Webhook" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    post:
+      tags: [webhooks]
+      operationId: createWebhook
+      summary: Đăng ký webhook nhận `message.created` và/hoặc sự kiện chung
+      description: |
+        URL chỉ được trỏ tới địa chỉ nội bộ (tailnet, mạng docker); địa chỉ public, loopback và metadata bị chặn.
+        `secret` chỉ hiện đúng một lần trong phản hồi này.
+
+        `events` mặc định `["message.created"]`. Đăng ký loại khác cần quyền `--events-read`, không có thì 403.
+        Thân gửi: tin là `{"event_type": "message.created", "event": "message.created", "message": {...}}`;
+        sự kiện là `{"event_type": "<type>", "event": {...Event}}`. Sự kiện có thread chỉ tới khi thread trong phạm vi key
+        và khớp `thread_filter`; sự kiện không có thread chỉ tới webhook của key phạm vi "tất cả".
+
+        Mỗi lần gửi (kể cả lần thử lại) ký lại với timestamp mới, gửi cả hai bộ header:
+        - cũ: `x-zg-signature: sha256=<hex hmac-sha256(secret, thân)>`, `x-zg-timestamp` (giây Unix);
+        - V2: `X-Webhook-Timestamp` (giây Unix), `X-Webhook-Signature-V2: <hex hmac-sha256(secret, "<timestamp>.<thân>")>`;
+        - `X-Request-ID`: `evt-<id>` cho sự kiện, `msg-<msg_id>` cho tin.
+        Thử lại sau 1s, 5s, 30s. Hàng đợi trong bộ nhớ: gateway restart thì đọc bù bằng `GET /v1/events?after=`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/WebhookCreate"
+      responses:
+        "201":
+          description: Đã tạo.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/WebhookCreated"
+        "400":
+          description: Body sai hình dạng (`invalid_request`) hoặc URL bị chặn (`invalid_webhook_url`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/webhooks/{id}:
+    delete:
+      tags: [webhooks]
+      operationId: deleteWebhook
+      summary: Xoá webhook của chính key này
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: "^\\d{1,18}$" }
+      responses:
+        "204":
+          description: Đã xoá.
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404":
+          description: Không có webhook này, id sai dạng, hoặc webhook của key khác.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/tasks:
+    get:
+      tags: [tasks]
+      operationId: listTasks
+      summary: Việc và hẹn của các thread trong phạm vi key, cộng việc tự thêm (manual)
+      description: |
+        Cần quyền `tasks`. Xếp theo thời điểm tạo rồi theo id. `tag` chỉ giữ thread có nhãn đó (giao với phạm vi key).
+        Việc `source=manual` không gắn thread (`thread_id`, `thread_name` là null); mọi key có quyền `tasks` đều thấy, và bộ lọc `tag` loại chúng.
+        `due_date` và `snooze_until` là ngày `YYYY-MM-DD`.
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [open, done, snoozed, dismissed] }
+        - name: tag
+          in: query
+          description: Chỉ việc của thread có nhãn này.
+          schema: { $ref: "#/components/schemas/Text" }
+        - name: kind
+          in: query
+          schema: { type: string, enum: [task, event] }
+        - name: source
+          in: query
+          description: "`zalo` là việc của một thread; `manual` là việc tự thêm, không có thread."
+          schema: { type: string, enum: [zalo, manual] }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 200 }
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: Một trang việc.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskPage"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    post:
+      tags: [tasks]
+      operationId: createTasks
+      summary: Ghi một lô việc hoặc hẹn
+      description: |
+        Cần quyền `tasks`. Cả lô nằm trong một transaction: có thread ngoài phạm vi (hoặc không tồn tại) thì 404 cho cả lô và không ghi gì.
+        Việc trùng `(thread_id, fingerprint)` không tạo mới, trả id có sẵn với `created: false`; việc `manual` trùng `fingerprint` (duy nhất trong mọi việc manual) cũng vậy. Kết quả theo đúng thứ tự `items`.
+        `source` mặc định `zalo` và bắt buộc có `thread_id`; `source=manual` không được có `thread_id` (400 `invalid_request` nếu sai). Việc manual không kiểm thread.
+        `kind=event` bắt buộc `event_start`; `event_end` không được trước `event_start`; `kind=task` không nhận `event_start`/`event_end`.
+        `text` là chữ viết lại, không phải nguyên văn tin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TaskCreate"
+      responses:
+        "200":
+          description: Đã xử lý cả lô.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TaskCreated"
+        "400":
+          description: Body sai hình dạng hoặc vi phạm luật `kind`/`event_*` (`invalid_request`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/tasks/{id}:
+    patch:
+      tags: [tasks]
+      operationId: updateTask
+      summary: Đổi trạng thái hoặc gắn sự kiện lịch cho một việc
+      description: |
+        Cần quyền `tasks`. Việc không có, id sai dạng, hoặc của thread ngoài phạm vi: 404. Việc manual (không có thread) luôn thấy được.
+        Sang `done`/`dismissed` thì `closed_at` = thời điểm đầu tiên việc bị đóng; sang `open`/`snoozed` thì `closed_at` = null.
+        `status=snoozed` bắt buộc `snooze_until`; `snooze_until` chỉ hợp lệ khi việc đang (hoặc sẽ) ở `snoozed`.
+        Sang `open` xoá `done_by` (trừ khi gửi kèm `done_by`).
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, pattern: "^\\d{1,18}$" }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/TaskPatch"
+      responses:
+        "200":
+          description: Việc sau khi đổi.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Task"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/outbox:
+    get:
+      tags: [outbox]
+      operationId: listDrafts
+      summary: Nháp tin của các thread trong phạm vi key, mới nhất trước
+      description: Cần quyền `outbox`. Không phân trang; tối đa `limit` nháp.
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [draft, approved, sent, rejected, failed] }
+        - name: thread_id
+          in: query
+          schema: { $ref: "#/components/schemas/Text" }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        "200":
+          description: Danh sách nháp.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DraftList"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    post:
+      tags: [outbox]
+      operationId: createDraft
+      summary: Tạo một nháp trả lời
+      description: |
+        Cần quyền `outbox`. Thread phải nằm trong phạm vi key, không thì 404. `text` được bỏ khoảng trắng đầu cuối
+        và được rỗng (nháp chỉ gửi file: thêm file bằng `POST /v1/outbox/{id}/files`). Tạo nháp không gửi gì lên Zalo.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DraftCreate"
+      responses:
+        "201":
+          description: Nháp mới (`status=draft`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Draft"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/outbox/{id}:
+    get:
+      tags: [outbox]
+      operationId: getDraft
+      summary: Một nháp
+      parameters:
+        - $ref: "#/components/parameters/DraftId"
+      responses:
+        "200":
+          description: Nháp.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Draft"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    patch:
+      tags: [outbox]
+      operationId: updateDraft
+      summary: Sửa chữ của nháp
+      description: Chỉ khi nháp còn `draft`, không thì 409 `invalid_state`. Luật `text` như khi tạo.
+      parameters:
+        - $ref: "#/components/parameters/DraftId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DraftPatch"
+      responses:
+        "200":
+          description: Nháp sau khi sửa.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Draft"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/outbox/{id}/reject:
+    post:
+      tags: [outbox]
+      operationId: rejectDraft
+      summary: Bỏ nháp
+      description: "`draft` hoặc `approved` thành `rejected`; trạng thái khác thì 409 `invalid_state`."
+      parameters:
+        - $ref: "#/components/parameters/DraftId"
+      responses:
+        "200":
+          description: Nháp đã bỏ.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Draft"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/outbox/{id}/files:
+    post:
+      tags: [outbox]
+      operationId: addDraftFile
+      summary: Thêm một hình hoặc file vào nháp
+      description: |
+        Cần quyền `outbox`, nháp trong phạm vi key và còn `draft` (không thì 409 `invalid_state`). Không gửi gì lên Zalo.
+        Thân JSON tối đa 28 MB. `data_base64` là base64 chuẩn, không xuống dòng (sai thì 400 `invalid_base64`).
+        Mỗi nháp tối đa 5 file (409 `too_many_files`), mỗi file tối đa 20 MB (413 `file_too_large`), tổng tối đa 25 MB (413 `draft_too_large`).
+        Loại nhận: ảnh `image/jpeg` (.jpg, .jpeg), `image/png`, `image/webp`, `image/gif`; file `application/pdf`, `application/msword` (.doc),
+        `application/vnd.ms-excel` (.xls), `application/vnd.ms-powerpoint` (.ppt), `.docx`, `.xlsx`, `.pptx` (loại OOXML tương ứng),
+        `text/plain` (.txt), `text/csv` (.csv), `application/zip`. `media_type`, đuôi của `filename` và byte đầu của file phải khớp nhau;
+        txt, csv phải là UTF-8. Không khớp, hoặc ảnh không đọc được cỡ: 415 `unsupported_media_type`.
+      parameters:
+        - $ref: "#/components/parameters/DraftId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DraftFileUpload"
+      responses:
+        "201":
+          description: Tệp đã thêm (không kèm byte).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DraftFile"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413":
+          description: File quá 20 MB (`file_too_large`), tổng file của nháp quá 25 MB (`draft_too_large`), hoặc thân request quá 28 MB.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: Loại file không nhận, hoặc `media_type`, đuôi và nội dung không khớp (`unsupported_media_type`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/outbox/{id}/files/{file_id}:
+    delete:
+      tags: [outbox]
+      operationId: removeDraftFile
+      summary: Bỏ một tệp khỏi nháp
+      description: Chỉ khi nháp còn `draft` (không thì 409 `invalid_state`). Tệp không thuộc nháp này thì 404.
+      parameters:
+        - $ref: "#/components/parameters/DraftId"
+        - name: file_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "204":
+          description: Đã bỏ.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/outbox/{id}/send:
+    post:
+      tags: [outbox]
+      operationId: sendDraft
+      summary: Duyệt và gửi một nháp lên Zalo
+      description: |
+        Gửi không rút lại được: body phải có `{"confirm": true}`, thiếu thì 400.
+        Thứ tự kiểm: quyền (403) → body (400) → phạm vi (404) → `SEND_MODE` khác `approve` (409 `send_disabled`, nháp giữ nguyên)
+        → nháp phải còn `draft` (409 `invalid_state`) → nháp có chữ hoặc file (400 `empty_message`, nháp giữ nguyên)
+        → byte của file còn (409 `file_expired` khi nháp quá 30 ngày đã bị dọn) → thread có tin của người khác trong 30 ngày (409 `no_recent_incoming`)
+        → trần 10 tin/10 phút và 50 tin/24 giờ (429 `rate_limited`) → listener đang kết nối (503 `zalo_unavailable`).
+        Qua hết thì nháp thành `approved` rồi gateway gọi Zalo đúng một lần, không tự thử lại:
+        được thì 200 với `status=sent`; Zalo báo lỗi thì 502 `send_failed`, nháp thành `failed` và `error` là mã ngắn.
+        Mỗi nháp tính là một lần gửi dù có bao nhiêu file. Chờ Zalo tối đa 30 giây khi chỉ có chữ, 120 giây khi có file;
+        quá giờ thì `failed` với `error=timeout_unknown` (có thể đã đi một phần, không thử lại).
+        Có file: Zalo nhận thành nhiều tin (mỗi file một tin, nhiều ảnh gom một album). Đúng một ảnh jpg/png/webp thì chữ là chú thích
+        của ảnh; còn lại chữ đi thành một tin riêng trước các file.
+      parameters:
+        - $ref: "#/components/parameters/DraftId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DraftSend"
+      responses:
+        "200":
+          description: Đã gửi (`status=sent`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Draft"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429":
+          description: Vượt trần gửi (`rate_limited`). Nháp giữ nguyên.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502":
+          description: Zalo không nhận tin (`send_failed`). Kèm nháp ở trạng thái `failed`.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - type: object
+                    required: [item]
+                    properties:
+                      item: { $ref: "#/components/schemas/Draft" }
+        "503":
+          description: DB không kết nối được (`unavailable`), hoặc listener Zalo chưa kết nối (`zalo_unavailable`, nháp giữ nguyên).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+  /v1/events:
+    get:
+      tags: [events]
+      operationId: listEvents
+      summary: Sự kiện có id lớn hơn `after`, cũ tới mới
+      description: |
+        Cần quyền `--events-read`. Sự kiện có `thread_id` chỉ hiện khi thread trong phạm vi key; sự kiện không có thread
+        chỉ hiện cho key phạm vi "tất cả". Giữ 30 ngày. Đọc tiếp bằng `after=<next_after>`; không có gì mới thì
+        `next_after` giữ nguyên giá trị `after` đã gửi.
+      parameters:
+        - name: after
+          in: query
+          description: Id sự kiện cuối đã đọc; bỏ trống là đọc từ đầu.
+          schema: { type: string, pattern: "^\\d{1,18}$" }
+        - name: types
+          in: query
+          description: Danh sách loại cách nhau dấu phẩy, vd `alert.urgent,reply.draft`. Loại lạ thì 400.
+          schema: { type: string, minLength: 1, maxLength: 400 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        "200":
+          description: Một trang sự kiện.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventPage"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    post:
+      tags: [events]
+      operationId: createEvent
+      summary: Phát một sự kiện
+      description: |
+        Cần quyền `--events`. `thread_id` có thì phải trong phạm vi key, không thì 404. `draft_id` cần kèm `thread_id`
+        (thiếu thì 400) và phải là nháp của đúng thread đó (không thì 404). `data` tối đa 8 KB khi chuỗi hoá, quá thì 400.
+        Trùng `(source, dedupe_key)` của chính key này thì 200 trả sự kiện đã có, không đẩy webhook lần nữa. Sự kiện mới: 201, rồi đẩy cho
+        webhook đăng ký loại đó (không chặn phản hồi). Sự kiện cũ hơn 30 ngày được xoá, tối đa một lần mỗi giờ.
+        Chỉ ghi tóm tắt và mã tin, không chép nguyên văn tin (NĐ 13).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EventCreate"
+      responses:
+        "200":
+          description: Trùng `(source, dedupe_key)` của chính key này; trả sự kiện đã có.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventCreated"
+        "201":
+          description: Đã ghi.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventCreated"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: Hiếm, `conflict`; bản trùng vừa bị dọn giữa chừng. Gửi lại.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/events/{id}:
+    get:
+      tags: [events]
+      operationId: getEvent
+      summary: Một sự kiện
+      description: Cần quyền `--events-read`. Cùng luật phạm vi như `GET /v1/events`; không thấy thì 404.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Id số của sự kiện; sai dạng thì 404.
+          schema: { type: string, pattern: "^\\d{1,18}$" }
+      responses:
+        "200":
+          description: Sự kiện.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Event"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      description: |
+        Header `Authorization: Bearer zg_<43 ký tự [A-Za-z0-9_-]>`. Key in ra một lần khi cấp (CLI `key:create`);
+        DB chỉ giữ sha256. Thiếu, sai dạng, không tồn tại hay đã thu hồi đều trả 401 `unauthorized`.
+  parameters:
+    ThreadId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string }
+    Cursor:
+      name: cursor
+      in: query
+      description: Lấy từ `next_cursor` (hoặc `last_cursor`) của phản hồi trước. Sai dạng thì 400 `invalid_cursor`.
+      schema: { type: string, minLength: 1, maxLength: 600 }
+    Limit200:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+    Limit500:
+      name: limit
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+    DraftId:
+      name: id
+      in: path
+      required: true
+      description: Id số của nháp; sai dạng thì 404.
+      schema: { type: string, pattern: "^\\d{1,18}$" }
+    Include:
+      name: include
+      in: query
+      description: |
+        `raw` kèm trường `raw` (dữ liệu Zalo gốc) vào mỗi tin, nhưng chỉ khi key có phạm vi "tất cả";
+        key hẹp gửi `include=raw` vẫn không nhận `raw`.
+      schema: { type: string, enum: [raw] }
+  responses:
+    BadRequest:
+      description: |
+        Tham số sai: `invalid_request` (kể cả query param lạ), `invalid_cursor`, `invalid_base64` (tải file lên),
+        `empty_message` (gửi nháp không có chữ và không có file).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unauthorized:
+      description: Thiếu hoặc sai API key.
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Forbidden:
+      description: Key không có quyền cần cho đường này (`tasks`, `outbox`, `events` hoặc `events-read`) (`forbidden`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Conflict:
+      description: |
+        Trạng thái không cho phép: `invalid_state` (nháp không còn ở trạng thái cần), `send_disabled` (gửi đang tắt),
+        `no_recent_incoming` (thread không có tin của người khác trong 30 ngày), `too_many_files` (nháp đã có 5 file),
+        `file_expired` (byte file của nháp quá 30 ngày đã bị dọn, tạo nháp mới).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    NotFound:
+      description: Không tồn tại, hoặc nằm ngoài phạm vi key (hai trường hợp trả y hệt nhau).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Internal:
+      description: Lỗi nội bộ (`internal`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    Unavailable:
+      description: DB không kết nối được (`unavailable`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+  schemas:
+    Text:
+      type: string
+      minLength: 1
+      maxLength: 200
+    Timestamp:
+      type: string
+      format: date-time
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              description: Mã máy đọc được.
+              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired]
+            message:
+              type: string
+    Health:
+      type: object
+      required: [listener, last_message_at, db]
+      properties:
+        listener:
+          type: string
+          enum: [connected, reconnecting, need_qr, db_down, stopped]
+        last_message_at:
+          type: [string, "null"]
+          format: date-time
+        db:
+          type: string
+          enum: ["ok", down]
+    Thread:
+      type: object
+      required: [id, type, name, tags, member_count, last_message_at]
+      properties:
+        id: { type: string }
+        type: { type: string, enum: [group, user] }
+        name: { type: [string, "null"] }
+        tags:
+          type: array
+          items: { type: string }
+        member_count: { type: [integer, "null"] }
+        last_message_at: { type: [string, "null"], format: date-time }
+    ThreadMember:
+      type: object
+      required: [uid, name, role, left_at]
+      properties:
+        uid: { type: string }
+        name: { type: [string, "null"] }
+        role: { type: string, enum: [creator, admin, member] }
+        left_at: { type: [string, "null"], format: date-time }
+    ThreadDetail:
+      allOf:
+        - $ref: "#/components/schemas/Thread"
+        - type: object
+          required: [members]
+          properties:
+            members:
+              type: array
+              items: { $ref: "#/components/schemas/ThreadMember" }
+    Message:
+      type: object
+      required: [msg_id, thread_id, sender_uid, sender_name, ts, type, text, attachment, recalled_at, file]
+      properties:
+        msg_id: { type: string }
+        thread_id: { type: string }
+        sender_uid: { type: [string, "null"] }
+        sender_name: { type: [string, "null"] }
+        ts: { type: string, format: date-time }
+        type:
+          type: [string, "null"]
+          description: Loại tin Zalo (vd `webchat`).
+        text: { type: [string, "null"] }
+        attachment:
+          type: [object, "null"]
+          additionalProperties: true
+          description: Nội dung đính kèm theo dạng Zalo (giữ cho app cũ). Muốn tải file thì dùng `file` và `GET /v1/messages/{msg_id}/file`.
+        recalled_at: { type: [string, "null"], format: date-time }
+        file:
+          description: |
+            File tải được của tin (ảnh `chat.photo`, file `share.file`, chưa thu hồi); null nếu không có.
+            Tải bằng `GET /v1/messages/{msg_id}/file`. Có ở danh sách tin và tìm kiếm; thân webhook `message.created` chưa có.
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/MessageFile"
+        raw:
+          type: object
+          additionalProperties: true
+          description: Chỉ có khi key phạm vi "tất cả" và gửi `include=raw`.
+    MessageFile:
+      type: object
+      required: [kind, name, size, ext]
+      properties:
+        kind: { type: string, enum: [image, file] }
+        name:
+          type: string
+          description: Tên file gốc; ảnh không có tên thì `<msg_id>.<đuôi>`.
+        size: { type: [integer, "null"], description: Cỡ (byte) Zalo khai báo; null nếu không biết. }
+        ext: { type: [string, "null"], description: Đuôi viết thường, không có dấu chấm. }
+    Person:
+      type: object
+      required: [uid, display_name, zalo_name, aliases]
+      properties:
+        uid: { type: string }
+        display_name: { type: [string, "null"] }
+        zalo_name: { type: [string, "null"] }
+        aliases:
+          type: array
+          items:
+            type: object
+            required: [alias, note]
+            properties:
+              alias: { type: string }
+              note: { type: [string, "null"] }
+    ThreadPage:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/Thread" }
+        next_cursor: { type: [string, "null"] }
+    PersonPage:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/Person" }
+        next_cursor: { type: [string, "null"] }
+    MessagePage:
+      type: object
+      required: [data, next_cursor, last_cursor]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/Message" }
+        next_cursor:
+          type: [string, "null"]
+          description: Null khi hết trang.
+        last_cursor:
+          type: [string, "null"]
+          description: Cursor của tin cuối trang; null chỉ khi trang rỗng và không gửi cursor.
+    MessageList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/Message" }
+    ThreadFilter:
+      type: object
+      additionalProperties: false
+      description: Webhook chỉ nhận tin trong thread khớp (giao với phạm vi của key). Bỏ trống hoặc để mảng rỗng là mọi thread trong phạm vi.
+      properties:
+        tags:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: "#/components/schemas/Text" }
+        thread_ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { $ref: "#/components/schemas/Text" }
+    WebhookCreate:
+      type: object
+      additionalProperties: false
+      required: [url]
+      properties:
+        url: { type: string, minLength: 1, maxLength: 2000 }
+        thread_filter: { $ref: "#/components/schemas/ThreadFilter" }
+        events:
+          type: array
+          minItems: 1
+          maxItems: 9
+          uniqueItems: true
+          description: Loại nhận. Mặc định `["message.created"]`.
+          items: { $ref: "#/components/schemas/WebhookEventType" }
+    WebhookCreated:
+      type: object
+      required: [id, secret]
+      properties:
+        id: { type: string }
+        secret:
+          type: string
+          description: Khoá ký HMAC-SHA256, hiện đúng một lần.
+    Webhook:
+      type: object
+      required: [id, url, thread_filter, events, active, created_at, last_delivery_at, last_status]
+      properties:
+        id: { type: string }
+        url: { type: string }
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/WebhookEventType" }
+        thread_filter:
+          oneOf:
+            - $ref: "#/components/schemas/ThreadFilter"
+            - type: "null"
+        active: { type: boolean }
+        created_at: { type: string, format: date-time }
+        last_delivery_at: { type: [string, "null"], format: date-time }
+        last_status:
+          type: [integer, "null"]
+          description: Mã HTTP lần gửi gần nhất; null nếu chưa gửi hoặc lần gửi không có phản hồi.
+    TaskDate:
+      type: string
+      format: date
+      description: Ngày `YYYY-MM-DD`.
+    TaskCreate:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [kind, text, fingerprint]
+            properties:
+              source:
+                type: string
+                enum: [zalo, manual]
+                description: Mặc định `zalo`. `manual` thì không có `thread_id`; `zalo` thì bắt buộc `thread_id`.
+              thread_id: { $ref: "#/components/schemas/Text" }
+              kind: { type: string, enum: [task, event] }
+              text: { $ref: "#/components/schemas/Text" }
+              fingerprint:
+                type: string
+                minLength: 1
+                maxLength: 200
+                description: "Khoá chống trùng, duy nhất trong một thread (việc `manual`: duy nhất trong mọi việc manual)."
+              due_date: { $ref: "#/components/schemas/TaskDate" }
+              event_start: { $ref: "#/components/schemas/Timestamp" }
+              event_end: { $ref: "#/components/schemas/Timestamp" }
+    TaskCreated:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            type: object
+            required: [id, created]
+            properties:
+              id: { type: string }
+              created:
+                type: boolean
+                description: "false khi trùng `(thread_id, fingerprint)` (việc manual: trùng `fingerprint`); `id` là việc có sẵn."
+    TaskPatch:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        status: { type: string, enum: [open, done, snoozed, dismissed] }
+        snooze_until: { $ref: "#/components/schemas/TaskDate" }
+        calendar_event_id: { type: string, minLength: 1, maxLength: 1024 }
+        done_by: { type: string, enum: [panda, auto] }
+    Task:
+      type: object
+      required: [id, thread_id, thread_name, source, kind, text, due_date, event_start, event_end, status, snooze_until, done_by, calendar_event_id, created_at, updated_at, closed_at]
+      properties:
+        id: { type: string }
+        thread_id:
+          type: [string, "null"]
+          description: Null với việc `manual`.
+        thread_name: { type: [string, "null"] }
+        source: { type: string, enum: [zalo, manual] }
+        kind: { type: string, enum: [task, event] }
+        text: { type: string }
+        due_date: { type: [string, "null"], format: date }
+        event_start: { type: [string, "null"], format: date-time }
+        event_end: { type: [string, "null"], format: date-time }
+        status: { type: string, enum: [open, done, snoozed, dismissed] }
+        snooze_until: { type: [string, "null"], format: date }
+        done_by:
+          type: [string, "null"]
+          enum: [panda, auto, null]
+        calendar_event_id: { type: [string, "null"] }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        closed_at: { type: [string, "null"], format: date-time }
+    TaskPage:
+      type: object
+      required: [data, next_cursor]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/Task" }
+        next_cursor:
+          type: [string, "null"]
+          description: Null khi hết trang.
+    DraftText:
+      type: string
+      minLength: 0
+      maxLength: 2000
+      description: Bỏ khoảng trắng đầu cuối. Được rỗng khi nháp có file; gửi nháp rỗng không file thì 400 `empty_message`.
+    DraftCreate:
+      type: object
+      additionalProperties: false
+      required: [thread_id, text, source]
+      properties:
+        thread_id: { $ref: "#/components/schemas/Text" }
+        text: { $ref: "#/components/schemas/DraftText" }
+        source: { type: string, enum: [llm, manual] }
+    DraftPatch:
+      type: object
+      additionalProperties: false
+      required: [text]
+      properties:
+        text: { $ref: "#/components/schemas/DraftText" }
+    DraftSend:
+      type: object
+      additionalProperties: false
+      required: [confirm]
+      properties:
+        confirm: { type: boolean, enum: [true] }
+    Draft:
+      type: object
+      required: [id, thread_id, thread_name, thread_type, text, source, status, created_by, approved_by, approved_at, sent_at, error, created_at, files]
+      properties:
+        id: { type: string }
+        thread_id: { type: string }
+        thread_name: { type: [string, "null"] }
+        thread_type: { type: string, enum: [group, user] }
+        text: { type: string }
+        source: { type: string, enum: [llm, manual, auto_rule] }
+        status: { type: string, enum: [draft, approved, sent, rejected, failed] }
+        created_by: { type: [string, "null"], description: Tên key đã tạo nháp. }
+        approved_by: { type: [string, "null"], description: Tên key đã bấm gửi. }
+        approved_at: { type: [string, "null"], format: date-time }
+        sent_at: { type: [string, "null"], format: date-time }
+        error:
+          type: [string, "null"]
+          description: Mã lỗi ngắn khi `failed` (vd `zalo_114`, `network`, `timeout_unknown`, `send_failed`), không phải lời Zalo.
+        created_at: { type: string, format: date-time }
+        files:
+          type: array
+          description: Tệp kèm theo thứ tự thêm. Không bao giờ có byte.
+          items: { $ref: "#/components/schemas/DraftFile" }
+    DraftFileUpload:
+      type: object
+      additionalProperties: false
+      required: [filename, media_type, data_base64]
+      properties:
+        filename:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Tên file kèm đuôi; không có `/`, `\` hay ký tự điều khiển, không khoảng trắng đầu cuối.
+        media_type: { type: string, minLength: 1, maxLength: 200 }
+        data_base64:
+          type: string
+          minLength: 1
+          maxLength: 27962032
+          description: Byte của file, base64 chuẩn có padding, không xuống dòng.
+    DraftFile:
+      type: object
+      required: [id, kind, filename, media_type, size, width, height]
+      properties:
+        id: { type: string }
+        kind: { type: string, enum: [image, file] }
+        filename: { type: string }
+        media_type: { type: string }
+        size: { type: integer, description: Cỡ (byte). }
+        width: { type: [integer, "null"], description: Chỉ ảnh. }
+        height: { type: [integer, "null"], description: Chỉ ảnh. }
+    DraftList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/Draft" }
+    EventType:
+      type: string
+      description: Danh sách đóng (spec 2026-12-17 §2.2, hằng `EVENT_TYPES` trong `src/api/events.ts`).
+      enum: [alert.urgent, alert.quote, alert.mention, alert.waiting, reply.draft, digest.morning, digest.evening, digest.weekly]
+    WebhookEventType:
+      type: string
+      description: "`message.created` (gateway tự phát khi có tin) hoặc một `EventType`."
+      enum: [message.created, alert.urgent, alert.quote, alert.mention, alert.waiting, reply.draft, digest.morning, digest.evening, digest.weekly]
+    EventCreate:
+      type: object
+      additionalProperties: false
+      required: [type, source, severity, title]
+      properties:
+        type: { $ref: "#/components/schemas/EventType" }
+        source:
+          type: string
+          pattern: "^[a-z0-9-]{1,40}$"
+          description: Tên job phát.
+        severity: { type: string, enum: [info, warn, urgent] }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        summary: { type: string, maxLength: 4000, description: Tóm tắt đã qua Claude, không phải nguyên văn tin. }
+        thread_id: { type: string, minLength: 1, maxLength: 200 }
+        msg_ids:
+          type: array
+          maxItems: 50
+          items: { type: string, minLength: 1, maxLength: 200 }
+        draft_id: { type: string, pattern: "^\\d{1,18}$", description: Id nháp trong outbox của đúng `thread_id`. }
+        data: { type: object, description: Tối đa 8 KB khi chuỗi hoá. }
+        dedupe_key: { type: string, minLength: 1, maxLength: 200, description: "Trùng `(source, dedupe_key)` của chính key này thì không tạo mới." }
+    EventCreated:
+      type: object
+      required: [id, created_at]
+      properties:
+        id: { type: string }
+        created_at: { type: string, format: date-time }
+    Event:
+      type: object
+      required: [id, type, created_at, source, severity, thread_id, title, summary, msg_ids, draft_id, data]
+      properties:
+        id: { type: string }
+        type: { $ref: "#/components/schemas/EventType" }
+        created_at: { type: string, format: date-time }
+        source: { type: string }
+        severity: { type: string, enum: [info, warn, urgent] }
+        thread_id: { type: [string, "null"] }
+        title: { type: string }
+        summary: { type: [string, "null"] }
+        msg_ids: { type: array, items: { type: string } }
+        draft_id: { type: [string, "null"] }
+        data: { type: object }
+    EventPage:
+      type: object
+      required: [events, next_after]
+      properties:
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/Event" }
+        next_after:
+          type: string
+          description: Gửi lại làm `after` ở lần gọi sau.

@@ -1,0 +1,12 @@
+node_modules
+.git
+.env*
+docs
+dist
+coverage
+qr.png
+*.log
+.serena
+.ai
+.github
+dist-consumers

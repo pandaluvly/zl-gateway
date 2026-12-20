@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": ".",
+    "outDir": "dist-consumers"
+  },
+  "include": ["consumers/**/*.ts", "src/logger.ts"],
+  "exclude": ["**/*.test.ts", "consumers/testing/**", "**/*.spec.ts", "node_modules", "dist", "dist-consumers", "coverage"]
+}

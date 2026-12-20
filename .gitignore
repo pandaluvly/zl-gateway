@@ -1,0 +1,15 @@
+node_modules/
+.env*
+!.env.example
+*.log
+qr.png
+dist/
+coverage/
+.serena/
+.pnpm-store/
+.worktrees/
+dist-consumers/
+
+# Luật agent cục bộ (không đưa lên repo public)
+AGENTS.md
+CLAUDE.md

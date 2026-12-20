@@ -1,0 +1,162 @@
+# Nối vào zl-gateway: sự kiện và webhook
+
+Tài liệu cho bên muốn nhận thông báo từ gateway: Hermes, một chat khác, một app sau này. Thiết kế và lý do nằm ở [spec 17/12/2026](specs/2026-12-17-su-kien-webhook-cau-hinh-chu.md).
+
+## Tóm tắt
+- Job (báo gấp, bản tin, nháp trả lời) ghi **sự kiện** vào gateway. Bên ngoài nhận sự kiện theo hai cách:
+  - **Kéo:** `GET /v1/events?after=<id>`. Không mất gì khi bên nhận tắt máy: mở lại thì đọc tiếp từ id cuối đã xử lý.
+  - **Đẩy:** đăng ký webhook, gateway gửi ngay khi có sự kiện, ký HMAC.
+- Nên dùng cả hai: webhook để nhanh, kéo để đọc bù. Gateway restart thì sự kiện đang chờ gửi webhook bị mất, nhưng vẫn nằm trong bảng `events` 30 ngày.
+- Sự kiện chỉ có tóm tắt và mã tin. Cần đọc tin gốc thì gọi `/v1/threads/{id}/messages` hay `/v1/messages` bằng chính key của mình, nên chỉ thấy đúng phạm vi key đó.
+
+## 1. Xin key
+Chủ gateway tạo key trong container gateway, key chỉ hiện một lần:
+
+```sh
+node dist/cli.js key:create --name hermes --all --tasks-read --outbox --events-read
+```
+
+- `--events-read`: đọc sự kiện và đăng ký webhook sự kiện.
+- `--tasks-read` chỉ đọc việc. Bên nào xử lý nút Xong/Mai hay thêm việc (như Hermes) thì cần `--tasks` để ghi.
+- `--events`: phát sự kiện (chỉ job cần).
+- `--outbox`: tạo nháp và bấm Gửi (Gửi chỉ chạy khi gateway đặt `SEND_MODE=approve`, mặc định tắt).
+- Key cũ cần thêm quyền thì dùng `key:grant --name <tên> --events-read`, giá trị key không đổi.
+- Key cất ở nơi giữ secret của bên nhận (Coolify env, keychain), không đưa vào git hay chat.
+
+## 2. Loại sự kiện
+| `event_type` | Ý nghĩa |
+|---|---|
+| `alert.urgent` | tin có từ khoá gấp |
+| `alert.quote` | khách hỏi giá (Claude đã xét) |
+| `alert.mention` | có người tag tên chủ hộp thư trong group, quá 3 giờ chưa trả lời |
+| `alert.waiting` | chat riêng chờ trả lời quá 3 giờ |
+| `reply.draft` | có nháp trả lời mới (`draft_id`) |
+| `digest.morning`, `digest.evening`, `digest.weekly` | bản tin 07:00, tin chốt 21:00, tổng kết tuần đã gửi |
+| `message.created` | mỗi tin mới (chỉ qua webhook, không nằm trong `/v1/events`) |
+
+Một sự kiện:
+
+```json
+{
+  "id": "1042",
+  "type": "alert.waiting",
+  "created_at": "2026-12-17T03:15:02Z",
+  "source": "telegram-alert",
+  "severity": "warn",
+  "thread_id": "1234567890",
+  "title": "…",
+  "summary": "…",
+  "msg_ids": ["…"],
+  "draft_id": "57",
+  "data": {}
+}
+```
+
+## 3. Kéo
+```http
+GET /v1/events?after=1041&types=alert.urgent,reply.draft&limit=50
+Authorization: Bearer zg_…
+```
+Trả `{events, next_after}`, cũ tới mới. Lưu `next_after` rồi lần sau gửi lại qua `after`. Sự kiện không gắn chat nào (bản tin) chỉ hiện với key `--all`.
+
+## 4. Đăng ký webhook
+```http
+POST /v1/webhooks
+Authorization: Bearer zg_…
+Content-Type: application/json
+
+{"url": "http://hermes:8644/webhooks/zalo", "events": ["alert.urgent", "alert.quote", "alert.mention", "alert.waiting", "reply.draft"]}
+```
+- Phản hồi có `secret`, chỉ hiện một lần. Cất nó cùng chỗ với key.
+- URL chỉ được trỏ vào mạng nội bộ: tailnet (`100.64.0.0/10`) hoặc mạng Docker/LAN (`10/8`, `172.16/12`, `192.168/16`). IP public, `localhost` bị từ chối.
+- Xem và xoá: `GET /v1/webhooks`, `DELETE /v1/webhooks/{id}`.
+
+## 5. Kiểm chữ ký
+Mỗi lần gửi có các header:
+
+| Header | Giá trị |
+|---|---|
+| `X-Webhook-Timestamp` | giây epoch lúc gửi |
+| `X-Webhook-Signature-V2` | hex HMAC-SHA256(secret, `<timestamp>.<thân request>`) |
+| `X-Request-ID` | `evt-<id>` hay `msg-<msg_id>`, dùng để bỏ trùng |
+| `X-ZG-Signature`, `X-ZG-Timestamp` | kiểu cũ, chỉ ký thân; giữ cho bên nhận đời đầu |
+
+Bên nhận phải:
+- tính lại HMAC trên **đúng byte thân nhận được**, so bằng hàm so sánh hằng thời gian;
+- từ chối khi timestamp lệch quá 300 giây;
+- bỏ qua `X-Request-ID` đã xử lý (gateway thử lại sau 1, 5, 30 giây khi không nhận được 2xx).
+
+Thân request: `{"event_type": "<loại>", "event": { …sự kiện như mục 2… }}`.
+
+## 6. Mẫu cho Hermes
+Hermes đọc chữ ký V2 sẵn (`signature: generic`) và lấy loại sự kiện từ trường `event_type`. Phác thảo route (tên khoá theo bản Hermes đã thử; bản Hermes khác có thể đổi tên khoá):
+
+```yaml
+platforms:
+  webhook:
+    extra:
+      routes:
+        zalo:
+          secret: ${ZALO_GATEWAY_WEBHOOK_SECRET}
+          signature: generic
+          events: [alert.urgent, alert.quote, alert.mention, alert.waiting, reply.draft]
+          prompt: |
+            Gateway Zalo báo: {event_type} — {event.title}
+            {event.summary}
+            Thread {event.thread_id}, nháp {event.draft_id}. Đọc thêm tin bằng skill zalo nếu cần rồi đề xuất cách xử lý cho anh.
+          deliver: telegram
+          mirror_to_session: true
+```
+
+- Hermes và gateway phải chung một mạng Docker (trên Coolify là mạng `coolify`). Gateway gọi tới Hermes bằng alias trong mạng đó, Hermes gọi gateway ở `http://zl-gateway:8790`.
+- Hermes không bao giờ tự gửi Zalo: chỉ tạo nháp (`POST /v1/outbox`), chủ hộp thư bấm Gửi.
+
+## 7. Nhận và gửi file
+Thiết kế ở [spec 18/12/2026](specs/2026-12-18-gui-nhan-file-hinh.md). Ví dụ dưới gọi gateway ở `http://zl-gateway:8790`, key để trong biến `ZG_KEY`.
+
+### Tải file khách gửi
+Mỗi tin trong `/v1/threads/{id}/messages`, `/v1/messages` và `/v1/search` có trường `file`. Tin ảnh hay tin file có thể tải thì `file` có dạng `{"kind": "image", "name": "…", "size": 482133, "ext": "jpg"}`; tin khác thì `null`. App không cần đọc `attachment` thô hay tự gọi máy chủ của Zalo:
+
+```sh
+curl -sS -H "Authorization: Bearer $ZG_KEY" -OJ \
+  http://zl-gateway:8790/v1/messages/<msg_id>/file
+```
+
+- `-OJ` lưu file theo tên gateway trả trong `Content-Disposition`. curl chỉ đọc bản tên không dấu (`filename`), còn tên gốc có dấu nằm ở `filename*`. Ảnh thì tên là `<msg_id>.jpg`.
+- Key đọc thường là đủ. Tin ngoài phạm vi key trả 404 như tin không tồn tại.
+- Gateway tải hộ rồi trả thẳng, không giữ lại bản nào. File quá 25 MB trả 413 `file_too_large`. Link Zalo hết hạn hay hỏng trả 502 `file_unavailable`. Zalo không trả trong 30 giây thì 504 `file_timeout`.
+
+### Gửi kèm hình, file
+Gửi file là ba bước: tạo nháp, thêm file vào nháp, rồi **người** bấm Gửi.
+
+```sh
+# 1. Tạo nháp. Chữ được để rỗng nếu chỉ gửi file.
+curl -sS -H "Authorization: Bearer $ZG_KEY" -H "Content-Type: application/json" \
+  -d '{"thread_id": "<thread_id>", "text": "Dạ em gửi anh báo giá ạ", "source": "llm"}' \
+  http://zl-gateway:8790/v1/outbox
+
+# 2. Thêm file vào nháp vừa tạo (id lấy từ bước 1).
+printf '{"filename": "bao-gia.pdf", "media_type": "application/pdf", "data_base64": "%s"}' \
+  "$(base64 < bao-gia.pdf | tr -d '\n')" > /tmp/file.json
+curl -sS -H "Authorization: Bearer $ZG_KEY" -H "Content-Type: application/json" \
+  --data-binary @/tmp/file.json http://zl-gateway:8790/v1/outbox/<id>/files
+```
+
+- Mỗi nháp nhận tối đa 5 file, mỗi file tối đa 20 MB, tổng không quá 25 MB.
+- Loại được nhận: ảnh jpg, png, webp, gif; file pdf, doc, docx, xls, xlsx, ppt, pptx, txt, csv, zip. Gateway đọc mấy byte đầu của file để biết loại thật. `media_type`, đuôi tên file và nội dung phải khớp nhau, không thì 415 `unsupported_media_type`. File chạy được như exe hay apk không bao giờ được nhận, kể cả khi đổi đuôi. File zip không được chứa file chạy được, gói cài đặt hay file nén lồng bên trong.
+- Bỏ một file khỏi nháp: `DELETE /v1/outbox/<id>/files/<file_id>`. Thêm hay bỏ file chỉ làm được khi nháp còn `draft`.
+- `GET /v1/outbox/<id>` trả nháp kèm danh sách `files` (tên, loại, cỡ), không kèm nội dung file.
+
+Gửi thật vẫn chỉ có một cửa: `POST /v1/outbox/<id>/send` với `{"confirm": true}`, và **luôn do người bấm**. Hermes hay app khác chỉ tạo nháp và thêm file, không bao giờ tự gọi `send`. Mọi chốt cũ vẫn giữ: gateway phải đặt `SEND_MODE=approve`, cuộc chat phải có tin của khách trong 30 ngày, tối đa 10 tin mỗi 10 phút và 50 tin mỗi ngày. Một nháp có nhiều file vẫn chỉ tính là một lần gửi. Nháp không có chữ cũng không có file thì 400 `empty_message`.
+
+Trên Zalo, khách sẽ thấy:
+- nháp có đúng một ảnh (jpg, png, webp): chữ nằm làm chú thích dưới ảnh, tất cả là một tin;
+- các trường hợp khác: chữ đi thành một tin riêng, sau đó mỗi file một tin, nhiều ảnh thì gom thành một album.
+
+Gửi có file chờ Zalo tối đa 120 giây. Hỏng giữa chừng (chữ đã đi, file chưa đi) thì nháp thành `failed` và gateway không thử lại. Mở Zalo xem khách đã nhận gì trước khi soạn lại.
+
+File đính kèm nằm trong gateway tới 7 ngày sau khi nháp đã gửi, đã bỏ hay bị lỗi; nháp bỏ quên thì tới 30 ngày. Sau đó gateway xoá nội dung file, chỉ giữ tên và cỡ.
+
+## 8. Luật dữ liệu (NĐ 13/2023)
+- Nội dung tin và tóm tắt chỉ đi tới Claude và kênh riêng của chủ hộp thư. Bên nhận không ghi tin vào log, vault hay repo.
+- Không chuyển key, secret webhook hay dữ liệu cho người khác. Người khác dùng thì cài gateway riêng ([cài cho người mới](cai-dat-cho-nguoi-moi.md)).

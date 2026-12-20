@@ -1,0 +1,345 @@
+// Outbox (spec 2026-12-17 §4.2, ADR-001 mục 4 và 6): nháp tin, sửa, bỏ, duyệt và gửi.
+// Gửi thật chỉ khi SEND_MODE=approve (đọc lúc bấm gửi). Mặc định `off`: mọi lần gửi bị từ chối, nháp giữ nguyên.
+import { createHash } from "node:crypto";
+import type { Pool, PoolClient } from "pg";
+import { readSendMode } from "../config.js";
+import { errorCode, isNetworkError } from "../errors.js";
+import { logger } from "../logger.js";
+import type { ZaloAttachment, ZaloClient, ZaloThreadKind } from "../zalo/client.js";
+
+export * from "./autoReplyRules.js";
+
+export type OutboxSource = "manual" | "auto_rule" | "llm";
+export type OutboxStatus = "draft" | "approved" | "sent" | "rejected" | "failed";
+export type OutboxItem = Readonly<{
+  id: string;
+  thread_id: string;
+  text: string;
+  source: OutboxSource;
+  status: OutboxStatus;
+  created_by: string | null;
+  approved_by: string | null;
+  approved_at: Date | null;
+  sent_at: Date | null;
+  error: string | null;
+  created_at: Date;
+}>;
+
+export type OutboxFileKind = "image" | "file";
+/** Metadata một tệp kèm; không bao giờ có byte. */
+export type OutboxFile = Readonly<{
+  id: string;
+  kind: OutboxFileKind;
+  filename: string;
+  media_type: string;
+  size: number;
+  width: number | null;
+  height: number | null;
+}>;
+/** Tệp đã kiểm loại (src/api/fileTypes.ts) chờ ghi vào nháp. */
+export type NewOutboxFile = Readonly<{
+  kind: OutboxFileKind;
+  filename: string;
+  mediaType: string;
+  width: number | null;
+  height: number | null;
+  bytes: Buffer;
+}>;
+
+/** SEND_MODE khác `approve` (kể cả `auto`: chưa có luồng tự gửi). */
+export class OutboxDisabledError extends Error {
+  override readonly name = "OutboxDisabledError";
+  constructor() { super("Sending is disabled (SEND_MODE is not approve)"); }
+}
+
+/** Tin không tồn tại, hoặc trạng thái hiện tại không cho phép chuyển. */
+export class OutboxStateError extends Error {
+  override readonly name = "OutboxStateError";
+  constructor(id: string, action: "approve" | "reject" | "edit" | "send" | "attach") { super(`cannot ${action} outbox item ${id}`); }
+}
+
+/** Vượt trần tệp kèm của một nháp: số file, cỡ một file, hoặc tổng cỡ. */
+export class OutboxFileLimitError extends Error {
+  override readonly name = "OutboxFileLimitError";
+  constructor(readonly limit: "count" | "size" | "total") { super(`outbox file limit reached: ${limit}`); }
+}
+
+/** Tệp kèm không có (hoặc không thuộc nháp này). */
+export class OutboxFileNotFoundError extends Error {
+  override readonly name = "OutboxFileNotFoundError";
+  constructor() { super("outbox file not found"); }
+}
+
+/** Bấm gửi nháp không có chữ và không có file. */
+export class OutboxEmptyError extends Error {
+  override readonly name = "OutboxEmptyError";
+  constructor() { super("The draft has no text and no file"); }
+}
+
+/** Byte của tệp kèm đã bị dọn (nháp quá 30 ngày): không gửi thiếu file. */
+export class OutboxFileExpiredError extends Error {
+  override readonly name = "OutboxFileExpiredError";
+  constructor() { super("A file of this draft was removed after the retention period"); }
+}
+
+/** Thread không có tin của người khác trong 30 ngày: không nhắn lạnh. */
+export class OutboxNoRecentIncomingError extends Error {
+  override readonly name = "OutboxNoRecentIncomingError";
+  constructor() { super("The thread has no message from someone else in the last 30 days"); }
+}
+
+export class OutboxRateLimitError extends Error {
+  override readonly name = "OutboxRateLimitError";
+  constructor(readonly window: "10m" | "24h") { super(`Send limit reached for the last ${window}`); }
+}
+
+/** Listener chưa kết nối: không có phiên Zalo để gửi. */
+export class OutboxUnavailableError extends Error {
+  override readonly name = "OutboxUnavailableError";
+  constructor() { super("Zalo session is not ready"); }
+}
+
+/** zca-js báo lỗi khi gửi; tin đã chuyển sang `failed`. */
+export class OutboxSendFailedError extends Error {
+  override readonly name = "OutboxSendFailedError";
+  constructor(readonly item: OutboxItem) { super("Zalo did not accept the message"); }
+}
+
+export const SEND_LIMITS = Object.freeze({ shortWindowMinutes: 10, perShortWindow: 10, perDay: 50, incomingDays: 30, timeoutMs: 30_000, fileTimeoutMs: 120_000 });
+
+/** Trần tệp kèm mỗi nháp (spec 2026-12-18 §3.2). */
+export const FILE_LIMITS = Object.freeze({ perDraft: 5, maxFileBytes: 20 * 1024 * 1024, maxTotalBytes: 25 * 1024 * 1024 });
+
+/** Giữ byte tệp kèm (spec 2026-12-18 §3.5, NĐ 13): nháp đã xong 7 ngày, nháp còn treo 30 ngày. Metadata giữ lại. */
+export const FILE_RETENTION = Object.freeze({ finishedDays: 7, draftDays: 30 });
+
+/** Gửi có file lâu hơn (tải lên CDN Zalo trước khi gửi tin). */
+export const sendTimeoutMs = (hasFiles: boolean): number => hasFiles ? SEND_LIMITS.fileTimeoutMs : SEND_LIMITS.timeoutMs;
+
+/** Mã lỗi ngắn cho cột `error`: không chép message (có thể chứa nội dung hay ngữ cảnh phiên). */
+export function sendErrorCode(error: unknown): string {
+  if (error instanceof Error && error.message === "zalo_send_timeout") return "timeout_unknown";
+  if (isNetworkError(error)) return "network";
+  const code = errorCode(error);
+  if (code !== undefined && /^-?\d{1,6}$/.test(code)) return `zalo_${code}`;
+  return "send_failed";
+}
+
+type SendRow = OutboxItem & { thread_type: ZaloThreadKind; owner_uid: string | null };
+
+const FILE_COLUMNS = "id::text AS id, kind, filename, media_type, size, width, height";
+
+const RETURNING = "id::text AS id, thread_id, text, source, status, created_by, approved_by, approved_at, sent_at, error, created_at";
+// Mọi lần gửi xếp hàng qua khoá này: đếm trần và chuyển trạng thái không bị hai request chen nhau.
+const SEND_LOCK = "zalo_gateway_outbox_send";
+
+export class OutboxService {
+  constructor(
+    private readonly database: Pool,
+    /** Client của listener đang chạy; null khi chưa kết nối. Không bao giờ tạo phiên mới. */
+    private readonly client: () => ZaloClient | null,
+    private readonly environment: NodeJS.ProcessEnv = process.env,
+  ) {}
+
+  async createDraft(threadId: string, text: string, source: OutboxSource, createdBy: string): Promise<OutboxItem> {
+    const result = await this.database.query<OutboxItem>(
+      `INSERT INTO outbox (thread_id,text,source,status,created_by) VALUES ($1,$2,$3,'draft',$4) RETURNING ${RETURNING}`,
+      [threadId, text, source, createdBy],
+    );
+    return result.rows[0]!;
+  }
+
+  /** Sửa chữ, chỉ khi còn là nháp. */
+  async updateText(id: string, text: string): Promise<OutboxItem> {
+    const result = await this.database.query<OutboxItem>(
+      `UPDATE outbox SET text=$2 WHERE id=$1 AND status='draft' RETURNING ${RETURNING}`,
+      [id, text],
+    );
+    if (!result.rows[0]) throw new OutboxStateError(id, "edit");
+    return result.rows[0];
+  }
+
+  /**
+   * Thêm một tệp (đã kiểm loại) vào nháp còn `draft`. Khoá dòng nháp để hai lần thêm cùng lúc không vượt trần.
+   * Trần: 5 file, 20 MB mỗi file, 25 MB tổng.
+   */
+  async addFile(id: string, file: NewOutboxFile, createdBy: string): Promise<OutboxFile> {
+    if (file.bytes.length > FILE_LIMITS.maxFileBytes) throw new OutboxFileLimitError("size");
+    return this.inTransaction(async (db) => {
+      const draft = await db.query<{ status: OutboxStatus }>("SELECT status FROM outbox WHERE id = $1 FOR UPDATE", [id]);
+      if (draft.rows[0]?.status !== "draft") throw new OutboxStateError(id, "attach");
+      const existing = await db.query<{ count: number; total: string }>(
+        "SELECT count(*)::int AS count, coalesce(sum(size), 0)::text AS total FROM outbox_files WHERE outbox_id = $1",
+        [id],
+      );
+      const { count = 0, total = "0" } = existing.rows[0] ?? {};
+      if (count >= FILE_LIMITS.perDraft) throw new OutboxFileLimitError("count");
+      if (Number(total) + file.bytes.length > FILE_LIMITS.maxTotalBytes) throw new OutboxFileLimitError("total");
+      const inserted = await db.query<OutboxFile>(
+        `INSERT INTO outbox_files (outbox_id,kind,filename,media_type,size,sha256,width,height,data,created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING ${FILE_COLUMNS}`,
+        [id, file.kind, file.filename, file.mediaType, file.bytes.length, createHash("sha256").update(file.bytes).digest("hex"),
+          file.width, file.height, file.bytes, createdBy],
+      );
+      return inserted.rows[0]!;
+    });
+  }
+
+  /** Bỏ một tệp, chỉ khi nháp còn `draft`. */
+  async removeFile(id: string, fileId: string): Promise<void> {
+    await this.inTransaction(async (db) => {
+      const draft = await db.query<{ status: OutboxStatus }>("SELECT status FROM outbox WHERE id = $1 FOR UPDATE", [id]);
+      if (draft.rows[0]?.status !== "draft") throw new OutboxStateError(id, "attach");
+      const removed = await db.query("DELETE FROM outbox_files WHERE id = $1::bigint AND outbox_id = $2", [fileId, id]);
+      if (!removed.rowCount) throw new OutboxFileNotFoundError();
+    });
+  }
+
+  /**
+   * Dọn byte tệp kèm (spec 2026-12-18 §3.5): `data = NULL` cho nháp `sent`/`rejected`/`failed` quá 7 ngày và nháp `draft`
+   * quá 30 ngày. Mốc thời gian của nháp đã xong là lần đổi trạng thái muộn nhất có ghi lại (gửi, duyệt), không có thì lúc tạo.
+   * Trả số tệp đã dọn.
+   */
+  async cleanupFiles(): Promise<number> {
+    const result = await this.database.query(
+      `UPDATE outbox_files f SET data = NULL FROM outbox o
+       WHERE f.outbox_id = o.id AND f.data IS NOT NULL AND (
+         (o.status IN ('sent','rejected','failed','approved') AND greatest(o.created_at, o.approved_at, o.sent_at) < now() - make_interval(days => $1))
+         OR (o.status = 'draft' AND o.created_at < now() - make_interval(days => $2)))`,
+      [FILE_RETENTION.finishedDays, FILE_RETENTION.draftDays],
+    );
+    return result.rowCount ?? 0;
+  }
+
+  async approve(id: string, approvedBy: string): Promise<OutboxItem> {
+    const result = await this.database.query<OutboxItem>(
+      `UPDATE outbox SET status='approved',approved_by=$2,approved_at=now() WHERE id=$1 AND status='draft' RETURNING ${RETURNING}`,
+      [id, approvedBy],
+    );
+    if (!result.rows[0]) throw new OutboxStateError(id, "approve");
+    return result.rows[0];
+  }
+
+  /** Bỏ được tin nháp, và tin đã duyệt nhưng chưa gửi. */
+  async reject(id: string): Promise<OutboxItem> {
+    const result = await this.database.query<OutboxItem>(
+      `UPDATE outbox SET status='rejected' WHERE id=$1 AND status IN ('draft','approved') RETURNING ${RETURNING}`,
+      [id],
+    );
+    if (!result.rows[0]) throw new OutboxStateError(id, "reject");
+    return result.rows[0];
+  }
+
+  /**
+   * Duyệt rồi gửi một nháp, đúng một lần, không tự thử lại.
+   *
+   * Thứ tự: SEND_MODE (không đụng DB) → khoá gửi → nháp còn `draft` (có chữ hoặc file, file còn byte) → có tin người khác trong 30 ngày
+   * → trần 10 tin/10 phút và 50 tin/24 giờ → có phiên Zalo → `draft`→`approved` → gọi Zalo → `sent` hoặc `failed`.
+   */
+  async send(id: string, approvedBy: string): Promise<OutboxItem> {
+    // Đọc tại thời điểm gọi, không nhớ từ lúc khởi động.
+    const mode = readSendMode(this.environment);
+    if (mode !== "approve") {
+      logger.info("outbox send refused", { id, mode });
+      throw new OutboxDisabledError();
+    }
+
+    const { item, client, attachments } = await this.inTransaction(async (db) => {
+      await db.query("SELECT pg_advisory_xact_lock(hashtext($1))", [SEND_LOCK]);
+      const found = await db.query<SendRow>(
+        `SELECT o.id::text AS id, o.status, o.text, o.thread_id, t.type AS thread_type, a.zalo_uid AS owner_uid
+         FROM outbox o JOIN threads t ON t.id = o.thread_id JOIN accounts a ON a.id = t.account_id
+         WHERE o.id = $1 FOR UPDATE OF o`,
+        [id],
+      );
+      const row = found.rows[0];
+      if (!row || row.status !== "draft") throw new OutboxStateError(id, "send");
+
+      // Mỗi nháp là MỘT lần gửi dù có bao nhiêu file. Byte đọc trong khoá, cùng lúc với trạng thái.
+      const files = await db.query<{ kind: OutboxFileKind; filename: string; size: number; width: number | null; height: number | null; data: Buffer | null }>(
+        "SELECT kind, filename, size, width, height, data FROM outbox_files WHERE outbox_id = $1 ORDER BY id",
+        [id],
+      );
+      if (row.text.trim() === "" && files.rows.length === 0) throw new OutboxEmptyError();
+      if (files.rows.some((file) => file.data === null)) throw new OutboxFileExpiredError();
+      const attachments: ZaloAttachment[] = files.rows.map((file) => ({
+        data: file.data!, filename: file.filename, totalSize: file.size,
+        ...(file.kind === "image" && file.width !== null && file.height !== null ? { width: file.width, height: file.height } : {}),
+      }));
+
+      const client = this.client();
+      // uid của chính tài khoản: theo accounts.zalo_uid của thread, và của phiên đang chạy nếu có.
+      // Tin tự gửi được zca-js ghi uidFrom = uid của mình; "0" là giá trị thô trước khi zca-js đổi.
+      const own = [row.owner_uid, client?.getOwnId() ?? null, "0"].filter((uid): uid is string => !!uid);
+      const incoming = await db.query(
+        `SELECT 1 FROM messages m WHERE m.thread_id = $1 AND m.ts > now() - make_interval(days => $2)
+           AND m.sender_uid IS NOT NULL AND m.sender_uid <> ALL($3::text[]) LIMIT 1`,
+        [row.thread_id, SEND_LIMITS.incomingDays, own],
+      );
+      if (incoming.rows.length === 0) throw new OutboxNoRecentIncomingError();
+
+      // Đếm cả tin `approved` đang gửi dở (giữa hai bước), để hai request liền nhau không vượt trần.
+      const counts = await db.query<{ short: number; day: number }>(
+        `SELECT count(*) FILTER (WHERE at > now() - make_interval(mins => $1))::int AS short,
+                count(*) FILTER (WHERE at > now() - interval '24 hours')::int AS day
+         FROM (SELECT coalesce(sent_at, approved_at) AS at FROM outbox
+               WHERE status = 'sent' OR (status = 'approved' AND sent_at IS NULL)) sent`,
+        [SEND_LIMITS.shortWindowMinutes],
+      );
+      const { short = 0, day = 0 } = counts.rows[0] ?? {};
+      if (short >= SEND_LIMITS.perShortWindow) throw new OutboxRateLimitError("10m");
+      if (day >= SEND_LIMITS.perDay) throw new OutboxRateLimitError("24h");
+
+      if (!client) throw new OutboxUnavailableError();
+
+      const approved = await db.query<OutboxItem>(
+        `UPDATE outbox SET status='approved', approved_by=$2, approved_at=now() WHERE id=$1 AND status='draft' RETURNING ${RETURNING}`,
+        [id, approvedBy],
+      );
+      if (!approved.rows[0]) throw new OutboxStateError(id, "send");
+      return { item: { ...approved.rows[0], thread_type: row.thread_type }, client, attachments };
+    });
+
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      await Promise.race([
+        client.sendMessage(item.text, item.thread_id, item.thread_type, attachments),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("zalo_send_timeout")), sendTimeoutMs(attachments.length > 0)); }),
+      ]);
+    } catch (error) {
+      const code = sendErrorCode(error);
+      // Chỉ id, trạng thái, mã lỗi: không log chữ của tin.
+      logger.warn("outbox send failed", { id, status: "failed", code });
+      const failed = await this.database.query<OutboxItem>(
+        `UPDATE outbox SET status='failed', error=$2 WHERE id=$1 RETURNING ${RETURNING}`,
+        [id, code],
+      );
+      throw new OutboxSendFailedError(failed.rows[0] ?? { ...item, status: "failed", error: code });
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+
+    // Không kèm điều kiện trạng thái: tin đã đi rồi thì ghi `sent`, kể cả khi có ai bấm Bỏ giữa chừng.
+    const sent = await this.database.query<OutboxItem>(
+      `UPDATE outbox SET status='sent', sent_at=now(), error=NULL WHERE id=$1 RETURNING ${RETURNING}`,
+      [id],
+    );
+    logger.info("outbox sent", { id, status: "sent" });
+    return sent.rows[0]!;
+  }
+
+  private async inTransaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {
+    const client = await this.database.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await work(client);
+      await client.query("COMMIT");
+      return result;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+}

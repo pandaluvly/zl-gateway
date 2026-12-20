@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Khởi động lệnh zg (xem docs/specs/2026-12-16-lenh-zg-hoi-zalo-tu-moi-repo.md). Cài: ln -s <repo>/tools/zg/zg ~/.local/bin/zg
+set -euo pipefail
+self="$(readlink -f "${BASH_SOURCE[0]}")"
+repo="$(cd "$(dirname "$self")/../.." && pwd)"
+exec "$repo/node_modules/.bin/tsx" "$repo/tools/zg/main.ts" "$@"
