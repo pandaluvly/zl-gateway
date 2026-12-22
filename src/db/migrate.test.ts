@@ -50,12 +50,12 @@ describe.skipIf(!testDatabaseUrl)("migrate", () => {
   });
 
   it("applies an empty database once and is a no-op on the second run", async () => {
-    await expect(migrate(integrationDatabaseUrl)).resolves.toEqual(["0001_init.sql", "0002_directory_sync.sql", "0003_qr_request.sql", "0004_membership_tag_rules.sql", "0005_tasks.sql", "0006_manual_tasks.sql", "0007_outbox_api_task_read.sql", "0008_events.sql", "0009_outbox_files.sql"]);
+    await expect(migrate(integrationDatabaseUrl)).resolves.toEqual(["0001_init.sql", "0002_directory_sync.sql", "0003_qr_request.sql", "0004_membership_tag_rules.sql", "0005_tasks.sql", "0006_manual_tasks.sql", "0007_outbox_api_task_read.sql", "0008_events.sql", "0009_outbox_files.sql", "0010_outbox_files_disk.sql"]);
     await expect(migrate(integrationDatabaseUrl)).resolves.toEqual([]);
 
     await expect(
       client.query("SELECT version FROM schema_migrations ORDER BY version"),
-    ).resolves.toMatchObject({ rows: [{ version: "0001" }, { version: "0002" }, { version: "0003" }, { version: "0004" }, { version: "0005" }, { version: "0006" }, { version: "0007" }, { version: "0008" }, { version: "0009" }] });
+    ).resolves.toMatchObject({ rows: [{ version: "0001" }, { version: "0002" }, { version: "0003" }, { version: "0004" }, { version: "0005" }, { version: "0006" }, { version: "0007" }, { version: "0008" }, { version: "0009" }, { version: "0010" }] });
   });
 
   it("enforces message identity, accent-insensitive search, and non-empty API key scope", async () => {

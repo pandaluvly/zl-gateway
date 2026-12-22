@@ -313,6 +313,17 @@ describe("files", () => {
     await expect(client.downloadFile("1")).rejects.toMatchObject({ status: 502, code: "file_unavailable" });
   });
 
+  it("uploads a file larger than 15 MB as raw bytes with PUT and the name in the query", async () => {
+    const { client, calls } = setup(() => json({ id: "10", kind: "file" }, 201));
+    const bytes = new Uint8Array(16 * 1024 * 1024);
+    expect(await client.addDraftFile("5", { filename: "clip quay.mp4", mediaType: "video/mp4", bytes })).toEqual({ id: "10", kind: "file" });
+    expect(calls[0]?.init.method).toBe("PUT");
+    expect(calls[0]?.url.pathname).toBe("/v1/outbox/5/files");
+    expect(calls[0]?.url.searchParams.get("filename")).toBe("clip quay.mp4");
+    expect(new Headers(calls[0]?.init.headers).get("content-type")).toBe("video/mp4");
+    expect(calls[0]?.init.body).toBe(bytes);
+  });
+
   it("uploads a draft file as base64 JSON and removes it by encoded ids", async () => {
     const { client, calls } = setup(({ init }) => (init.method === "DELETE" ? new Response(null, { status: 204 }) : json({ id: "9", kind: "file" }, 201)));
     const bytes = new Uint8Array(Buffer.from("%PDF-1.7"));

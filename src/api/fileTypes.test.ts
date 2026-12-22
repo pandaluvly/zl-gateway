@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { docx, exe, gif, jpeg, MSI_CLSID, ole, zipWith, pdf, png, pptx, webpExtended, webpLossless, webpLossy, xlsx, zip } from "../test/fileFixtures.js";
-import { checkFile, FileTypeError, imageDimensions, isPlainText, sniffMediaType, validFilename, zipEntryNames } from "./fileTypes.js";
+import { fileRulesFromContext } from "../zalo/client.js";
+import { checkFile, checkUpload, FileTypeError, imageDimensions, isPlainText, sniffMediaType, validFilename, zipEntryNames } from "./fileTypes.js";
 
 describe("checkFile", () => {
   it.each([
@@ -133,5 +134,42 @@ describe("zipEntryNames limits", () => {
   it("still reads a normal zip with many entries", () => {
     const names = Array.from({ length: 2000 }, (_, index) => `anh/${index}.jpg`);
     expect(zipEntryNames(zip(...names))?.length).toBe(2000);
+  });
+});
+
+describe("checkUpload (mọi đuôi)", () => {
+  it("accepts unknown extensions with harmless content, keeping a well-formed declared type", () => {
+    expect(checkUpload("robot.ex5", "application/octet-stream", Buffer.from("EX5\0data"))).toEqual({ kind: "file", mediaType: "application/octet-stream", width: null, height: null });
+    expect(checkUpload("clip.mp4", "video/mp4", Buffer.from([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70]))).toMatchObject({ kind: "file", mediaType: "video/mp4" });
+    expect(checkUpload("a.mq5", "bậy bạ", Buffer.from("int x;"))).toMatchObject({ mediaType: "application/octet-stream" });
+  });
+
+  it("refuses blocked extensions, programs, and files without an extension", () => {
+    for (const name of ["a.exe", "a.APK", "a.sh", "a.js", "a.html", "a.svg", "a.dmg", "khong-duoi"]) {
+      expect(() => checkUpload(name, "application/octet-stream", Buffer.from("x")), name).toThrow(FileTypeError);
+    }
+    for (const head of [Buffer.from("MZ\x90\0"), Buffer.from("\x7fELF"), Buffer.from([0xcf, 0xfa, 0xed, 0xfe]), Buffer.from("#!/usr/bin/env node")]) {
+      expect(() => checkUpload("a.bin", "application/octet-stream", head)).toThrow(FileTypeError);
+    }
+  });
+
+  it("refuses Zalo's restricted extensions", () => {
+    expect(() => checkUpload("a.xyz", "application/octet-stream", Buffer.from("x"), { restrictedExts: ["xyz"], maxFileBytes: null })).toThrow(/Zalo/);
+  });
+
+  it("checks known extensions by their own rule, even when the declared type is generic", () => {
+    expect(checkUpload("a.pdf", "application/octet-stream", pdf())).toMatchObject({ mediaType: "application/pdf" });
+    expect(() => checkUpload("a.pdf", "application/octet-stream", Buffer.from("not pdf"))).toThrow(FileTypeError);
+    expect(() => checkUpload("a.jpg", "image/jpeg", png(1, 1))).toThrow(FileTypeError);
+  });
+});
+
+describe("fileRulesFromContext", () => {
+  it("reads Zalo's sharefile settings", () => {
+    expect(fileRulesFromContext({ settings: { features: { sharefile: { restricted_ext_file: ["EXE", ".bat"], max_size_share_file_v3: 2048 } } } }))
+      .toEqual({ restrictedExts: ["exe", "bat"], maxFileBytes: 2048 * 1024 * 1024 });
+    expect(fileRulesFromContext({ settings: { features: { sharefile: { restricted_ext_file: "exe,bat" } } } })).toEqual({ restrictedExts: ["exe", "bat"], maxFileBytes: null });
+    expect(fileRulesFromContext({})).toBeNull();
+    expect(fileRulesFromContext(null)).toBeNull();
   });
 });

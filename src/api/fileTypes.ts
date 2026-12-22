@@ -315,3 +315,74 @@ export function checkFile(filename: string, declaredMediaType: string, bytes: Bu
 
 /** Đuôi chuẩn cho một loại (đặt tên khi tải file không có tên). */
 export const extensionFor = (mediaType: MediaType): string => FILE_RULES[mediaType].exts[0]!;
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Gửi mọi loại file (spec 2026-12-21 §2.2). Loại trong FILE_RULES (và mọi đuôi của chúng) vẫn kiểm chặt như trên.
+// Đuôi khác: nhận, trừ danh sách cấm (file chạy được, gói cài đặt, script) và trừ khi byte đầu là file chạy được,
+// zip có mục chạy được, hay bộ cài Windows (OLE mang CLSID của msi). Người duyệt thấy tên và cỡ trước khi bấm gửi.
+
+/** Đuôi không bao giờ gửi, dù nội dung là gì. */
+export const BLOCKED_EXTS: ReadonlySet<string> = new Set([
+  "exe", "msi", "msp", "mst", "scr", "com", "pif", "bat", "cmd", "ps1", "psm1", "vbs", "vbe", "js", "jse", "mjs", "cjs", "wsf", "wsh",
+  "hta", "jar", "jnlp", "apk", "aab", "xapk", "ipa", "dmg", "pkg", "mpkg", "sh", "bash", "zsh", "command", "py", "pyw", "pl", "rb",
+  "lnk", "dll", "sys", "cpl", "reg", "chm", "gadget", "appx", "appxbundle", "msix", "msixbundle", "deb", "rpm", "run", "elf", "so",
+  "dylib", "app", "workflow", "scpt", "applescript", "inf", "url", "desktop", "html", "htm", "svg", "xhtml", "mht", "mhtml",
+]);
+
+/** Byte đầu của file chạy được: PE (MZ), ELF, Mach-O (32/64, hai chiều byte, fat), script (`#!`). */
+export function looksExecutable(head: Buffer): boolean {
+  if (head.length >= 2 && (ascii(head, 0, 2) === "MZ" || ascii(head, 0, 2) === "#!")) return true;
+  if (head.length >= 4) {
+    if (ascii(head, 0, 4) === "\x7fELF") return true;
+    const magic = head.readUInt32BE(0);
+    if ([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca].includes(magic)) return true;
+  }
+  return false;
+}
+
+/** OLE mang CLSID gốc của bộ cài Windows (msi, msp, mst). */
+function isMsi(b: Buffer): boolean {
+  if (!isOle(b)) return false;
+  const clsid = oleRootClsid(b);
+  return clsid !== null && clsid[0]! >= 0x82 && clsid[0]! <= 0x86 && clsid[1] === 0x10 && clsid[2] === 0x0c && clsid[3] === 0x00
+    && clsid.subarray(4).equals(MSI_CLSID_TAIL);
+}
+
+const MEDIA_TOKEN = /^[a-z0-9!#$&^_.+-]{1,100}\/[a-z0-9!#$&^_.+-]{1,100}$/;
+
+/** Kết quả kiểm một file gửi lên. `mediaType` là loại đã biết, hay loại app khai (đúng dạng), không thì octet-stream. */
+export type CheckedUpload = Readonly<{ kind: FileKind; mediaType: string; width: number | null; height: number | null }>;
+
+/** Luật Zalo đọc từ cấu hình phiên đăng nhập (src/zalo/client.ts); null khi chưa có phiên. */
+export type ZaloFileRules = Readonly<{ restrictedExts: readonly string[]; maxFileBytes: number | null }>;
+
+/** Loại trong FILE_RULES mà đuôi này thuộc về (vd `jpeg` ⇒ image/jpeg), null nếu đuôi lạ. */
+function ruleForExt(ext: string): MediaType | null {
+  return MEDIA_TYPES.find((type) => FILE_RULES[type].exts.includes(ext)) ?? null;
+}
+
+/**
+ * Kiểm một file gửi lên (mọi đuôi). `bytes` là toàn bộ file: zip cần đọc thư mục trung tâm ở cuối file.
+ * - Đuôi thuộc FILE_RULES (ảnh, pdf, Office, txt, csv, zip): kiểm chặt như checkFile, theo loại của đuôi.
+ * - Đuôi khác: không thuộc BLOCKED_EXTS, không thuộc danh sách cấm của Zalo, byte không phải file chạy được,
+ *   zip thì không có mục chạy được, không phải bộ cài Windows.
+ * Sai ⇒ FileTypeError (API trả 415). Thông báo không chứa tên file hay nội dung.
+ */
+export function checkUpload(filename: string, declaredMediaType: string, bytes: Buffer, zalo: ZaloFileRules | null = null): CheckedUpload {
+  const ext = extensionOf(filename);
+  if (!ext) throw new FileTypeError("the file name needs an extension");
+  if (BLOCKED_EXTS.has(ext)) throw new FileTypeError(`.${ext} files cannot be sent`);
+  if (zalo?.restrictedExts.includes(ext)) throw new FileTypeError(`Zalo does not allow .${ext} files`);
+  const known = ruleForExt(ext);
+  if (known) {
+    const declared = normalizeMediaType(declaredMediaType);
+    // App khai loại khác (vd octet-stream cho .pdf): kiểm theo loại của đuôi.
+    return checkFile(filename, declared && FILE_RULES[declared].exts.includes(ext) ? declared : known, bytes);
+  }
+  if (looksExecutable(bytes)) throw new FileTypeError("the file content is a program");
+  if (isZip(bytes) && !isSafeZip(bytes)) throw new FileTypeError("the archive contains programs or cannot be read");
+  if (isMsi(bytes)) throw new FileTypeError("the file content is an installer");
+  const declared = declaredMediaType.split(";")[0]!.trim().toLowerCase();
+  const mediaType = MEDIA_TOKEN.test(declared) ? declared : "application/octet-stream";
+  return { kind: "file", mediaType, width: null, height: null };
+}

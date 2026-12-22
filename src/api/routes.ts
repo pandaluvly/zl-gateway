@@ -31,6 +31,10 @@ export type RouteDependencies = Readonly<{
   now?: () => number;
   /** fetch để tải file từ CDN Zalo (test thay bằng fetch giả, không gọi mạng thật). */
   fetchMedia?: FetchFn;
+  /** Trần tải hộ file khách gửi (mặc định 2 GB, biến MAX_DOWNLOAD_BYTES). */
+  maxDownloadBytes?: number;
+  /** Thư mục cất byte tệp kèm của nháp (biến OUTBOX_FILES_DIR). Không đặt thì byte nằm trong Postgres, trần nhỏ như cũ. */
+  outboxFilesDir?: string;
 }>;
 
 type MessageRow = { msg_id: string; type: string | null; attachment: unknown; recalled_at: unknown };
@@ -110,7 +114,7 @@ function peopleQuery(key: ApiKey, params: unknown[]): string {
     FROM people p JOIN visible v ON v.uid = p.uid`;
 }
 
-export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => null, publishEvent = () => undefined, now = Date.now, fetchMedia = fetch }: RouteDependencies): FastifyPluginAsync => async (v1) => {
+export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => null, publishEvent = () => undefined, now = Date.now, fetchMedia = fetch, maxDownloadBytes, outboxFilesDir }: RouteDependencies): FastifyPluginAsync => async (v1) => {
   // Hook gắn vào route của plugin, không so chuỗi URL: /%761/… vẫn khớp route /v1.
   v1.addHook("onRequest", async (request) => {
     request.apiKey = await authenticate(pool, request.headers.authorization);
@@ -284,8 +288,8 @@ export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => 
     return reply.code(204).send();
   });
 
-  registerMessageFileRoute(v1, pool, keyOf, fetchMedia);
+  registerMessageFileRoute(v1, pool, keyOf, fetchMedia, maxDownloadBytes === undefined ? {} : { maxBytes: maxDownloadBytes });
   registerTaskRoutes(v1, pool, keyOf);
-  registerOutboxRoutes(v1, pool, keyOf, zaloClient);
+  registerOutboxRoutes(v1, pool, keyOf, zaloClient, outboxFilesDir === undefined ? {} : { filesDir: outboxFilesDir });
   registerEventRoutes(v1, pool, keyOf, { publishEvent, now });
 };

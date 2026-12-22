@@ -171,13 +171,16 @@ paths:
     get:
       tags: [messages]
       operationId: downloadMessageFile
-      summary: Tải file hoặc hình khách gửi trong một tin
+      summary: Tải file, hình, video, tin thoại hay gif khách gửi trong một tin
       description: |
-        Gateway tải byte từ máy chủ file của Zalo rồi trả thẳng cho app; không lưu lại. Chỉ tin ảnh (`chat.photo`)
-        và tin file (`share.file`) chưa thu hồi; tin khác trả 404 `no_file`. Trường `file` của tin trong danh sách cho biết
-        tin có file tải được hay không. Tin ngoài phạm vi key trả 404 `not_found` như tin không tồn tại.
-        Trần 25 MB (413 `file_too_large`), chờ tối đa 30 giây (504 `file_timeout`). Link không thuộc máy chủ Zalo,
-        không phải https, chuyển hướng sang máy chủ lạ, hay Zalo trả lỗi (link hết hạn): 502 `file_unavailable`.
+        Gateway chuyển thẳng byte từ máy chủ file của Zalo tới app (không đệm cả file, không lưu lại). Tin có file:
+        ảnh (`chat.photo`), file (`share.file`, mọi đuôi), video (`chat.video.msg`), tin thoại (`chat.voice`), gif (`chat.gif`),
+        chưa thu hồi; tin khác trả 404 `no_file`. Trường `file` của tin trong danh sách cho biết tin có file tải được hay không.
+        Tin ngoài phạm vi key trả 404 `not_found` như tin không tồn tại.
+        Trần mặc định 2 GB, đặt bằng biến `MAX_DOWNLOAD_BYTES` (413 `file_too_large`, kèm cỡ thật khi Zalo có ghi cỡ).
+        Máy chủ Zalo không gửi byte nào trong 30 giây: 504 `file_timeout` nếu chưa bắt đầu trả; nếu đang trả dở thì gateway cắt
+        kết nối, app thấy file thiếu (so với `Content-Length` khi có). Link không thuộc máy chủ Zalo, không phải https,
+        chuyển hướng sang máy chủ lạ, hay Zalo trả lỗi (link hết hạn): 502 `file_unavailable`. App tải file lớn cần chờ đủ lâu.
       parameters:
         - name: msg_id
           in: path
@@ -187,8 +190,8 @@ paths:
         "200":
           description: |
             Byte của file. `Content-Type` lấy từ Zalo (loại chung chung thì nhận diện theo byte đầu),
-            `Content-Disposition: attachment; filename*=UTF-8''<tên>` (tên file gốc, ảnh thì `<msg_id>.<đuôi>`),
-            `Cache-Control: no-store`.
+            `Content-Disposition: attachment; filename*=UTF-8''<tên>` (tên file gốc; ảnh, video, tin thoại, gif thì `<msg_id>.<đuôi>`),
+            `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`. `Content-Length` khi Zalo cho biết.
           content:
             application/octet-stream:
               schema: { type: string, contentMediaType: application/octet-stream }
@@ -200,7 +203,7 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "413":
-          description: File lớn hơn 25 MB (`file_too_large`).
+          description: File lớn hơn trần tải hộ (`file_too_large`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -212,7 +215,7 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "503": { $ref: "#/components/responses/Unavailable" }
         "504":
-          description: Máy chủ file của Zalo không trả trong 30 giây (`file_timeout`).
+          description: Máy chủ file của Zalo không gửi byte nào trong 30 giây (`file_timeout`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -628,11 +631,14 @@ paths:
       description: |
         Cần quyền `outbox`, nháp trong phạm vi key và còn `draft` (không thì 409 `invalid_state`). Không gửi gì lên Zalo.
         Thân JSON tối đa 28 MB. `data_base64` là base64 chuẩn, không xuống dòng (sai thì 400 `invalid_base64`).
-        Mỗi nháp tối đa 5 file (409 `too_many_files`), mỗi file tối đa 20 MB (413 `file_too_large`), tổng tối đa 25 MB (413 `draft_too_large`).
-        Loại nhận: ảnh `image/jpeg` (.jpg, .jpeg), `image/png`, `image/webp`, `image/gif`; file `application/pdf`, `application/msword` (.doc),
-        `application/vnd.ms-excel` (.xls), `application/vnd.ms-powerpoint` (.ppt), `.docx`, `.xlsx`, `.pptx` (loại OOXML tương ứng),
-        `text/plain` (.txt), `text/csv` (.csv), `application/zip`. `media_type`, đuôi của `filename` và byte đầu của file phải khớp nhau;
-        txt, csv phải là UTF-8. Không khớp, hoặc ảnh không đọc được cỡ: 415 `unsupported_media_type`.
+        Route này cho file tối đa 20 MB; file lớn hơn dùng `PUT /v1/outbox/{id}/files?filename=…` (tải lên thô).
+        Mỗi nháp tối đa 5 file (409 `too_many_files`). Trần cỡ: khi gateway cất file trên đĩa (`OUTBOX_FILES_DIR`) 100 MB mỗi file
+        và 100 MB tổng; không thì 20 MB mỗi file, 25 MB tổng (413 `file_too_large`, `draft_too_large`).
+        Loại nhận: mọi đuôi, trừ file chạy được và gói cài đặt (exe, msi, bat, cmd, ps1, vbs, js, jar, apk, ipa, dmg, pkg, sh, py, dll, html, svg…),
+        trừ đuôi Zalo cấm cho tài khoản, và trừ file có nội dung là chương trình (MZ, ELF, Mach-O, `#!`), zip chứa chương trình, bộ cài Windows.
+        Ảnh (.jpg, .jpeg, .png, .webp, .gif), pdf, Office (.doc, .xls, .ppt, .docx, .xlsx, .pptx), .txt, .csv, .zip kiểm chặt:
+        byte đầu phải khớp đuôi, ảnh phải đọc được cỡ, txt và csv phải là UTF-8. Video (.mp4, .mov) gửi như tệp.
+        Sai: 415 `unsupported_media_type`.
       parameters:
         - $ref: "#/components/parameters/DraftId"
       requestBody:
@@ -654,12 +660,62 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "409": { $ref: "#/components/responses/Conflict" }
         "413":
-          description: File quá 20 MB (`file_too_large`), tổng file của nháp quá 25 MB (`draft_too_large`), hoặc thân request quá 28 MB.
+          description: File quá trần (`file_too_large`), tổng file của nháp quá trần (`draft_too_large`), hoặc thân request quá 28 MB.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
         "415":
           description: Loại file không nhận, hoặc `media_type`, đuôi và nội dung không khớp (`unsupported_media_type`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    put:
+      tags: [outbox]
+      operationId: uploadDraftFile
+      summary: Tải một file lên nháp, byte thô (cho file lớn)
+      description: |
+        Như `POST /v1/outbox/{id}/files` nhưng thân request là byte của file, không base64, không JSON. `Content-Type` là loại
+        của file (không có thì `application/octet-stream`). `Content-Length` bắt buộc (411 `length_required`); thân ngắn hơn
+        hay dài hơn số đó: 400 `upload_incomplete`. `filename` là tên file gửi lên Zalo, cùng luật tên và luật loại
+        như route POST. Gateway ghi byte thẳng ra đĩa khi có `OUTBOX_FILES_DIR` (trần 100 MB), không thì giữ trong bộ nhớ (trần 20 MB).
+      parameters:
+        - $ref: "#/components/parameters/DraftId"
+        - name: filename
+          in: query
+          required: true
+          description: Tên file gửi lên Zalo (mã hoá URL).
+          schema: { type: string, minLength: 1, maxLength: 200 }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, contentMediaType: application/octet-stream }
+      responses:
+        "201":
+          description: Tệp đã thêm (không kèm byte).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DraftFile"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "411":
+          description: Thiếu `Content-Length` (`length_required`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "413":
+          description: File quá trần (`file_too_large`) hoặc tổng file của nháp quá trần (`draft_too_large`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: Loại file không nhận (`unsupported_media_type`).
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -944,7 +1000,7 @@ components:
             code:
               type: string
               description: Mã máy đọc được.
-              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired]
+              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete]
             message:
               type: string
     Health:
@@ -1020,14 +1076,15 @@ components:
           description: Chỉ có khi key phạm vi "tất cả" và gửi `include=raw`.
     MessageFile:
       type: object
-      required: [kind, name, size, ext]
+      required: [kind, name, size, ext, duration]
       properties:
-        kind: { type: string, enum: [image, file] }
+        kind: { type: string, enum: [image, file, video, voice, gif] }
         name:
           type: string
-          description: Tên file gốc; ảnh không có tên thì `<msg_id>.<đuôi>`.
+          description: Tên file gốc; ảnh, video, tin thoại, gif không có tên thì `<msg_id>.<đuôi>`.
         size: { type: [integer, "null"], description: Cỡ (byte) Zalo khai báo; null nếu không biết. }
         ext: { type: [string, "null"], description: Đuôi viết thường, không có dấu chấm. }
+        duration: { type: [integer, "null"], description: Số giây của video và tin thoại khi Zalo cho biết; loại khác null. }
     Person:
       type: object
       required: [uid, display_name, zalo_name, aliases]

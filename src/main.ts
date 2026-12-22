@@ -189,6 +189,8 @@ void retry("API listen", async () => {
       // Outbox dùng lại phiên của listener; listener chưa "connected" thì không gửi (503). Không đăng nhập mới.
       zaloClient: () => running.listener?.status === "connected" ? running.client ?? null : null,
       publishEvent: (id) => webhooks.publishEvent(id),
+      ...(config.MAX_DOWNLOAD_BYTES !== undefined ? { maxDownloadBytes: config.MAX_DOWNLOAD_BYTES } : {}),
+      ...(config.OUTBOX_FILES_DIR !== undefined ? { outboxFilesDir: config.OUTBOX_FILES_DIR } : {}),
     },
     config.API_HOST,
     config.API_PORT,

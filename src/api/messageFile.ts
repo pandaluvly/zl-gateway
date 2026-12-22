@@ -1,7 +1,9 @@
-// Tải file, hình khách gửi (spec 2026-12-18 §2): GET /v1/messages/{msg_id}/file proxy byte từ CDN của Zalo.
+// Tải file, hình, video, tin thoại khách gửi (spec 2026-12-18 §2, mở rộng spec 2026-12-21 §2.1): GET /v1/messages/{msg_id}/file
+// chuyển thẳng byte từ CDN của Zalo tới app (stream), không đệm cả file trong RAM, không ghi đĩa.
 // Luật host chép từ consumers/lib/zaloMedia.ts (isAllowedUrl) và cách chọn URL chép từ consumers/lib/mediaAttach.ts:
-// gateway không import consumers/. Khác bản của job: chỉ nhận https, không thử lại, trần 25 MB, 30 giây.
-// Không lưu file, không ghi đĩa. Không log URL (có chữ ký, coi như bí mật), tên file hay nội dung: chỉ msg_id, kết quả, cỡ.
+// gateway không import consumers/. Khác bản của job: chỉ nhận https, không thử lại, trần mặc định 2 GB (biến MAX_DOWNLOAD_BYTES),
+// không có byte trong 30 giây thì cắt. Không log URL (có chữ ký, coi như bí mật), tên file hay nội dung: chỉ msg_id, kết quả, cỡ.
+import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { logger } from "../logger.js";
@@ -11,11 +13,15 @@ import type { ApiKey } from "./keys.js";
 import { inScope } from "./scope.js";
 
 export const ALLOWED_HOST_SUFFIXES = ["zdn.vn", "zadn.vn", "dlfl.vn", "flchat.vn", "dlmd.me"] as const;
-export const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024;
-export const DOWNLOAD_TIMEOUT_MS = 30_000;
+/** Trần mặc định: 2 GB, cỡ file lớn nhất Zalo cho gửi (Panda nêu 22/12/2026; gateway ghi trần thật của Zalo vào log lúc đăng nhập). */
+export const MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024;
+/** Không có byte nào trong chừng này thì cắt (lúc chờ header và lúc đang chảy). */
+export const DOWNLOAD_IDLE_MS = 30_000;
 export const MAX_REDIRECTS = 5;
+/** Ảnh `hd` chỉ dùng khi biết cỡ và cỡ không quá chừng này; không thì dùng `href` (bản thường). */
+const MAX_HD_PHOTO_BYTES = 25 * 1024 * 1024;
 /** Loại tin có file tải được. */
-const FILE_MESSAGE_TYPES = ["chat.photo", "share.file"] as const;
+const FILE_MESSAGE_TYPES = ["chat.photo", "share.file", "chat.video.msg", "chat.voice", "chat.gif"] as const;
 
 export type FetchFn = typeof fetch;
 
@@ -66,15 +72,38 @@ const declaredSize = (params: Record<string, unknown>): number | null => {
 
 const isUrl = (value: unknown): value is string => typeof value === "string" && value !== "";
 
-/** Trường `file` của một tin trong danh sách: app biết tin có file tải được mà không đọc `attachment` thô. */
-export type MessageFile = Readonly<{ kind: "image" | "file"; name: string; size: number | null; ext: string | null }>;
+/**
+ * Trường `file` của một tin trong danh sách: app biết tin có file tải được mà không đọc `attachment` thô.
+ * `duration`: số giây của video và tin thoại khi Zalo cho biết; loại khác null.
+ */
+export type MessageFileKind = "image" | "file" | "video" | "voice" | "gif";
+export type MessageFile = Readonly<{ kind: MessageFileKind; name: string; size: number | null; ext: string | null; duration: number | null }>;
 type Resolved = MessageFile & Readonly<{ url: string }>;
 
 type MessageRow = Readonly<{ msg_id: string; type: string | null; attachment: unknown; recalled_at: unknown }>;
 
+/** Đuôi theo đường dẫn URL, null khi không có hay URL hỏng. */
+const urlExt = (url: string): string | null => {
+  try {
+    return extOf(/\.([^./]+)$/.exec(new URL(url).pathname)?.[1]);
+  } catch {
+    return null;
+  }
+};
+
+/** Zalo ghi `duration` theo mili giây. */
+const durationSeconds = (params: Record<string, unknown>): number | null => {
+  const ms = Number(params.duration);
+  return Number.isFinite(ms) && ms > 0 ? Math.round(ms / 1000) : null;
+};
+
 /**
- * File của một tin: ảnh (`chat.photo`) hoặc file (`share.file`), chưa thu hồi, có URL. Null với loại tin khác.
- * Ảnh: bản `hd` khi biết cỡ và cỡ không vượt trần 25 MB; không thì `href`. File: `href`.
+ * File của một tin chưa thu hồi, có URL; null với loại tin khác.
+ * - Ảnh (`chat.photo`): bản `hd` khi biết cỡ và cỡ ≤ 25 MB; không thì `href`.
+ * - File (`share.file`): `href`, tên theo `title`.
+ * - Video (`chat.video.msg`): `href` (mp4).
+ * - Tin thoại (`chat.voice`): `params.m4a` nếu có, không thì `href` (aac).
+ * - Gif (`chat.gif`): `params.hd` nếu có, không thì `href`.
  * URL chỉ chọn ở đây; host được kiểm lúc tải (URL lạ ⇒ 502), để app vẫn thấy tin có file.
  */
 export function resolveFile(message: MessageRow): Resolved | null {
@@ -83,90 +112,176 @@ export function resolveFile(message: MessageRow): Resolved | null {
   const params = attachmentParams(attachment);
   const size = declaredSize(params);
   const href = attachment.href;
-  if (message.type === "chat.photo") {
-    const url = isUrl(params.hd) && size !== null && size <= MAX_DOWNLOAD_BYTES ? params.hd : isUrl(href) ? href : isUrl(params.hd) ? params.hd : null;
-    if (url === null) return null;
-    // Ảnh Zalo không có tên; đuôi lấy theo đường dẫn URL (thường .jpg), không có thì jpg.
-    let ext = "jpg";
-    try {
-      ext = extOf(/\.([^./]+)$/.exec(new URL(url).pathname)?.[1]) ?? "jpg";
-    } catch { /* URL hỏng: giữ jpg, lúc tải sẽ 502 */ }
-    return { kind: "image", name: `${message.msg_id}.${ext}`, size, ext, url };
+  const id = message.msg_id;
+  switch (message.type) {
+    case "chat.photo": {
+      const url = isUrl(params.hd) && size !== null && size <= MAX_HD_PHOTO_BYTES ? params.hd : isUrl(href) ? href : isUrl(params.hd) ? params.hd : null;
+      if (url === null) return null;
+      // Ảnh Zalo không có tên; đuôi lấy theo đường dẫn URL (thường .jpg), không có thì jpg.
+      const ext = urlExt(url) ?? "jpg";
+      return { kind: "image", name: `${id}.${ext}`, size, ext, duration: null, url };
+    }
+    case "chat.video.msg": {
+      if (!isUrl(href)) return null;
+      return { kind: "video", name: `${id}.mp4`, size, ext: "mp4", duration: durationSeconds(params), url: href };
+    }
+    case "chat.voice": {
+      const url = isUrl(params.m4a) ? params.m4a : isUrl(href) ? href : null;
+      if (url === null) return null;
+      const ext = urlExt(url) ?? (url === params.m4a ? "m4a" : "aac");
+      return { kind: "voice", name: `${id}.${ext}`, size, ext, duration: durationSeconds(params), url };
+    }
+    case "chat.gif": {
+      const url = isUrl(params.hd) ? params.hd : isUrl(href) ? href : null;
+      if (url === null) return null;
+      return { kind: "gif", name: `${id}.gif`, size, ext: "gif", duration: null, url };
+    }
+    default: {
+      if (!isUrl(href)) return null;
+      const title = typeof attachment.title === "string" ? attachment.title.trim() : "";
+      const ext = extOf(params.fileExt) ?? extOf(/\.([^./\\]{1,5})$/.exec(title)?.[1]);
+      const name = title !== "" ? title : `${id}${ext ? `.${ext}` : ""}`;
+      return { kind: "file", name, size, ext, duration: null, url: href };
+    }
   }
-  if (!isUrl(href)) return null;
-  const title = typeof attachment.title === "string" ? attachment.title.trim() : "";
-  const ext = extOf(params.fileExt) ?? extOf(/\.([^./\\]{1,5})$/.exec(title)?.[1]);
-  const name = title !== "" ? title : `${message.msg_id}${ext ? `.${ext}` : ""}`;
-  return { kind: "file", name, size, ext, url: href };
 }
 
 /** Gắn trường `file` vào một tin trả ra ngoài (danh sách tin, tìm kiếm, webhook). */
 export function withFile<Row extends MessageRow>(row: Row): Row & { file: MessageFile | null } {
   const resolved = resolveFile(row);
-  return { ...row, file: resolved ? { kind: resolved.kind, name: resolved.name, size: resolved.size, ext: resolved.ext } : null };
+  return { ...row, file: resolved ? { kind: resolved.kind, name: resolved.name, size: resolved.size, ext: resolved.ext, duration: resolved.duration } : null };
 }
 
-export type DownloadResult =
-  | Readonly<{ ok: true; bytes: Buffer; contentType: string | null }>
-  | Readonly<{ ok: false; reason: "host" | "redirect" | "http" | "too_large" | "timeout" | "network" }>;
+export type DownloadFailure = Readonly<{ ok: false; reason: "host" | "redirect" | "http" | "too_large" | "timeout" | "network" }>;
+/**
+ * Tải được: `head` là mấy byte đầu (để nhận diện loại), `body` là TOÀN BỘ file (gồm cả `head`) chảy dần, không đệm cả file.
+ * `body` tự ngắt (lỗi `too_large` / `timeout` / `network`) khi vượt trần, đứng yên quá lâu, hay mạng hỏng giữa chừng.
+ */
+export type DownloadStream = Readonly<{ ok: true; head: Buffer; body: Readable; contentType: string | null; contentLength: number | null }>;
+export type DownloadResult = DownloadStream | DownloadFailure;
+
+/** Lỗi khi đang chảy (sau khi đã trả 200): Fastify cắt kết nối, app thấy file tải dở. */
+export class DownloadAbortedError extends Error {
+  override readonly name = "DownloadAbortedError";
+  constructor(readonly reason: "too_large" | "timeout" | "network") { super(`download aborted: ${reason}`); }
+}
 
 const isAbort = (error: unknown): boolean => error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+/** Byte đầu đủ để nhận diện loại (sniffMediaType cần tối đa 12). */
+const HEAD_BYTES = 64;
 
 /**
- * Tải cả file vào bộ nhớ (≤ maxBytes). Tự theo chuyển hướng (redirect: manual), kiểm host trước MỖI lần gọi.
- * Chỉ nhận HTTP 200. Đọc theo luồng, quá cỡ thì huỷ ngay. Không ném lỗi, không thử lại.
+ * Mở luồng tải (≤ maxBytes). Tự theo chuyển hướng (redirect: manual), kiểm host trước MỖI lần gọi. Chỉ nhận HTTP 200.
+ * Timeout theo tốc độ: không có byte nào trong `idleMs` thì cắt (lúc chờ header cũng tính). Không ném lỗi trước khi
+ * trả kết quả, không thử lại. Người gọi phải đọc hết hoặc huỷ `body`.
  */
-export async function downloadFile(url: string, options: Readonly<{ fetch: FetchFn; maxBytes?: number; timeoutMs?: number }>): Promise<DownloadResult> {
+export async function openDownload(url: string, options: Readonly<{ fetch: FetchFn; maxBytes?: number; idleMs?: number }>): Promise<DownloadResult> {
   const maxBytes = options.maxBytes ?? MAX_DOWNLOAD_BYTES;
-  const signal = AbortSignal.timeout(options.timeoutMs ?? DOWNLOAD_TIMEOUT_MS);
+  const idleMs = options.idleMs ?? DOWNLOAD_IDLE_MS;
+  const controller = new AbortController();
+  let timer: NodeJS.Timeout | undefined;
+  const touch = (): void => {
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(new DOMException("idle", "TimeoutError")), idleMs);
+    timer.unref?.();
+  };
+  const stop = (): void => clearTimeout(timer);
+  const failed = (reason: DownloadFailure["reason"]): DownloadFailure => { stop(); return { ok: false, reason }; };
+  const errorReason = (error: unknown): "timeout" | "network" => isAbort(error) || controller.signal.aborted ? "timeout" : "network";
+
+  touch();
   let current = url;
   let response: Response;
   for (let hop = 0; ; hop += 1) {
-    if (!fetchable(current)) return { ok: false, reason: hop === 0 ? "host" : "redirect" };
+    if (!fetchable(current)) return failed(hop === 0 ? "host" : "redirect");
     try {
-      response = await options.fetch(current, { method: "GET", redirect: "manual", signal });
+      response = await options.fetch(current, { method: "GET", redirect: "manual", signal: controller.signal });
     } catch (error) {
-      return { ok: false, reason: isAbort(error) || signal.aborted ? "timeout" : "network" };
+      return failed(errorReason(error));
     }
     if (response.status < 300 || response.status >= 400) break;
     const location = response.headers.get("location");
     await response.body?.cancel().catch(() => undefined);
-    if (!location || hop >= MAX_REDIRECTS) return { ok: false, reason: "redirect" };
+    if (!location || hop >= MAX_REDIRECTS) return failed("redirect");
     try {
       current = new URL(location, current).toString();
     } catch {
-      return { ok: false, reason: "redirect" };
+      return failed("redirect");
     }
   }
   if (response.status !== 200) {
     await response.body?.cancel().catch(() => undefined);
-    return { ok: false, reason: "http" };
+    return failed("http");
   }
-  const declared = Number(response.headers.get("content-length"));
-  if (Number.isFinite(declared) && declared > maxBytes) {
+  const declaredRaw = response.headers.get("content-length");
+  const declared = declaredRaw !== null && /^\d+$/.test(declaredRaw.trim()) ? Number(declaredRaw) : null;
+  // fetch tự giải nén gzip/br: khi có content-encoding, content-length là cỡ bản nén, không dùng để trả cho app.
+  const encoded = (response.headers.get("content-encoding") ?? "identity").trim().toLowerCase() !== "identity";
+  if (declared !== null && declared > maxBytes) {
     await response.body?.cancel().catch(() => undefined);
-    return { ok: false, reason: "too_large" };
+    return failed("too_large");
   }
-  const chunks: Uint8Array[] = [];
-  let total = 0;
+
   const reader = response.body?.getReader();
-  if (reader) {
-    try {
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        if (total > maxBytes) {
-          await reader.cancel().catch(() => undefined);
-          return { ok: false, reason: "too_large" };
-        }
-        chunks.push(value);
+  // fetch thật huỷ body khi signal bị huỷ, nhưng không phải luồng nào cũng vậy: tự đua với signal để chắc chắn cắt được.
+  const aborted = new Promise<never>((_, reject) => {
+    const fail = (): void => reject(controller.signal.reason ?? new DOMException("idle", "TimeoutError"));
+    if (controller.signal.aborted) fail(); else controller.signal.addEventListener("abort", fail, { once: true });
+  });
+  aborted.catch(() => undefined);
+  const read = (): Promise<ReadableStreamReadResult<Uint8Array>> => Promise.race([reader!.read(), aborted]);
+  const headChunks: Uint8Array[] = [];
+  let total = 0;
+  let finished = reader === undefined;
+  try {
+    while (!finished && total < HEAD_BYTES) {
+      const { done, value } = await read();
+      if (done) { finished = true; break; }
+      touch();
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader!.cancel().catch(() => undefined);
+        return failed("too_large");
       }
-    } catch (error) {
-      return { ok: false, reason: isAbort(error) || signal.aborted ? "timeout" : "network" };
+      headChunks.push(value);
+    }
+  } catch (error) {
+    await reader?.cancel().catch(() => undefined);
+    return failed(errorReason(error));
+  }
+  if (finished) stop();
+  const head = Buffer.concat(headChunks);
+
+  async function* chunks(): AsyncGenerator<Buffer> {
+    try {
+      if (head.length > 0) yield head;
+      if (finished) return;
+      for (;;) {
+        let next: ReadableStreamReadResult<Uint8Array>;
+        try {
+          next = await read();
+        } catch (error) {
+          throw new DownloadAbortedError(errorReason(error));
+        }
+        if (next.done) { finished = true; return; }
+        touch();
+        total += next.value.byteLength;
+        if (total > maxBytes) throw new DownloadAbortedError("too_large");
+        yield Buffer.from(next.value.buffer, next.value.byteOffset, next.value.byteLength);
+      }
+    } finally {
+      stop();
+      if (!finished) await reader?.cancel().catch(() => undefined);
     }
   }
-  return { ok: true, bytes: Buffer.concat(chunks), contentType: response.headers.get("content-type") };
+  return { ok: true, head, body: Readable.from(chunks(), { objectMode: false }), contentType: response.headers.get("content-type"), contentLength: encoded ? null : declared };
+}
+
+/** Đọc hết vào bộ nhớ: chỉ cho test và file nhỏ. */
+export async function readAll(result: DownloadStream): Promise<Buffer> {
+  const parts: Buffer[] = [];
+  for await (const chunk of result.body) parts.push(chunk as Buffer);
+  return Buffer.concat(parts);
 }
 
 /** Content-type CDN hay trả cho file: khi đó mới nhận diện bằng byte đầu. */
@@ -193,18 +308,29 @@ export function contentDisposition(name: string): string {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
-const STATUS: Record<Exclude<DownloadResult, { ok: true }>["reason"], [number, string, string]> = {
-  host: [502, "file_unavailable", "The file link is not on a Zalo server"],
-  redirect: [502, "file_unavailable", "The file server redirected somewhere not allowed"],
-  http: [502, "file_unavailable", "The file server did not return the file"],
-  network: [502, "file_unavailable", "Could not reach the file server"],
-  too_large: [413, "file_too_large", `The file is larger than ${MAX_DOWNLOAD_BYTES / 1024 / 1024} MB`],
-  timeout: [504, "file_timeout", `The file server did not answer within ${DOWNLOAD_TIMEOUT_MS / 1000} seconds`],
+const mb = (bytes: number): string => `${Math.round(bytes / 1024 / 1024)} MB`;
+
+const failure = (reason: DownloadFailure["reason"], maxBytes: number): ApiError => {
+  const table: Record<DownloadFailure["reason"], [number, string, string]> = {
+    host: [502, "file_unavailable", "The file link is not on a Zalo server"],
+    redirect: [502, "file_unavailable", "The file server redirected somewhere not allowed"],
+    http: [502, "file_unavailable", "The file server did not return the file"],
+    network: [502, "file_unavailable", "Could not reach the file server"],
+    too_large: [413, "file_too_large", `The file is larger than ${mb(maxBytes)}`],
+    timeout: [504, "file_timeout", `The file server sent nothing for ${DOWNLOAD_IDLE_MS / 1000} seconds`],
+  };
+  const [status, code, text] = table[reason];
+  return new ApiError(status, code, text);
 };
 
 const MSG_ID = /^[^\0]{1,200}$/;
 
-export function registerMessageFileRoute(v1: FastifyInstance, pool: Pool, keyOf: (request: FastifyRequest) => ApiKey, fetchFn: FetchFn): void {
+export type MessageFileOptions = Readonly<{ maxBytes?: number; idleMs?: number }>;
+
+export function registerMessageFileRoute(
+  v1: FastifyInstance, pool: Pool, keyOf: (request: FastifyRequest) => ApiKey, fetchFn: FetchFn, options: MessageFileOptions = {},
+): void {
+  const maxBytes = options.maxBytes ?? MAX_DOWNLOAD_BYTES;
   v1.get<{ Params: { msg_id: string } }>(
     "/messages/:msg_id/file",
     { schema: { querystring: { type: "object", additionalProperties: false, properties: {}, required: [] } } },
@@ -220,25 +346,36 @@ export function registerMessageFileRoute(v1: FastifyInstance, pool: Pool, keyOf:
       if (!message) throw notFound();
       const file = resolveFile(message);
       if (!file) throw new ApiError(404, "no_file", "This message has no downloadable file");
+      // Zalo đã ghi cỡ và cỡ vượt trần: báo ngay, không gọi CDN.
+      if (file.size !== null && file.size > maxBytes) {
+        logger.info("message file", { msg_id: msgId, result: "too_large", size: file.size });
+        throw new ApiError(413, "file_too_large", `The file is ${mb(file.size)}, larger than the ${mb(maxBytes)} limit`);
+      }
 
-      const result = await downloadFile(file.url, { fetch: fetchFn });
+      const result = await openDownload(file.url, { fetch: fetchFn, maxBytes, ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : {}) });
       if (!result.ok) {
         logger.info("message file", { msg_id: msgId, result: result.reason });
-        const [status, code, text] = STATUS[result.reason];
-        throw new ApiError(status, code, text);
+        throw failure(result.reason, maxBytes);
       }
-      const type = responseType(result.contentType, result.bytes);
-      const sniffed = sniffMediaType(result.bytes);
+      const type = responseType(result.contentType, result.head);
+      const sniffed = sniffMediaType(result.head);
       // Ảnh không có tên: đổi đuôi theo loại thật (vd CDN trả png).
       const name = file.kind === "image" && sniffed?.startsWith("image/") ? `${msgId}.${extensionFor(sniffed)}` : file.name;
-      logger.info("message file", { msg_id: msgId, result: "ok", size: result.bytes.length });
+      const started = Date.now();
+      let sent = 0;
+      result.body.on("data", (chunk: Buffer) => { sent += chunk.length; });
+      result.body.on("end", () => logger.info("message file", { msg_id: msgId, result: "ok", size: sent, ms: Date.now() - started }));
+      result.body.on("error", (error) => {
+        logger.warn("message file", { msg_id: msgId, result: error instanceof DownloadAbortedError ? error.reason : "network", size: sent });
+      });
       request.rowsReturned = 1;
-      return reply
+      reply
         .header("content-type", type)
         .header("content-disposition", contentDisposition(name))
         .header("cache-control", "no-store")
-        .header("x-content-type-options", "nosniff")
-        .send(result.bytes);
+        .header("x-content-type-options", "nosniff");
+      if (result.contentLength !== null) reply.header("content-length", result.contentLength);
+      return reply.send(result.body);
     },
   );
 }

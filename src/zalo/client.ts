@@ -2,6 +2,7 @@
 import { readFile } from "node:fs/promises";
 import * as zca from "zca-js";
 import { readSendMode } from "../config.js";
+import { logger } from "../logger.js";
 import { SessionStoreError, SessionUnavailableError } from "./loginError.js";
 import { processLoginThrottle, type LoginThrottle } from "./loginThrottle.js";
 import { ThreadType, type GroupInfo, type LoginQRCallback, type ProfileInfo } from "./zcaTypes.js";
@@ -18,11 +19,27 @@ export type ZaloSendResult = Readonly<{ msgId: string | null }>;
  */
 export type ZaloAttachment = Readonly<{ data: Buffer; filename: string; totalSize: number; width?: number; height?: number }>;
 
+/** Luật file Zalo áp cho tài khoản (cấu hình phiên đăng nhập, `settings.features.sharefile`). */
+export type ZaloFileRules = Readonly<{ restrictedExts: readonly string[]; maxFileBytes: number | null }>;
+
+/** Đọc luật file từ context của zca-js; thiếu hay sai dạng thì null / rỗng. */
+export function fileRulesFromContext(context: unknown): ZaloFileRules | null {
+  const sharefile = (context as { settings?: { features?: { sharefile?: Record<string, unknown> } } } | null)?.settings?.features?.sharefile;
+  if (!sharefile || typeof sharefile !== "object") return null;
+  const raw = sharefile.restricted_ext_file;
+  const list = Array.isArray(raw) ? raw : typeof raw === "string" ? raw.split(/[,;\s]+/) : [];
+  const restrictedExts = list.filter((ext): ext is string => typeof ext === "string" && ext !== "").map((ext) => ext.toLowerCase().replace(/^\./, ""));
+  const maxMb = Number(sharefile.max_size_share_file_v3);
+  return { restrictedExts, maxFileBytes: Number.isFinite(maxMb) && maxMb > 0 ? maxMb * 1024 * 1024 : null };
+}
+
 export interface ZaloClient {
   login(): Promise<void>;
   /** Đăng nhập bằng QR; xong thì client đã đăng nhập, gọi thẳng start() được. */
   loginQR(callback: LoginQRCallback): Promise<void>;
   getOwnId(): string;
+  /** Luật file Zalo của phiên đang chạy; null khi chưa đăng nhập hay không đọc được. */
+  fileRules(): ZaloFileRules | null;
   getAllGroups(): Promise<Record<string, unknown>>;
   getGroupInfo(ids: string[]): Promise<{ gridInfoMap?: Record<string, ZaloGroupInfo> }>;
   getUserInfo(ids: string[]): Promise<{ changed_profiles?: Record<string, ProfileInfo> }>;
@@ -68,6 +85,7 @@ export class RealZaloClient implements ZaloClient {
     this.api = await new Zalo({ selfListen: true, logging: false }).login(credentials as any);
     this.attached = false;
     this.attachHandlers();
+    this.logFileRules();
   }
 
   async loginQR(callback: LoginQRCallback): Promise<void> {
@@ -76,6 +94,7 @@ export class RealZaloClient implements ZaloClient {
     this.api = await new Zalo({ selfListen: true, logging: false }).loginQR({}, callback);
     this.attached = false;
     this.attachHandlers();
+    this.logFileRules();
   }
 
   private attachHandlers(): void {
@@ -96,6 +115,22 @@ export class RealZaloClient implements ZaloClient {
   }
 
   getOwnId(): string { return String(this.api.getOwnId()); }
+  fileRules(): ZaloFileRules | null {
+    if (!this.api) return null;
+    try {
+      return fileRulesFromContext(this.api.getContext());
+    } catch {
+      return null;
+    }
+  }
+
+  /** Ghi luật file Zalo vào log sau khi đăng nhập (spec 2026-12-21 §2.1): biết trần thật thay vì đoán. */
+  private logFileRules(): void {
+    const rules = this.fileRules();
+    logger.info("zalo file rules", rules
+      ? { max_file_mb: rules.maxFileBytes === null ? null : Math.round(rules.maxFileBytes / 1024 / 1024), restricted_exts: rules.restrictedExts.join(",") }
+      : { max_file_mb: null, restricted_exts: null });
+  }
   getAllGroups(): Promise<Record<string, unknown>> { return this.api.getAllGroups(); }
   getGroupInfo(ids: string[]): Promise<{ gridInfoMap?: Record<string, ZaloGroupInfo> }> { return this.api.getGroupInfo(ids); }
   getUserInfo(ids: string[]): Promise<{ changed_profiles?: Record<string, ProfileInfo> }> { return this.api.getUserInfo(ids); }
@@ -154,6 +189,8 @@ export class FakeZaloClient implements ZaloClient {
   groupInfo: Record<string, ZaloGroupInfo> = {};
   userInfo: Record<string, ProfileInfo> = {};
   ownId = "fake-owner";
+  rules: ZaloFileRules | null = null;
+  fileRules(): ZaloFileRules | null { return this.rules; }
   /** Kịch bản cho loginQR: gọi callback như zca-js, ném lỗi để giả đăng nhập hỏng. */
   qrScript: (callback: LoginQRCallback) => Promise<void> = async () => undefined;
   async login(): Promise<void> { this.calls.push("login"); }

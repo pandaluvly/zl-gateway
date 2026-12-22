@@ -4,9 +4,9 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createKey } from "../admin.js";
 import { createTestDatabase } from "../test/database.js";
-import { docx, exe, gif, jpeg, pdf, png } from "../test/fileFixtures.js";
+import { exe, gif, jpeg, pdf, png } from "../test/fileFixtures.js";
 import { FakeZaloClient } from "../zalo/client.js";
-import { MAX_DOWNLOAD_BYTES, type FetchFn } from "./messageFile.js";
+import { type FetchFn } from "./messageFile.js";
 import { buildServer } from "./server.js";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
@@ -14,6 +14,8 @@ const encryptionKey = Buffer.alloc(32, 7);
 const CDN = "https://f21-zpc.zdn.vn/jpg/1/anh.jpg";
 const FILE_CDN = "https://dl.dlfl.vn/file/bao-gia";
 const MB = 1024 * 1024;
+/** Trần nhỏ cho test (mặc định thật là 2 GB). */
+const MAX_DOWNLOAD_BYTES = 25 * MB;
 
 type DraftFile = { id: string; kind: string; filename: string; media_type: string; size: number; width: number | null; height: number | null };
 type Draft = { id: string; text: string; status: string; error: string | null; files: DraftFile[] };
@@ -55,7 +57,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 files", () => {
       fetched.push(String(input));
       return cdn(String(input));
     };
-    server = buildServer({ pool: database.pool, encryptionKey, listenerStatus: () => "connected", zaloClient: () => client, fetchMedia });
+    server = buildServer({ pool: database.pool, encryptionKey, listenerStatus: () => "connected", zaloClient: () => client, fetchMedia, maxDownloadBytes: MAX_DOWNLOAD_BYTES });
     await server.ready();
   });
 
@@ -153,12 +155,47 @@ describe.skipIf(!testDatabaseUrl)("API v1 files", () => {
       expect((await call("GET", "/v1/messages/moved/file", keys.reader)).statusCode).toBe(502);
     });
 
-    it("answers 413 file_too_large past 25 MB", async () => {
-      await addPhoto("big", "g-bep", { href: CDN });
-      cdn = async () => new Response(new Uint8Array(MAX_DOWNLOAD_BYTES + 1));
-      const response = await call("GET", "/v1/messages/big/file", keys.reader);
-      expect(response.statusCode).toBe(413);
-      expect(response.json()).toMatchObject({ error: { code: "file_too_large" } });
+    it("answers 413 file_too_large past the cap: from Zalo's size without calling the CDN, or from content-length", async () => {
+      await addPhoto("big", "g-bep", { href: FILE_CDN, title: "to.pdf", params: JSON.stringify({ fileSize: MAX_DOWNLOAD_BYTES + 1 }) }, "share.file");
+      const known = await call("GET", "/v1/messages/big/file", keys.reader);
+      expect(known.statusCode).toBe(413);
+      expect(known.json()).toMatchObject({ error: { code: "file_too_large", message: expect.stringContaining("25 MB") } });
+      expect(fetched).toEqual([]);
+
+      await addPhoto("big2", "g-bep", { href: CDN });
+      cdn = async () => new Response("x", { headers: { "content-length": String(MAX_DOWNLOAD_BYTES + 1) } });
+      const declared = await call("GET", "/v1/messages/big2/file", keys.reader);
+      expect(declared.statusCode).toBe(413);
+    });
+
+    it("cuts the response when the CDN sends more than the cap without declaring it", async () => {
+      await addPhoto("big3", "g-bep", { href: CDN });
+      cdn = async () => new Response(new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (let i = 0; i < 27; i += 1) controller.enqueue(new Uint8Array(MB));
+          controller.close();
+        },
+      }));
+      // Đã trả 200 rồi mới vượt: kết nối bị cắt, app không nhận đủ (inject báo lỗi, hay nhận thiếu).
+      const response = await call("GET", "/v1/messages/big3/file", keys.reader).then((value) => value, () => null);
+      if (response !== null) expect(response.rawPayload.length).toBeLessThanOrEqual(MAX_DOWNLOAD_BYTES);
+    });
+
+    it("downloads a video, a voice message and a gif", async () => {
+      await addPhoto("vid", "g-bep", { href: "https://video-stal-1.dlmd.me/v", params: JSON.stringify({ duration: 5000, fileSize: 3 }) }, "chat.video.msg");
+      await addPhoto("voi", "g-bep", { href: "https://voice-aac-dl.zdn.vn/a.aac", params: JSON.stringify({ m4a: "https://voice-aac-dl.zdn.vn/a.m4a" }) }, "chat.voice");
+      cdn = async () => new Response("abc", { headers: { "content-type": "video/mp4", "content-length": "3" } });
+      const video = await call("GET", "/v1/messages/vid/file", keys.reader);
+      expect(video.statusCode).toBe(200);
+      expect(video.headers["content-type"]).toBe("video/mp4");
+      expect(video.headers["content-length"]).toBe("3");
+      expect(video.headers["content-disposition"]).toContain("vid.mp4");
+      expect(video.headers["x-content-type-options"]).toBe("nosniff");
+      cdn = async () => new Response("aac");
+      const voice = await call("GET", "/v1/messages/voi/file", keys.reader);
+      expect(voice.statusCode).toBe(200);
+      expect(voice.headers["content-disposition"]).toContain("voi.m4a");
+      expect(fetched).toEqual(["https://video-stal-1.dlmd.me/v", "https://voice-aac-dl.zdn.vn/a.m4a"]);
     });
 
     it("never logs the link or the file name", async () => {
@@ -220,7 +257,8 @@ describe.skipIf(!testDatabaseUrl)("API v1 files", () => {
       const draft = await createDraft();
       for (const [filename, mediaType, bytes] of [
         ["anh.png", "image/png", jpeg(1, 1)], ["anh.jpg", "image/png", png(1, 1)], ["app.exe", "application/x-msdownload", exe()],
-        ["bao-gia.pdf", "application/pdf", exe()], ["moi.docx", "application/pdf", docx()], ["anh.png", "image/png", Buffer.from("không phải ảnh")],
+        ["bao-gia.pdf", "application/pdf", exe()], ["moi.docx", "application/pdf", pdf()], ["moi.docx", "application/octet-stream", exe()],
+        ["virus.ex5", "application/octet-stream", exe()], ["script.ex5", "text/plain", Buffer.from("#!/bin/sh\nrm -rf /")], ["cai.py", "text/plain", Buffer.from("print(1)")], ["anh.png", "image/png", Buffer.from("không phải ảnh")],
       ] as const) {
         const response = await upload(draft.id, filename, mediaType, bytes);
         expect(response.statusCode, filename).toBe(415);

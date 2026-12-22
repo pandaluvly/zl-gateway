@@ -23,7 +23,11 @@ const environmentSchema = z.object({
   ZALO_CREDENTIALS_FILE: z.string().min(1).optional(),
   TELEGRAM_BOT_TOKEN: z.string().min(1).optional(),
   TELEGRAM_CHAT_ID: z.string().min(1).optional(),
-  LOG_LEVEL: z.string().default("info")
+  LOG_LEVEL: z.string().default("info"),
+  /** Trần tải hộ file khách gửi, byte. Mặc định 2 GB (src/api/messageFile.ts). */
+  MAX_DOWNLOAD_BYTES: z.coerce.number().int().min(1024 * 1024).max(8 * 1024 * 1024 * 1024).optional(),
+  /** Thư mục (đường dẫn tuyệt đối, trên volume) cất byte tệp kèm của nháp. Không đặt ⇒ byte nằm trong Postgres, trần 20/25 MB như cũ. */
+  OUTBOX_FILES_DIR: z.string().regex(/^\//, "must be an absolute path").optional()
 });
 
 export type Config = z.infer<typeof environmentSchema>;

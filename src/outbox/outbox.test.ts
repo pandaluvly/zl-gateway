@@ -4,7 +4,7 @@ import { createTestDatabase } from "../test/database.js";
 import { FakeZaloClient } from "../zalo/client.js";
 import {
   OutboxDisabledError, OutboxEmptyError, OutboxFileLimitError, OutboxNoRecentIncomingError, OutboxRateLimitError, OutboxSendFailedError,
-  OutboxService, OutboxStateError, OutboxUnavailableError, readActiveAutoReplyRules, sendErrorCode, type NewOutboxFile,
+  OutboxService, OutboxStateError, OutboxUnavailableError, readActiveAutoReplyRules, sendErrorCode, sendTimeoutMs, type NewOutboxFile,
 } from "./index.js";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
@@ -193,7 +193,15 @@ describe.skipIf(!testDatabaseUrl)("outbox records", () => {
 
   const pdfFile: NewOutboxFile = { kind: "file", filename: "a.pdf", mediaType: "application/pdf", width: null, height: null, bytes: Buffer.from("%PDF-1.7 x") };
 
-  it.each([[false, 30_000], [true, 120_000]] as const)("with files=%s waits %i ms for Zalo, then marks timeout_unknown without retrying", async (withFile, limit) => {
+  it("scales the send timeout with the file size, up to 10 minutes", () => {
+    expect(sendTimeoutMs(null)).toBe(30_000);
+    expect(sendTimeoutMs(1)).toBe(121_000);
+    expect(sendTimeoutMs(100 * 1024 * 1024)).toBe(520_000);
+    expect(sendTimeoutMs(2 * 1024 * 1024 * 1024)).toBe(600_000);
+  });
+
+  // File pdf nhỏ: 120 giây + 1 giây cho phần lẻ 256 KB.
+  it.each([[false, 30_000], [true, 121_000]] as const)("with files=%s waits %i ms for Zalo, then marks timeout_unknown without retrying", async (withFile, limit) => {
     const draft = await service.createDraft("g1", "Chờ", "llm", "bot");
     if (withFile) await service.addFile(draft.id, pdfFile, "bot");
     let reach: () => void = () => undefined;
