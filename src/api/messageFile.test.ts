@@ -31,9 +31,10 @@ function fakeFetch(...responses: (Response | (() => Promise<Response>))[]) {
 
 const redirect = (location: string, status = 302) => new Response(null, { status, headers: { location } });
 
-describe("isAllowedUrl (chép từ consumers/lib/zaloMedia.ts)", () => {
+describe("isAllowedUrl (chép từ consumers/lib/zaloMedia.ts, thêm mdchat.me)", () => {
   it.each([
     [CDN, true], ["https://zdn.vn/a", true], ["https://a.b.dlfl.vn/x", true], ["https://x.zadn.vn/x", true], ["http://f.zdn.vn/a", true],
+    ["https://video-stal-28-te-vnso-pt-48.mdchat.me/v", true], ["https://mdchat.me.evil.com/v", false],
     ["https://zdn.vn.evil.com/a", false], ["https://evilzdn.vn/a", false], ["https://1.2.3.4/a", false], ["https://[::1]/a", false],
     ["https://f.zdn.vn:8443/a", false], ["https://user:pass@f.zdn.vn/a", false], ["ftp://f.zdn.vn/a", false], ["không phải url", false],
   ])("%s ⇒ %s", (url, allowed) => {
