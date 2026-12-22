@@ -154,7 +154,7 @@ describe.skipIf(!testDatabaseUrl)("API v1", () => {
       expect((await get(`${path}include=raw`, keys.all)).json<Page>().data[0]?.raw).toBeDefined();
     }
     const [message] = (await get("/v1/messages")).json<Page>().data;
-    expect(Object.keys(message ?? {}).sort()).toEqual(["attachment", "file", "msg_id", "recalled_at", "sender_name", "sender_uid", "text", "thread_id", "ts", "type"]);
+    expect(Object.keys(message ?? {}).sort()).toEqual(["attachment", "file", "location", "mentions", "msg_id", "poll", "quote", "reactions", "recalled_at", "sender_name", "sender_uid", "text", "thread_id", "ts", "type"]);
   });
 
   it("filters /v1/messages by sender inside the key scope, with the cursor unchanged", async () => {

@@ -31,6 +31,8 @@ tags:
   - name: outbox
   - name: events
   - name: health
+  - name: zalo
+    description: Đọc thêm thẳng từ Zalo (bình chọn, nhắc hẹn, bảng tin, bạn bè, sticker). Chỉ đọc, không đổi gì trên Zalo.
 paths:
   /healthz:
     get:
@@ -903,6 +905,411 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
         "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/messages/{msg_id}/poll:
+    get:
+      tags: [zalo]
+      operationId: getMessagePoll
+      summary: Chi tiết bình chọn của một tin `group.poll`
+      description: |
+        Câu hỏi, lựa chọn, ai chọn gì. Tin không phải bình chọn: 404 `no_poll`. Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      parameters:
+        - name: msg_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/threads/{id}/reminders:
+    get:
+      tags: [zalo]
+      operationId: listThreadReminders
+      summary: Nhắc hẹn của một cuộc chat
+      description: |
+        Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      parameters:
+        - $ref: "#/components/parameters/ThreadId"
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 1 }
+        - name: count
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/threads/{id}/reminders/{reminder_id}/responses:
+    get:
+      tags: [zalo]
+      operationId: getReminderResponses
+      summary: Ai tham gia, ai không tham gia một nhắc hẹn
+      description: |
+        Nhắc hẹn phải có trong 50 nhắc hẹn đầu của cuộc chat, không thì 404. Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      parameters:
+        - $ref: "#/components/parameters/ThreadId"
+        - name: reminder_id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/threads/{id}/board:
+    get:
+      tags: [zalo]
+      operationId: listGroupBoard
+      summary: "Bảng tin nhóm: ghi chú, bình chọn ghim"
+      description: |
+        Chỉ nhóm (cuộc chat riêng: 400 `not_a_group`). Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      parameters:
+        - $ref: "#/components/parameters/ThreadId"
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 1 }
+        - name: count
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/threads/{id}/members/pending:
+    get:
+      tags: [zalo]
+      operationId: listPendingMembers
+      summary: Người đang chờ duyệt vào nhóm
+      description: |
+        Chỉ nhóm. Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      parameters:
+        - $ref: "#/components/parameters/ThreadId"
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/threads/{id}/members/blocked:
+    get:
+      tags: [zalo]
+      operationId: listBlockedMembers
+      summary: Người bị chặn khỏi nhóm
+      description: |
+        Chỉ nhóm. Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      parameters:
+        - $ref: "#/components/parameters/ThreadId"
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 1 }
+        - name: count
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 50 }
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/threads/{id}/link:
+    get:
+      tags: [zalo]
+      operationId: getGroupLink
+      summary: Link mời vào nhóm
+      description: |
+        Chỉ nhóm. Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      parameters:
+        - $ref: "#/components/parameters/ThreadId"
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/friends:
+    get:
+      tags: [zalo]
+      operationId: listFriends
+      summary: Danh sách bạn bè
+      description: |
+        Chỉ key phạm vi “tất cả” (không thì 403). Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 1 }
+        - name: count
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/friends/aliases:
+    get:
+      tags: [zalo]
+      operationId: listFriendAliases
+      summary: Biệt danh đã đặt cho bạn bè
+      description: |
+        Chỉ key phạm vi “tất cả” (không thì 403). Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      parameters:
+        - name: page
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 1000, default: 1 }
+        - name: count
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/friends/sent-requests:
+    get:
+      tags: [zalo]
+      operationId: listSentFriendRequests
+      summary: Lời mời kết bạn đã gửi, chưa được nhận
+      description: |
+        Chỉ key phạm vi “tất cả” (không thì 403). Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/conversations/labels:
+    get:
+      tags: [zalo]
+      operationId: listLabels
+      summary: Nhãn hội thoại và cuộc chat gắn nhãn
+      description: |
+        Chỉ key phạm vi “tất cả” (không thì 403). Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/conversations/pinned:
+    get:
+      tags: [zalo]
+      operationId: listPinnedConversations
+      summary: Cuộc chat đang ghim
+      description: |
+        Chỉ key phạm vi “tất cả” (không thì 403). Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/conversations/muted:
+    get:
+      tags: [zalo]
+      operationId: listMutedConversations
+      summary: Cuộc chat đang tắt thông báo
+      description: |
+        Chỉ key phạm vi “tất cả” (không thì 403). Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/conversations/archived:
+    get:
+      tags: [zalo]
+      operationId: listArchivedConversations
+      summary: Cuộc chat đã lưu trữ
+      description: |
+        Chỉ key phạm vi “tất cả” (không thì 403). Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/conversations/hidden:
+    get:
+      tags: [zalo]
+      operationId: listHiddenConversations
+      summary: Cuộc chat đã ẩn
+      description: |
+        Chỉ key phạm vi “tất cả” (không thì 403). Không bao giờ trả mã PIN mở khoá. Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/stickers:
+    get:
+      tags: [zalo]
+      operationId: searchStickers
+      summary: Tìm sticker theo từ khoá
+      description: |
+        Key nào cũng dùng được (sticker không phải dữ liệu riêng). Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      parameters:
+        - name: q
+          in: query
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 50 }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/stickers/detail:
+    get:
+      tags: [zalo]
+      operationId: getStickersDetail
+      summary: Chi tiết sticker theo mã
+      description: |
+        Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+      parameters:
+        - name: ids
+          in: query
+          required: true
+          description: Tối đa 30 mã, cách nhau bằng dấu phẩy.
+          schema: { type: string, minLength: 1, maxLength: 400, pattern: "^\\d{1,12}(,\\d{1,12}){0,29}$" }
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
 components:
   securitySchemes:
     bearerAuth:
@@ -984,7 +1391,23 @@ components:
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
+    ZaloUnavailable:
+      description: Listener chưa kết nối Zalo (`zalo_unavailable`), hoặc DB không kết nối được (`unavailable`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+    ZaloError:
+      description: Zalo từ chối hay lỗi (502 `zalo_error`), hoặc không trả lời kịp 20 giây (504 `zalo_timeout`).
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
   schemas:
+    ZaloData:
+      type: object
+      required: [data]
+      properties:
+        data:
+          description: Dạng zca-js 2.4.0 trả cho API tương ứng; gateway chỉ chuyển tiếp.
     Text:
       type: string
       minLength: 1
@@ -1003,7 +1426,7 @@ components:
             code:
               type: string
               description: Mã máy đọc được.
-              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete, upload_timeout, upload_busy, storage_full]
+              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, no_poll, not_a_group, zalo_error, zalo_timeout, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete, upload_timeout, upload_busy, storage_full]
             message:
               type: string
     Health:
@@ -1050,7 +1473,7 @@ components:
               items: { $ref: "#/components/schemas/ThreadMember" }
     Message:
       type: object
-      required: [msg_id, thread_id, sender_uid, sender_name, ts, type, text, attachment, recalled_at, file]
+      required: [msg_id, thread_id, sender_uid, sender_name, ts, type, text, attachment, recalled_at, quote, mentions, reactions]
       properties:
         msg_id: { type: string }
         thread_id: { type: string }
@@ -1068,11 +1491,63 @@ components:
         recalled_at: { type: [string, "null"], format: date-time }
         file:
           description: |
-            File tải được của tin (ảnh `chat.photo`, file `share.file`, chưa thu hồi); null nếu không có.
+            File tải được của tin (ảnh, file, video, tin thoại, gif, chưa thu hồi); null nếu không có.
             Tải bằng `GET /v1/messages/{msg_id}/file`. Có ở danh sách tin và tìm kiếm; thân webhook `message.created` chưa có.
           oneOf:
             - type: "null"
             - $ref: "#/components/schemas/MessageFile"
+        quote:
+          description: Tin này trả lời tin nào; null nếu không trả lời.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [msg_id, sender_uid, sender_name, text, ts]
+              properties:
+                msg_id: { type: [string, "null"] }
+                sender_uid: { type: [string, "null"] }
+                sender_name: { type: [string, "null"] }
+                text: { type: [string, "null"], description: Chữ của tin gốc (Zalo chép kèm). }
+                ts: { type: [string, "null"], format: date-time }
+        mentions:
+          type: array
+          description: Người được nhắc tên @. `pos`, `len` là vị trí và độ dài đoạn tên trong `text`.
+          items:
+            type: object
+            required: [uid, pos, len]
+            properties:
+              uid: { type: [string, "null"] }
+              pos: { type: integer }
+              len: { type: integer }
+        reactions:
+          type: array
+          description: Cảm xúc thả vào tin, mỗi người một cảm xúc (ghi nhận từ 22/12/2026). `icon` là mã cảm xúc của Zalo (vd `/-heart`, `/-strong`).
+          items:
+            type: object
+            required: [uid, icon, ts]
+            properties:
+              uid: { type: string }
+              icon: { type: string }
+              ts: { type: string, format: date-time }
+        location:
+          description: Toạ độ của tin vị trí (`chat.location.new`); null với loại khác. Có ở danh sách tin và tìm kiếm.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [latitude, longitude, title]
+              properties:
+                latitude: { type: number }
+                longitude: { type: number }
+                title: { type: [string, "null"] }
+        poll:
+          description: Bình chọn của tin `group.poll`; chi tiết ở `GET /v1/messages/{msg_id}/poll`. Có ở danh sách tin và tìm kiếm.
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [poll_id, action, question]
+              properties:
+                poll_id: { type: string }
+                action: { type: [string, "null"], description: "`create`, `vote`, `update`, `close`, `share`." }
+                question: { type: [string, "null"] }
         raw:
           type: object
           additionalProperties: true

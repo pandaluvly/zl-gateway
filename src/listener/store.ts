@@ -5,7 +5,7 @@ import { errorCode, isNetworkError } from "../errors.js";
 import { logger } from "../logger.js";
 import type { Notifier } from "../notify/index.js";
 import type { ZaloRateLimit } from "../zalo/rateLimit.js";
-import { GroupEventType, type GroupEvent, type Message, type Undo } from "../zalo/zcaTypes.js";
+import { GroupEventType, type GroupEvent, type Message, type Reaction, type Undo } from "../zalo/zcaTypes.js";
 import { writeGroupInfo } from "./groupWrite.js";
 
 const asRecord = (value: unknown): Record<string, any> => value !== null && typeof value === "object" ? value as Record<string, any> : {};
@@ -88,6 +88,33 @@ export class MessageStore {
       "INSERT INTO events (thread_id,type,actor_uid,payload,ts) VALUES ($1,'undo',$2,$3,$4)",
       [undo.threadId || null, data.uidFrom ?? null, data, at(data.ts)],
     );
+  }
+  /**
+   * Cảm xúc thả vào tin: mỗi người một cảm xúc mỗi tin (thả mới thì thay), icon rỗng là bỏ cảm xúc.
+   * Một sự kiện có thể nhắm nhiều tin (`rMsg`). Không lưu gì khác của sự kiện.
+   */
+  async saveReaction(reaction: Reaction): Promise<void> {
+    const data = asRecord(reaction.data);
+    const content = asRecord(data.content);
+    const reactor = data.uidFrom == null ? "" : String(data.uidFrom);
+    const threadId = String(reaction.threadId ?? "");
+    if (!reactor || !threadId) return;
+    const icon = typeof content.rIcon === "string" ? content.rIcon.slice(0, 50) : "";
+    const targets = (Array.isArray(content.rMsg) ? content.rMsg : [])
+      .map((item) => asRecord(item).gMsgID)
+      .filter((id): id is string | number => id != null && String(id) !== "" && String(id) !== "0")
+      .map(String);
+    for (const msgId of targets) {
+      if (icon === "") {
+        await this.pool.query("DELETE FROM message_reactions WHERE msg_id=$1 AND reactor_uid=$2", [msgId, reactor]);
+      } else {
+        await this.pool.query(
+          `INSERT INTO message_reactions (msg_id,thread_id,reactor_uid,icon,ts) VALUES ($1,$2,$3,$4,$5)
+           ON CONFLICT (msg_id, reactor_uid) DO UPDATE SET icon=EXCLUDED.icon, ts=EXCLUDED.ts WHERE message_reactions.ts <= EXCLUDED.ts`,
+          [msgId, threadId, reactor, icon, at(data.ts)],
+        );
+      }
+    }
   }
   async saveGroupEvent(event: GroupEvent): Promise<void> {
     const data = asRecord(event.data);

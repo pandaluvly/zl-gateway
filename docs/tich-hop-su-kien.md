@@ -165,3 +165,19 @@ File đính kèm nằm trong gateway tới 7 ngày sau khi nháp đã gửi, đ�
 ## 8. Luật dữ liệu (NĐ 13/2023)
 - Nội dung tin và tóm tắt chỉ đi tới Claude và kênh riêng của chủ hộp thư. Bên nhận không ghi tin vào log, vault hay repo.
 - Không chuyển key, secret webhook hay dữ liệu cho người khác. Người khác dùng thì cài gateway riêng ([cài cho người mới](cai-dat-cho-nguoi-moi.md)).
+
+## Đọc thêm từ Zalo (từ 22/12/2026)
+
+Mỗi tin trong danh sách và kết quả tìm có thêm:
+- `quote`: tin này trả lời tin nào (mã tin, người gửi, chữ của tin gốc);
+- `mentions`: những người được nhắc tên @;
+- `reactions`: ai thả cảm xúc gì (chỉ có từ lúc gateway bắt đầu ghi, 22/12/2026);
+- `location`: toạ độ của tin vị trí;
+- `poll`: mã bình chọn của tin bình chọn.
+
+Gateway còn đọc thẳng từ Zalo những thứ không nằm trong tin: chi tiết bình chọn (`GET /v1/messages/<msg_id>/poll`), nhắc hẹn của cuộc chat (`GET /v1/threads/<id>/reminders`), bảng tin nhóm, người chờ duyệt, người bị chặn, link nhóm, bạn bè, nhãn và cài đặt hội thoại, sticker. Danh sách đủ ở `openapi.yaml`, nhóm `zalo`.
+
+- Mỗi lần đọc xếp hàng chung với mọi lệnh Zalo khác, cách nhau ít nhất 3 giây, nên có thể chậm vài giây. Kết quả giữ đệm 60 giây.
+- Kết quả là dạng Zalo trả, có thể đổi khi Zalo đổi. App nên đọc mềm, thiếu trường thì bỏ qua.
+- Bạn bè, nhãn, cài đặt hội thoại chỉ cho key phạm vi “tất cả”. Còn lại theo phạm vi của key như mọi route.
+- Listener chưa kết nối: 503 `zalo_unavailable`. Zalo từ chối: 502 `zalo_error`.
