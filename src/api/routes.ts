@@ -6,6 +6,7 @@ import { MESSAGE_CREATED, registerEventRoutes, WEBHOOK_EVENT_TYPES } from "./eve
 import { authenticate, type ApiKey } from "./keys.js";
 import { messageColumns } from "./messageColumns.js";
 import { registerMessageFileRoute, withMessageExtras, type FetchFn } from "./messageFile.js";
+import { registerActionRoutes } from "./actions.js";
 import { registerOutboxRoutes, type ZaloClientSource } from "./outbox.js";
 import { inScope, tagScope } from "./scope.js";
 import { registerTaskRoutes } from "./tasks.js";
@@ -295,5 +296,6 @@ export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => 
   registerTaskRoutes(v1, pool, keyOf);
   registerZaloReadRoutes(v1, pool, keyOf, zaloReader, now);
   registerOutboxRoutes(v1, pool, keyOf, zaloClient, outboxFilesDir === undefined ? {} : { filesDir: outboxFilesDir });
+  registerActionRoutes(v1, pool, keyOf, zaloClient);
   registerEventRoutes(v1, pool, keyOf, { publishEvent, now });
 };

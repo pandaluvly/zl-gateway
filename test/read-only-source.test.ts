@@ -19,6 +19,14 @@ const SEND_CALL = /\.sendMessage\s*\(/g;
 // Gửi dạng khác (spec 2026-12-22 B2): các lệnh này chỉ được gọi trong RealZaloClient.sendSpecial; `.sendSpecial(` chỉ ở OUTBOX.
 const SPECIAL_SEND_MEMBERS = new Set(["sendSticker", "sendCard", "sendLink", "forwardMessage"]);
 const SPECIAL_CALL = /\.sendSpecial\s*\(/g;
+// Thao tác thường (spec 2026-12-22 B3): các lệnh này chỉ được gọi trong RealZaloClient.act; `.act(` chỉ ở ACTIONS;
+// module actions chỉ được nạp ở ACTIONS_API.
+const ACTION_MEMBERS = new Set(["createPoll", "votePoll", "lockPoll", "addPollOptions", "sharePoll", "createReminder", "editReminder", "removeReminder",
+  "createNote", "editNote", "addReaction", "undo", "deleteMessage", "setPinnedConversations", "setMute", "updateArchivedChatList", "addUnreadMark",
+  "removeUnreadMark", "addQuickMessage", "updateQuickMessage", "removeQuickMessage"]);
+const ACTIONS = "src/actions/index.ts";
+const ACTIONS_API = "src/api/actions.ts";
+const ACT_CALL = /\.act\s*\(/g;
 
 /** `this.api.<member>` nằm thẳng trong method `method` của class RealZaloClient. */
 const isInsideClientMethod = (path: string, node: ts.Node, method: string): boolean => {
@@ -103,6 +111,7 @@ export function violations(path: string, text: string): string[] {
       if (member !== undefined) {
         if (member === "sendMessage" && isAllowedSend(path, value)) { /* chỗ gửi duy nhất */ }
         else if (member !== null && SPECIAL_SEND_MEMBERS.has(member) && isInsideClientMethod(path, value, "sendSpecial")) { /* gửi dạng khác */ }
+        else if (member !== null && ACTION_MEMBERS.has(member) && isInsideClientMethod(path, value, "act")) { /* thao tác thường */ }
         else if (member === null || !ALLOWED_API_MEMBERS.has(member)) report(value, "member not in the allow list");
       } else if (!isAssignmentTarget(value) && !isTruthinessCheck(value)) {
         report(value, "API object escapes (alias, argument, return, …)");
@@ -150,6 +159,27 @@ describe("read-only Zalo boundary", () => {
     expect(specialCalls(sources.find(({ path }) => path === OUTBOX)?.text ?? "")).toBe(1);
     // Module outbox chỉ được nạp ở file route outbox.
     expect(others.filter(({ path, text }) => path !== OUTBOX_API && /["'][./]*\/outbox(\/[^"']*)?["']/.test(text)).map(({ path }) => path)).toEqual([]);
+  });
+
+  it("allows .act( only in the action queue, and the action modules only in the action API", async () => {
+    const paths = (await files(join(process.cwd(), "src")))
+      .map((path) => relative(process.cwd(), path))
+      .filter((path) => path.endsWith(".ts") && !path.endsWith(".test.ts"));
+    const sources = await Promise.all(paths.map(async (path) => ({ path, text: await readFile(path, "utf8") })));
+    const calls = (text: string) => [...text.matchAll(ACT_CALL)].length;
+    expect(sources.filter(({ path, text }) => path !== ACTIONS && calls(text) > 0).map(({ path }) => path)).toEqual([]);
+    expect(calls(sources.find(({ path }) => path === ACTIONS)?.text ?? "")).toBe(1);
+    expect(sources.filter(({ path, text }) => path !== ACTIONS_API && !path.startsWith("src/actions/") && /["'][./]*\/actions(\/[^"']*)?["']/.test(text)).map(({ path }) => path)).toEqual([]);
+    // Hàng chờ thao tác không gửi tin.
+    const actions = sources.find(({ path }) => path === ACTIONS)?.text ?? "";
+    expect([...actions.matchAll(SEND_CALL)].length + [...actions.matchAll(SPECIAL_CALL)].length).toBe(0);
+  });
+
+  it("allows action members only inside RealZaloClient.act", () => {
+    expect(violations(CLIENT, "class RealZaloClient { async act() { return this.api.createPoll(a, b); } }")).toEqual([]);
+    expect(violations(CLIENT, "class RealZaloClient { async read() { return this.api.undo(a, b, c); } }")).not.toEqual([]);
+    expect(violations(CLIENT, "class RealZaloClient { async act() { return this.api.leaveGroup(a); } }")).not.toEqual([]);
+    expect(violations("src/actions/index.ts", "class RealZaloClient { async act() { return this.api.addReaction(a, b); } }")).not.toEqual([]);
   });
 
   it("allows special sends only inside RealZaloClient.sendSpecial", () => {

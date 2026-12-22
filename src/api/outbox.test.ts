@@ -274,7 +274,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 outbox", () => {
     });
   });
 
-  it("migrations 0007 to 0012 keep keys and webhooks created before them working as before", async () => {
+  it("migrations 0007 to 0013 keep keys and webhooks created before them working as before", async () => {
     const migrations = join(dirname(fileURLToPath(import.meta.url)), "../db/migrations");
     const before = await mkdtemp(join(tmpdir(), "zg-0006-"));
     const name = `outbox_backfill_${process.pid}_${Date.now()}`;
@@ -290,7 +290,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 outbox", () => {
       try {
         await pool.query("INSERT INTO api_keys (name,key_hash,scope_all,can_write_tasks) VALUES ('writer','h1',true,true),('reader','h2',true,false)");
         await pool.query("INSERT INTO webhooks (key_id,url) SELECT id,'http://10.0.0.5/h' FROM api_keys WHERE name='writer'");
-        await expect(migrate(url.toString(), migrations)).resolves.toEqual(["0007_outbox_api_task_read.sql", "0008_events.sql", "0009_outbox_files.sql", "0010_outbox_files_disk.sql", "0011_message_reactions.sql", "0012_outbox_kinds.sql"]);
+        await expect(migrate(url.toString(), migrations)).resolves.toEqual(["0007_outbox_api_task_read.sql", "0008_events.sql", "0009_outbox_files.sql", "0010_outbox_files_disk.sql", "0011_message_reactions.sql", "0012_outbox_kinds.sql", "0013_zalo_actions.sql"]);
         expect((await pool.query("SELECT name,can_read_tasks,can_write_tasks,can_draft,can_emit_events,can_read_events FROM api_keys ORDER BY name")).rows).toEqual([
           { name: "reader", can_read_tasks: false, can_write_tasks: false, can_draft: false, can_emit_events: false, can_read_events: false },
           { name: "writer", can_read_tasks: true, can_write_tasks: true, can_draft: false, can_emit_events: false, can_read_events: false },

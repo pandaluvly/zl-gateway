@@ -5,7 +5,7 @@ import { readSendMode } from "../config.js";
 import { logger } from "../logger.js";
 import { SessionStoreError, SessionUnavailableError } from "./loginError.js";
 import { processLoginThrottle, type LoginThrottle } from "./loginThrottle.js";
-import { ThreadType, type GroupInfo, type LoginQRCallback, type ProfileInfo } from "./zcaTypes.js";
+import { ThreadType, type GroupInfo, type LoginQRCallback, type ProfileInfo, type Reactions as zcaReactions } from "./zcaTypes.js";
 
 export type ListenerEvent = "connected" | "message" | "undo" | "group_event" | "reaction" | "closed" | "error";
 export type ListenerHandler = (...args: unknown[]) => void;
@@ -76,6 +76,35 @@ export type ZaloReadCall =
   | Readonly<{ name: "getStickersDetail"; stickerIds: number[] }>;
 export type ZaloReadName = ZaloReadCall["name"];
 
+/**
+ * Một thao tác THƯỜNG trên Zalo (spec 2026-12-22 Phần B, B3): có đổi gì đó, nhưng không đổi nhóm, bạn bè, hồ sơ hay tiền.
+ * Danh sách đóng; chỉ hàng chờ thao tác (`src/actions/index.ts`) được gọi, sau khi người bấm duyệt, chỉ khi SEND_MODE=approve.
+ */
+export type ZaloActionCall =
+  | Readonly<{ name: "createPoll"; groupId: string; question: string; options: readonly string[]; expiredTime?: number;
+      allowMultiChoices: boolean; allowAddNewOption: boolean; hideVotePreview: boolean; isAnonymous: boolean }>
+  | Readonly<{ name: "votePoll"; pollId: number; optionIds: readonly number[] }>
+  | Readonly<{ name: "lockPoll"; pollId: number }>
+  | Readonly<{ name: "addPollOptions"; pollId: number; options: readonly string[] }>
+  | Readonly<{ name: "sharePoll"; pollId: number }>
+  | Readonly<{ name: "createReminder"; threadId: string; kind: ZaloThreadKind; title: string; startTime: number; repeat: number; emoji?: string }>
+  | Readonly<{ name: "editReminder"; threadId: string; kind: ZaloThreadKind; topicId: string; title: string; startTime: number; repeat: number; emoji?: string }>
+  | Readonly<{ name: "removeReminder"; threadId: string; kind: ZaloThreadKind; reminderId: string }>
+  | Readonly<{ name: "createNote"; groupId: string; title: string; pinAct: boolean }>
+  | Readonly<{ name: "editNote"; groupId: string; topicId: string; title: string; pinAct: boolean }>
+  | Readonly<{ name: "addReaction"; threadId: string; kind: ZaloThreadKind; icon: string; msgId: string; cliMsgId: string }>
+  | Readonly<{ name: "undo"; threadId: string; kind: ZaloThreadKind; msgId: string; cliMsgId: string }>
+  | Readonly<{ name: "deleteMessageForMe"; threadId: string; kind: ZaloThreadKind; msgId: string; cliMsgId: string; uidFrom: string }>
+  | Readonly<{ name: "setPinnedConversations"; threadId: string; kind: ZaloThreadKind; pinned: boolean }>
+  | Readonly<{ name: "setMute"; threadId: string; kind: ZaloThreadKind; mute: boolean; duration: number | "until8AM" }>
+  | Readonly<{ name: "updateArchivedChatList"; threadId: string; kind: ZaloThreadKind; archived: boolean }>
+  | Readonly<{ name: "addUnreadMark"; threadId: string; kind: ZaloThreadKind }>
+  | Readonly<{ name: "removeUnreadMark"; threadId: string; kind: ZaloThreadKind }>
+  | Readonly<{ name: "addQuickMessage"; keyword: string; title: string }>
+  | Readonly<{ name: "updateQuickMessage"; itemId: number; keyword: string; title: string }>
+  | Readonly<{ name: "removeQuickMessage"; itemId: number }>;
+export type ZaloActionName = ZaloActionCall["name"];
+
 export interface ZaloClient {
   login(): Promise<void>;
   /** Đăng nhập bằng QR; xong thì client đã đăng nhập, gọi thẳng start() được. */
@@ -95,6 +124,8 @@ export interface ZaloClient {
   sendMessage(text: string, threadId: string, kind: ZaloThreadKind, attachments?: readonly ZaloAttachment[], extras?: ZaloMessageExtras): Promise<ZaloSendResult>;
   /** Gửi sticker, danh thiếp, link, chuyển tiếp (B2). Cùng luật như sendMessage: chỉ outbox gọi, chỉ khi SEND_MODE=approve. */
   sendSpecial(send: ZaloSpecialSend, threadId: string, kind: ZaloThreadKind): Promise<ZaloSendResult>;
+  /** Thao tác thường (B3). Chỉ hàng chờ thao tác gọi (test nguồn chặn chỗ khác), chỉ khi SEND_MODE=approve. Không thử lại. */
+  act(call: ZaloActionCall): Promise<unknown>;
   on(event: ListenerEvent, handler: ListenerHandler): void;
   start(): void;
   stop(): void;
@@ -263,6 +294,48 @@ export class RealZaloClient implements ZaloClient {
     return { msgId: id, msgIds: id ? [id] : [] };
   }
 
+  // Chỗ DUY NHẤT gọi các lệnh thao tác thường của zca-js (B3). Test nguồn chặn chỗ khác.
+  async act(call: ZaloActionCall): Promise<unknown> {
+    if (readSendMode() !== "approve") throw new Error("send disabled");
+    const type = (kind: ZaloThreadKind) => kind === "group" ? ThreadType.Group : ThreadType.User;
+    switch (call.name) {
+      case "createPoll": return this.api.createPoll({
+        question: call.question, options: [...call.options], allowMultiChoices: call.allowMultiChoices, allowAddNewOption: call.allowAddNewOption,
+        hideVotePreview: call.hideVotePreview, isAnonymous: call.isAnonymous, ...(call.expiredTime !== undefined ? { expiredTime: call.expiredTime } : {}),
+      }, call.groupId);
+      case "votePoll": return this.api.votePoll(call.pollId, [...call.optionIds]);
+      case "lockPoll": return this.api.lockPoll(call.pollId);
+      case "addPollOptions": return this.api.addPollOptions({ pollId: call.pollId, options: call.options.map((content) => ({ voted: false, content })), votedOptionIds: [] });
+      case "sharePoll": return this.api.sharePoll(call.pollId);
+      case "createReminder": return this.api.createReminder({
+        title: call.title, startTime: call.startTime, repeat: call.repeat, ...(call.emoji ? { emoji: call.emoji } : {}),
+      }, call.threadId, type(call.kind));
+      case "editReminder": return this.api.editReminder({
+        title: call.title, topicId: call.topicId, startTime: call.startTime, repeat: call.repeat, ...(call.emoji ? { emoji: call.emoji } : {}),
+      }, call.threadId, type(call.kind));
+      case "removeReminder": return this.api.removeReminder(call.reminderId, call.threadId, type(call.kind));
+      case "createNote": return this.api.createNote({ title: call.title, pinAct: call.pinAct }, call.groupId);
+      case "editNote": return this.api.editNote({ title: call.title, topicId: call.topicId, pinAct: call.pinAct }, call.groupId);
+      case "addReaction": return this.api.addReaction(call.icon as zcaReactions, {
+        data: { msgId: call.msgId, cliMsgId: call.cliMsgId }, threadId: call.threadId, type: type(call.kind),
+      });
+      case "undo": return this.api.undo({ msgId: call.msgId, cliMsgId: call.cliMsgId }, call.threadId, type(call.kind));
+      // Chỉ xoá ở phía mình: onlyMe luôn true.
+      case "deleteMessageForMe": return this.api.deleteMessage({
+        data: { msgId: call.msgId, cliMsgId: call.cliMsgId, uidFrom: call.uidFrom }, threadId: call.threadId, type: type(call.kind),
+      }, true);
+      case "setPinnedConversations": return this.api.setPinnedConversations(call.pinned, call.threadId, type(call.kind));
+      case "setMute": return this.api.setMute(
+        call.mute ? { action: 1, duration: call.duration as never } : { action: 3 }, call.threadId, type(call.kind));
+      case "updateArchivedChatList": return this.api.updateArchivedChatList(call.archived, { id: call.threadId, type: type(call.kind) });
+      case "addUnreadMark": return this.api.addUnreadMark(call.threadId, type(call.kind));
+      case "removeUnreadMark": return this.api.removeUnreadMark(call.threadId, type(call.kind));
+      case "addQuickMessage": return this.api.addQuickMessage({ keyword: call.keyword, title: call.title });
+      case "updateQuickMessage": return this.api.updateQuickMessage({ keyword: call.keyword, title: call.title }, call.itemId);
+      case "removeQuickMessage": return this.api.removeQuickMessage(call.itemId);
+    }
+  }
+
   on(event: ListenerEvent, handler: ListenerHandler): void {
     this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler]);
     if (this.attached) this.api.listener.on(event as any, handler as any);
@@ -326,6 +399,14 @@ export class FakeZaloClient implements ZaloClient {
     this.calls.push(`sendSpecial:${send.name}:${threadId}:${kind}`);
     this.sent.push({ text: "", threadId, kind, special: send });
     return this.sendScript();
+  }
+  /** Thao tác "đã chạy" của fake: không đi đâu cả. `actScript` ném lỗi để giả Zalo từ chối. */
+  readonly acts: ZaloActionCall[] = [];
+  actScript: (call: ZaloActionCall) => Promise<unknown> = async () => ({ ok: true });
+  async act(call: ZaloActionCall): Promise<unknown> {
+    this.calls.push(`act:${call.name}`);
+    this.acts.push(call);
+    return this.actScript(call);
   }
   on(event: ListenerEvent, handler: ListenerHandler): void { this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler]); }
   /** false: test tự emit("connected"), hoặc giả websocket không mở được. */

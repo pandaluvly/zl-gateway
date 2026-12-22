@@ -227,6 +227,37 @@ export type DraftsParams = { status?: DraftStatus; thread_id?: string; limit?: n
 /** `send_disabled`: gateway đang tắt gửi (SEND_MODE khác approve), nháp giữ nguyên. */
 export type SendDraftResult = { status: "sent"; draft: Draft } | { status: "send_disabled" };
 
+/** Thao tác thường trên Zalo (B3). `quick_message.*` là của cả tài khoản: không có `thread_id`, chỉ key phạm vi tất cả. */
+export type ActionName =
+  | "poll.create" | "poll.vote" | "poll.lock" | "poll.add_options" | "poll.share"
+  | "reminder.create" | "reminder.edit" | "reminder.remove" | "note.create" | "note.edit"
+  | "reaction.add" | "message.undo" | "message.delete_for_me"
+  | "conversation.pin" | "conversation.unpin" | "conversation.mute" | "conversation.unmute" | "conversation.archive" | "conversation.unarchive"
+  | "conversation.mark_unread" | "conversation.mark_read"
+  | "quick_message.add" | "quick_message.update" | "quick_message.remove";
+export type ActionStatus = "draft" | "approved" | "done" | "failed" | "rejected";
+export type Action = {
+  id: string;
+  thread_id: string | null;
+  thread_name: string | null;
+  thread_type: "group" | "user" | null;
+  action: ActionName;
+  params: Record<string, unknown>;
+  status: ActionStatus;
+  created_by: string | null;
+  approved_by: string | null;
+  approved_at: string | null;
+  done_at: string | null;
+  /** Zalo trả gì (dạng zca-js, có thể đổi). */
+  result: unknown;
+  error: string | null;
+  created_at: string;
+};
+/** Tham số từng loại: xem `ActionCreate` trong openapi.yaml. */
+export type NewAction = { action: ActionName; thread_id?: string; params?: Record<string, unknown> };
+export type ActionsParams = { status?: ActionStatus; thread_id?: string; limit?: number };
+export type RunActionResult = { status: "done"; action: Action } | { status: "send_disabled" };
+
 export type ThreadPage = { data: Thread[]; next_cursor: string | null };
 export type PersonPage = { data: Person[]; next_cursor: string | null };
 export type MessagePage = { data: Message[]; next_cursor: string | null; last_cursor: string | null };
@@ -497,6 +528,24 @@ export function createClient(options: ClientOptions) {
     sendDraft: async (id: string): Promise<SendDraftResult> => {
       try {
         return { status: "sent", draft: await request<Draft>("POST", `/v1/outbox/${segment(id)}/send`, {}, { confirm: true }) };
+      } catch (error) {
+        if (error instanceof ZaloGatewayError && error.status === 409 && error.code === "send_disabled") return { status: "send_disabled" };
+        throw error;
+      }
+    },
+
+    /** Cần key có quyền `outbox`. Tạo nháp thao tác không đổi gì trên Zalo. */
+    createAction: (input: NewAction): Promise<Action> => request("POST", "/v1/actions", {}, input),
+    listActions: (params: ActionsParams = {}): Promise<{ data: Action[] }> => request("GET", "/v1/actions", params),
+    getAction: (id: string): Promise<Action> => request("GET", `/v1/actions/${segment(id)}`),
+    rejectAction: (id: string): Promise<Action> => request("POST", `/v1/actions/${segment(id)}/reject`),
+    /**
+     * Chạy thật trên Zalo (không rút lại được), luôn do người bấm. 409 `send_disabled` trả `{ status: "send_disabled" }`;
+     * lỗi khác (409 `invalid_state`/`target_gone`, 429, 502 `action_failed`, 503…) ném `ZaloGatewayError` có `code`.
+     */
+    runAction: async (id: string): Promise<RunActionResult> => {
+      try {
+        return { status: "done", action: await request<Action>("POST", `/v1/actions/${segment(id)}/run`, {}, { confirm: true }) };
       } catch (error) {
         if (error instanceof ZaloGatewayError && error.status === 409 && error.code === "send_disabled") return { status: "send_disabled" };
         throw error;

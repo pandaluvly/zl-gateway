@@ -31,6 +31,8 @@ tags:
   - name: outbox
   - name: events
   - name: health
+  - name: actions
+    description: Thao tác thường trên Zalo qua hàng chờ duyệt (poll, nhắc hẹn, ghi chú, cảm xúc, thu hồi, ghim, tắt báo, lưu trữ, tin nhắn nhanh).
   - name: zalo
     description: Đọc thêm thẳng từ Zalo (bình chọn, nhắc hẹn, bảng tin, bạn bè, sticker). Chỉ đọc, không đổi gì trên Zalo.
 paths:
@@ -809,6 +811,161 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+  /v1/actions:
+    get:
+      tags: [actions]
+      operationId: listActions
+      summary: Thao tác Zalo trong phạm vi key, mới nhất trước
+      description: Cần quyền `outbox`. Thao tác của cả tài khoản (không có `thread_id`) chỉ hiện cho key phạm vi tất cả.
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [draft, approved, done, failed, rejected] }
+        - name: thread_id
+          in: query
+          schema: { $ref: "#/components/schemas/Text" }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        "200":
+          description: Danh sách thao tác.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ActionList"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+    post:
+      tags: [actions]
+      operationId: createAction
+      summary: Tạo một nháp thao tác (poll, nhắc hẹn, ghi chú, cảm xúc, thu hồi, ghim, tắt báo, lưu trữ, tin nhắn nhanh)
+      description: |
+        Cần quyền `outbox`. Tạo nháp không đổi gì trên Zalo; chỉ `POST /v1/actions/{id}/run` mới gọi Zalo.
+        Thao tác của một cuộc chat cần `thread_id` trong phạm vi key (không thì 404); `poll.*` và `note.*` chỉ cho nhóm.
+        `quick_message.*` là của cả tài khoản: bỏ `thread_id`, và chỉ key phạm vi tất cả (không thì 403).
+        Tin được trỏ tới (`poll_msg_id`, `msg_id`) phải nằm trong chính cuộc chat và chưa bị thu hồi.
+        `message.undo` chỉ thu hồi tin do gateway gửi: `outbox_id` là nháp đã `sent` của chính cuộc chat.
+        `message.delete_for_me` chỉ xoá ở phía chủ tài khoản, người khác vẫn thấy.
+        Tham số sai: 400 `invalid_params` kèm lý do. Tham số từng loại xem `ActionCreate`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ActionCreate"
+      responses:
+        "201":
+          description: Nháp thao tác mới (`status=draft`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Action"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/actions/{id}:
+    get:
+      tags: [actions]
+      operationId: getAction
+      summary: Một thao tác
+      parameters:
+        - $ref: "#/components/parameters/ActionId"
+      responses:
+        "200":
+          description: Thao tác.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Action"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/actions/{id}/reject:
+    post:
+      tags: [actions]
+      operationId: rejectAction
+      summary: Bỏ một nháp thao tác
+      parameters:
+        - $ref: "#/components/parameters/ActionId"
+      responses:
+        "200":
+          description: Thao tác sau khi bỏ (`status=rejected`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Action"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/actions/{id}/run:
+    post:
+      tags: [actions]
+      operationId: runAction
+      summary: Duyệt và chạy một thao tác trên Zalo
+      description: |
+        Không rút lại được: body phải có `{"confirm": true}`, thiếu thì 400. Luôn do người bấm.
+        Thứ tự kiểm: quyền (403) → body (400) → phạm vi (404) → `SEND_MODE` khác `approve` (409 `send_disabled`)
+        → còn `draft` (409 `invalid_state`) → thứ thao tác trỏ tới còn dùng được, đọc lại lúc chạy (409 `target_gone`, nháp giữ nguyên;
+        vd tin bị thu hồi, hay gateway chưa thấy tin mình gửi quay về để thu hồi) → trần 30 thao tác/10 phút và 200/24 giờ,
+        tính riêng với trần gửi tin (429 `rate_limited`) → listener đang kết nối (503 `zalo_unavailable`).
+        Qua hết thì `approved` rồi gateway gọi Zalo đúng một lần, chờ tối đa 20 giây, không tự thử lại: được thì 200 `done`
+        kèm `result` (Zalo trả gì); lỗi thì 502 `action_failed`, thao tác thành `failed`.
+      parameters:
+        - $ref: "#/components/parameters/ActionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DraftSend"
+      responses:
+        "200":
+          description: Đã chạy (`status=done`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Action"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429":
+          description: Vượt trần thao tác (`rate_limited`). Thao tác giữ nguyên.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502":
+          description: Zalo không nhận thao tác (`action_failed`). Kèm thao tác ở trạng thái `failed`.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - type: object
+                    required: [item]
+                    properties:
+                      item: { $ref: "#/components/schemas/Action" }
+        "503":
+          description: DB không kết nối được (`unavailable`), hoặc listener Zalo chưa kết nối (`zalo_unavailable`, thao tác giữ nguyên).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /v1/events:
     get:
       tags: [events]
@@ -1363,6 +1520,12 @@ components:
       required: true
       description: Id số của nháp; sai dạng thì 404.
       schema: { type: string, pattern: "^\\d{1,18}$" }
+    ActionId:
+      name: id
+      in: path
+      required: true
+      description: Id số của thao tác; sai dạng thì 404.
+      schema: { type: string, pattern: "^\\d{1,18}$" }
     Include:
       name: include
       in: query
@@ -1392,7 +1555,7 @@ components:
       description: |
         Trạng thái không cho phép: `invalid_state` (nháp không còn ở trạng thái cần), `send_disabled` (gửi đang tắt),
         `no_recent_incoming` (thread không có tin của người khác trong 30 ngày), `too_many_files` (nháp đã có 5 file),
-        `file_expired` (byte file của nháp quá 30 ngày đã bị dọn, tạo nháp mới), `quote_gone` (tin được trích dẫn đã bị thu hồi).
+        `file_expired` (byte file của nháp quá 30 ngày đã bị dọn, tạo nháp mới), `quote_gone` (tin được trích dẫn đã bị thu hồi), `target_gone` (thứ thao tác trỏ tới không còn dùng được).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -1448,7 +1611,7 @@ components:
             code:
               type: string
               description: Mã máy đọc được.
-              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, no_poll, not_a_group, zalo_error, zalo_timeout, zalo_busy, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete, upload_timeout, upload_busy, storage_full, invalid_options, quote_gone]
+              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, no_poll, not_a_group, zalo_error, zalo_timeout, zalo_busy, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete, upload_timeout, upload_busy, storage_full, invalid_options, quote_gone, invalid_params, target_gone, action_failed]
             message:
               type: string
     Health:
@@ -1917,6 +2080,53 @@ components:
         size: { type: integer, description: Cỡ (byte). }
         width: { type: [integer, "null"], description: Chỉ ảnh. }
         height: { type: [integer, "null"], description: Chỉ ảnh. }
+    ActionCreate:
+      type: object
+      additionalProperties: false
+      required: [action]
+      properties:
+        action:
+          type: string
+          enum: [poll.create, poll.vote, poll.lock, poll.add_options, poll.share, reminder.create, reminder.edit, reminder.remove, note.create, note.edit, reaction.add, message.undo, message.delete_for_me, conversation.pin, conversation.unpin, conversation.mute, conversation.unmute, conversation.archive, conversation.unarchive, conversation.mark_unread, conversation.mark_read, quick_message.add, quick_message.update, quick_message.remove]
+        thread_id: { $ref: "#/components/schemas/Text" }
+        params:
+          type: object
+          description: |
+            Theo từng loại; trường thừa là 400. Giờ là ISO 8601 có múi giờ.
+            `poll.create`: `question` (≤ 200), `options` (2 đến 30, khác nhau, mỗi cái ≤ 100), `expires_at`, `multiple`, `allow_add_option`,
+            `hide_results_until_vote`, `anonymous` (mặc định false).
+            `poll.vote`: `poll_msg_id`, `option_ids` (1 đến 30). `poll.lock`, `poll.share`: `poll_msg_id`. `poll.add_options`: `poll_msg_id`, `options` (1 đến 10).
+            `reminder.create`: `title` (≤ 200), `start_at`, `repeat` (none, daily, weekly, monthly), `emoji`. `reminder.edit`: thêm `reminder_id`.
+            `reminder.remove`: `reminder_id`. `note.create`: `text` (≤ 2000), `pin`. `note.edit`: thêm `note_id`.
+            `reaction.add`: `msg_id`, `icon` (heart, like, haha, wow, cry, angry; `none` gỡ cảm xúc của mình).
+            `message.undo`: `outbox_id`. `message.delete_for_me`: `msg_id`. `conversation.mute`: `duration` (1h, 4h, until_8am, forever).
+            Các `conversation.*` khác: không có tham số. `quick_message.add`: `keyword` (chữ, số, gạch; ≤ 30), `text` (≤ 1000).
+            `quick_message.update`: thêm `item_id`. `quick_message.remove`: `item_id`.
+    Action:
+      type: object
+      required: [id, thread_id, thread_name, thread_type, action, params, status, created_by, approved_by, approved_at, done_at, result, error, created_at]
+      properties:
+        id: { type: string }
+        thread_id: { type: [string, "null"], description: Rỗng khi là thao tác của cả tài khoản. }
+        thread_name: { type: [string, "null"] }
+        thread_type: { type: [string, "null"], enum: [group, user, null] }
+        action: { type: string }
+        params: { type: object, description: Tham số đã kiểm (đã cắt khoảng trắng, đủ mặc định). }
+        status: { type: string, enum: [draft, approved, done, failed, rejected] }
+        created_by: { type: [string, "null"] }
+        approved_by: { type: [string, "null"] }
+        approved_at: { type: [string, "null"], format: date-time }
+        done_at: { type: [string, "null"], format: date-time }
+        result: { description: "Zalo trả gì khi chạy (dạng zca-js, có thể đổi); quá 32 KB thì chỉ có truncated." }
+        error: { type: [string, "null"], description: "Mã lỗi ngắn khi failed (vd zalo_114, network, timeout_unknown, action_failed)." }
+        created_at: { type: string, format: date-time }
+    ActionList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items: { $ref: "#/components/schemas/Action" }
     DraftList:
       type: object
       required: [data]
