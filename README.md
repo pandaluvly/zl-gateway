@@ -58,7 +58,7 @@ Chi tiết từng route, tham số và mã lỗi ở [`openapi.yaml`](openapi.ya
 | `GET /v1/people`, `GET /v1/people/{uid}` | đọc | người trong các cuộc chat thuộc phạm vi |
 | `POST`, `GET /v1/webhooks`; `DELETE /v1/webhooks/{id}` | đọc (`--events-read` cho loại khác `message.created`) | đăng ký, xem, xoá webhook |
 | `GET`, `POST /v1/tasks`; `PATCH /v1/tasks/{id}` | `--tasks-read` / `--tasks` | việc cần theo dõi |
-| `GET`, `POST /v1/outbox`; `GET`, `PATCH /v1/outbox/{id}` | `--outbox` | nháp trả lời (chữ được rỗng nếu có file) |
+| `GET`, `POST /v1/outbox`; `GET`, `PATCH /v1/outbox/{id}` | `--outbox` | nháp trả lời (chữ được rỗng nếu có file); `kind`, `options`: trả lời trích dẫn, @tên, định dạng, sticker, danh thiếp, link, chuyển tiếp |
 | `POST /v1/outbox/{id}/files` (base64), `PUT /v1/outbox/{id}/files?filename=` (byte thô); `DELETE /v1/outbox/{id}/files/{file_id}` | `--outbox` | thêm, bỏ file của nháp: mọi loại trừ chương trình, tối đa 5 file; 100 MB khi có `OUTBOX_FILES_DIR`, không thì 20 MB mỗi file, 25 MB tổng |
 | `POST /v1/outbox/{id}/reject` | `--outbox` | bỏ nháp |
 | `POST /v1/outbox/{id}/send` | `--outbox` | gửi thật, chỉ khi `SEND_MODE=approve`, body `{"confirm": true}`, luôn do người bấm |

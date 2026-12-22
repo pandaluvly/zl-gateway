@@ -8,16 +8,26 @@ import type { Pool, PoolClient } from "pg";
 import { readSendMode } from "../config.js";
 import { errorCode, isNetworkError } from "../errors.js";
 import { logger } from "../logger.js";
-import type { ZaloAttachment, ZaloClient, ZaloThreadKind } from "../zalo/client.js";
+import type { ZaloAttachment, ZaloClient, ZaloMessageExtras, ZaloQuote, ZaloSpecialSend, ZaloThreadKind } from "../zalo/client.js";
 
 export * from "./autoReplyRules.js";
 
 export type OutboxSource = "manual" | "auto_rule" | "llm";
+/** Loại nháp (spec 2026-12-22 B2): `message` là chữ (và file) như cũ. */
+export type OutboxKind = "message" | "sticker" | "card" | "link" | "forward";
+/**
+ * Tham số của nháp, đã kiểm ở src/api/outbox.ts. `message`: quote_msg_id, mentions, styles, urgency.
+ * `sticker`: sticker_id, cate_id, type. `card`: user_id. `link`: url. `forward`: msg_id (tin gốc, chữ đã chép vào `text`).
+ */
+export type OutboxOptions = Readonly<Record<string, unknown>>;
 export type OutboxStatus = "draft" | "approved" | "sent" | "rejected" | "failed";
 export type OutboxItem = Readonly<{
   id: string;
   thread_id: string;
   text: string;
+  kind: OutboxKind;
+  options: OutboxOptions;
+  zalo_msg_ids: readonly string[];
   source: OutboxSource;
   status: OutboxStatus;
   created_by: string | null;
@@ -95,6 +105,46 @@ export class OutboxFileExpiredError extends Error {
   constructor() { super("A file of this draft was removed after the retention period"); }
 }
 
+/** Tin được trích dẫn không còn (bị thu hồi, không có dữ liệu thô): không gửi một trả lời trỏ vào chỗ trống. */
+export class OutboxQuoteGoneError extends Error {
+  override readonly name = "OutboxQuoteGoneError";
+  constructor() { super("The quoted message is gone or cannot be quoted"); }
+}
+
+/** Dữ liệu zca-js cần để trích dẫn, lấy từ dữ liệu thô của tin đã lưu; thiếu trường bắt buộc thì null. */
+export function quoteFromRaw(raw: Record<string, unknown> | null): ZaloQuote | null {
+  if (!raw) return null;
+  const str = (value: unknown): string | null => typeof value === "string" || typeof value === "number" ? String(value) : null;
+  const msgId = str(raw.msgId), cliMsgId = str(raw.cliMsgId), uidFrom = str(raw.uidFrom), msgType = str(raw.msgType), ts = str(raw.ts);
+  if (!msgId || !cliMsgId || !uidFrom || !msgType || !ts || raw.content === undefined) return null;
+  return { content: raw.content, msgType, propertyExt: raw.propertyExt ?? undefined, uidFrom, msgId, cliMsgId, ts, ttl: Number(raw.ttl) || 0 };
+}
+
+/** Phần thêm của tin chữ từ `options` đã kiểm. */
+function messageExtras(options: OutboxOptions, quote: ZaloQuote | undefined): ZaloMessageExtras {
+  const mentions = Array.isArray(options.mentions) ? options.mentions as ZaloMessageExtras["mentions"] : undefined;
+  const styles = Array.isArray(options.styles) ? options.styles as ZaloMessageExtras["styles"] : undefined;
+  const urgency = options.urgency === 1 || options.urgency === 2 ? options.urgency : undefined;
+  return {
+    ...(quote ? { quote } : {}),
+    ...(mentions?.length ? { mentions } : {}),
+    ...(styles?.length ? { styles } : {}),
+    ...(urgency ? { urgency } : {}),
+  };
+}
+
+/** Nháp loại khác chữ ⇒ lệnh gửi riêng; `message` ⇒ null (đi sendMessage). */
+function specialSend(item: OutboxItem): ZaloSpecialSend | null {
+  const o = item.options;
+  switch (item.kind) {
+    case "sticker": return { name: "sendSticker", sticker: { id: Number(o.sticker_id), cateId: Number(o.cate_id), type: Number(o.type ?? 1) } };
+    case "card": return { name: "sendCard", userId: String(o.user_id) };
+    case "link": return { name: "sendLink", link: String(o.url), msg: item.text };
+    case "forward": return { name: "forwardMessage", message: item.text };
+    default: return null;
+  }
+}
+
 /** Thread không có tin của người khác trong 30 ngày: không nhắn lạnh. */
 export class OutboxNoRecentIncomingError extends Error {
   override readonly name = "OutboxNoRecentIncomingError";
@@ -155,7 +205,7 @@ type SendRow = OutboxItem & { thread_type: ZaloThreadKind; owner_uid: string | n
 
 const FILE_COLUMNS = "id::text AS id, kind, filename, media_type, size, width, height";
 
-const RETURNING = "id::text AS id, thread_id, text, source, status, created_by, approved_by, approved_at, sent_at, error, created_at";
+const RETURNING = "id::text AS id, thread_id, text, kind, options, zalo_msg_ids, source, status, created_by, approved_by, approved_at, sent_at, error, created_at";
 // Mọi lần gửi xếp hàng qua khoá này: đếm trần và chuyển trạng thái không bị hai request chen nhau.
 const SEND_LOCK = "zalo_gateway_outbox_send";
 
@@ -233,19 +283,19 @@ export class OutboxService {
     return join(this.filesDir, `${STAGED_PREFIX}${randomUUID()}`);
   }
 
-  async createDraft(threadId: string, text: string, source: OutboxSource, createdBy: string): Promise<OutboxItem> {
+  async createDraft(threadId: string, text: string, source: OutboxSource, createdBy: string, kind: OutboxKind = "message", options: OutboxOptions = {}): Promise<OutboxItem> {
     const result = await this.database.query<OutboxItem>(
-      `INSERT INTO outbox (thread_id,text,source,status,created_by) VALUES ($1,$2,$3,'draft',$4) RETURNING ${RETURNING}`,
-      [threadId, text, source, createdBy],
+      `INSERT INTO outbox (thread_id,text,source,status,created_by,kind,options) VALUES ($1,$2,$3,'draft',$4,$5,$6) RETURNING ${RETURNING}`,
+      [threadId, text, source, createdBy, kind, options],
     );
     return result.rows[0]!;
   }
 
-  /** Sửa chữ, chỉ khi còn là nháp. */
-  async updateText(id: string, text: string): Promise<OutboxItem> {
+  /** Sửa chữ (và tham số nếu có), chỉ khi còn là nháp. */
+  async updateText(id: string, text: string, options?: OutboxOptions): Promise<OutboxItem> {
     const result = await this.database.query<OutboxItem>(
-      `UPDATE outbox SET text=$2 WHERE id=$1 AND status='draft' RETURNING ${RETURNING}`,
-      [id, text],
+      `UPDATE outbox SET text=$2, options=coalesce($3, options) WHERE id=$1 AND status='draft' RETURNING ${RETURNING}`,
+      [id, text, options ?? null],
     );
     if (!result.rows[0]) throw new OutboxStateError(id, "edit");
     return result.rows[0];
@@ -266,8 +316,8 @@ export class OutboxService {
         : (file as { bytes: Buffer }).bytes;
       const sha256 = staged ? staged.sha256 : createHash("sha256").update(bytes!).digest("hex");
       return await this.inTransaction(async (db) => {
-        const draft = await db.query<{ status: OutboxStatus }>("SELECT status FROM outbox WHERE id = $1 FOR UPDATE", [id]);
-        if (draft.rows[0]?.status !== "draft") throw new OutboxStateError(id, "attach");
+        const draft = await db.query<{ status: OutboxStatus; kind: OutboxKind }>("SELECT status, kind FROM outbox WHERE id = $1 FOR UPDATE", [id]);
+        if (draft.rows[0]?.status !== "draft" || draft.rows[0].kind !== "message") throw new OutboxStateError(id, "attach");
         const existing = await db.query<{ count: number; total: string }>(
           "SELECT count(*)::int AS count, coalesce(sum(size), 0)::text AS total FROM outbox_files WHERE outbox_id = $1",
           [id],
@@ -400,10 +450,10 @@ export class OutboxService {
       throw new OutboxDisabledError();
     }
 
-    const { item, client, attachments } = await this.inTransaction(async (db) => {
+    const { item, client, attachments, quote } = await this.inTransaction(async (db) => {
       await db.query("SELECT pg_advisory_xact_lock(hashtext($1))", [SEND_LOCK]);
       const found = await db.query<SendRow>(
-        `SELECT o.id::text AS id, o.status, o.text, o.thread_id, t.type AS thread_type, a.zalo_uid AS owner_uid
+        `SELECT o.id::text AS id, o.status, o.text, o.kind, o.options, o.thread_id, t.type AS thread_type, a.zalo_uid AS owner_uid
          FROM outbox o JOIN threads t ON t.id = o.thread_id JOIN accounts a ON a.id = t.account_id
          WHERE o.id = $1 FOR UPDATE OF o`,
         [id],
@@ -417,7 +467,20 @@ export class OutboxService {
         "SELECT id::text AS id, kind, filename, size, width, height, data, on_disk, purged_at, sha256 FROM outbox_files WHERE outbox_id = $1 ORDER BY id",
         [id],
       );
-      if (row.text.trim() === "" && files.rows.length === 0) throw new OutboxEmptyError();
+      if (row.kind === "message" && row.text.trim() === "" && files.rows.length === 0) throw new OutboxEmptyError();
+      if (row.kind === "forward" && row.text.trim() === "") throw new OutboxEmptyError();
+      // Trích dẫn: đọc lại tin gốc trong khoá (phải còn, cùng cuộc chat, chưa thu hồi). Hỏng thì không gửi thiếu.
+      let quote: ZaloQuote | undefined;
+      const quoteId = row.kind === "message" ? row.options.quote_msg_id : undefined;
+      if (typeof quoteId === "string") {
+        const quoted = await db.query<{ raw: Record<string, unknown> | null; recalled_at: Date | null }>(
+          "SELECT raw, recalled_at FROM messages WHERE msg_id = $1 AND thread_id = $2",
+          [quoteId, row.thread_id],
+        );
+        const built = quoted.rows[0] && !quoted.rows[0].recalled_at ? quoteFromRaw(quoted.rows[0].raw) : null;
+        if (!built) throw new OutboxQuoteGoneError();
+        quote = built;
+      }
       if (files.rows.some((file) => file.purged_at !== null || (!file.on_disk && file.data === null))) throw new OutboxFileExpiredError();
       const attachments: ZaloAttachment[] = [];
       for (const file of files.rows) {
@@ -465,15 +528,21 @@ export class OutboxService {
         [id, approvedBy],
       );
       if (!approved.rows[0]) throw new OutboxStateError(id, "send");
-      return { item: { ...approved.rows[0], thread_type: row.thread_type }, client, attachments };
+      return { item: { ...approved.rows[0], thread_type: row.thread_type }, client, attachments, quote };
     });
 
     let timer: NodeJS.Timeout | undefined;
+    let msgIds: readonly string[];
     try {
-      await Promise.race([
-        client.sendMessage(item.text, item.thread_id, item.thread_type, attachments),
+      const special = specialSend(item);
+      const sending = special
+        ? client.sendSpecial(special, item.thread_id, item.thread_type)
+        : client.sendMessage(item.text, item.thread_id, item.thread_type, attachments, messageExtras(item.options, quote));
+      const result = await Promise.race([
+        sending,
         new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("zalo_send_timeout")), sendTimeoutMs(attachments.length > 0 ? attachments.reduce((sum, file) => sum + file.totalSize, 0) : null)); }),
       ]);
+      msgIds = result.msgIds ?? (result.msgId ? [result.msgId] : []);
     } catch (error) {
       const code = sendErrorCode(error);
       // Chỉ id, trạng thái, mã lỗi: không log chữ của tin.
@@ -489,8 +558,8 @@ export class OutboxService {
 
     // Không kèm điều kiện trạng thái: tin đã đi rồi thì ghi `sent`, kể cả khi có ai bấm Bỏ giữa chừng.
     const sent = await this.database.query<OutboxItem>(
-      `UPDATE outbox SET status='sent', sent_at=now(), error=NULL WHERE id=$1 RETURNING ${RETURNING}`,
-      [id],
+      `UPDATE outbox SET status='sent', sent_at=now(), error=NULL, zalo_msg_ids=$2 WHERE id=$1 RETURNING ${RETURNING}`,
+      [id, msgIds],
     );
     logger.info("outbox sent", { id, status: "sent" });
     return sent.rows[0]!;

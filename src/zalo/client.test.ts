@@ -89,7 +89,7 @@ describe("RealZaloClient", () => {
     await expect(client.sendMessage("Chào", "u1", "user")).rejects.toThrow("send disabled");
     expect(sendMessage).not.toHaveBeenCalled();
     vi.stubEnv("SEND_MODE", "approve");
-    await expect(client.sendMessage("Chào", "u1", "user")).resolves.toEqual({ msgId: "11" });
+    await expect(client.sendMessage("Chào", "u1", "user")).resolves.toEqual({ msgId: "11", msgIds: ["11"] });
     expect(sendMessage).toHaveBeenCalledWith("Chào", "u1", 0);
   });
 
@@ -104,7 +104,7 @@ describe("RealZaloClient", () => {
       { data: image, filename: "anh.jpg", totalSize: 3, width: 10, height: 20 },
       { data: file, filename: "bao-gia.pdf", totalSize: 4 },
     ]);
-    expect(result).toEqual({ msgId: "21" });
+    expect(result).toEqual({ msgId: "21", msgIds: ["21", "22"] });
     expect(sendMessage).toHaveBeenCalledOnce();
     expect(sendMessage).toHaveBeenCalledWith({
       msg: "",
