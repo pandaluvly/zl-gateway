@@ -12,7 +12,8 @@ import { extensionFor, sniffMediaType } from "./fileTypes.js";
 import type { ApiKey } from "./keys.js";
 import { inScope } from "./scope.js";
 
-export const ALLOWED_HOST_SUFFIXES = ["zdn.vn", "zadn.vn", "dlfl.vn", "flchat.vn", "dlmd.me"] as const;
+// mdchat.me: máy chủ video của Zalo, dlmd.me chuyển hướng sang đó (đo 22/12/2026). Bản của job (consumers/lib/zaloMedia.ts) chưa cần: job không tải video.
+export const ALLOWED_HOST_SUFFIXES = ["zdn.vn", "zadn.vn", "dlfl.vn", "flchat.vn", "dlmd.me", "mdchat.me"] as const;
 /** Trần mặc định: 2 GB, cỡ file lớn nhất Zalo cho gửi (Panda nêu 22/12/2026; gateway ghi trần thật của Zalo vào log lúc đăng nhập). */
 export const MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024;
 /** Không có byte nào trong chừng này thì cắt (lúc chờ header và lúc đang chảy). */
