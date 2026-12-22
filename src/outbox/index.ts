@@ -1,7 +1,8 @@
 // Outbox (spec 2026-12-17 §4.2, ADR-001 mục 4 và 6): nháp tin, sửa, bỏ, duyệt và gửi.
 // Gửi thật chỉ khi SEND_MODE=approve (đọc lúc bấm gửi). Mặc định `off`: mọi lần gửi bị từ chối, nháp giữ nguyên.
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createReadStream } from "node:fs";
+import { mkdir, readdir, readFile, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Pool, PoolClient } from "pg";
 import { readSendMode } from "../config.js";
@@ -70,6 +71,12 @@ export class OutboxFileLimitError extends Error {
   constructor(readonly limit: "count" | "size" | "total") { super(`outbox file limit reached: ${limit}`); }
 }
 
+/** Ổ đĩa tệp kèm đã gần đầy, hoặc vượt hạn ngạch tổng. */
+export class OutboxStorageFullError extends Error {
+  override readonly name = "OutboxStorageFullError";
+  constructor() { super("outbox file storage is full"); }
+}
+
 /** Tệp kèm không có (hoặc không thuộc nháp này). */
 export class OutboxFileNotFoundError extends Error {
   override readonly name = "OutboxFileNotFoundError";
@@ -118,6 +125,12 @@ export const FILE_LIMITS = Object.freeze({ perDraft: 5, maxFileBytes: 20 * 1024 
 /** Trần khi byte nằm trên đĩa (spec 2026-12-21 §2.2): 100 MB mỗi file và mỗi nháp. */
 export const DISK_FILE_LIMITS = Object.freeze({ perDraft: 5, maxFileBytes: 100 * 1024 * 1024, maxTotalBytes: 100 * 1024 * 1024 });
 export type FileLimits = typeof FILE_LIMITS;
+/** Tổng byte tệp kèm còn nằm trên đĩa (chưa dọn), mọi nháp cộng lại: chặn một key làm đầy ổ. */
+export const DISK_QUOTA_BYTES = 5 * 1024 * 1024 * 1024;
+/** Ổ phải còn trống ít nhất chừng này sau khi ghi file. */
+const DISK_FREE_MARGIN_BYTES = 1024 * 1024 * 1024;
+/** File số (tên là id) mới hơn chừng này chưa được coi là mồ côi: có thể vừa đổi tên, giao dịch chưa xong. */
+const ORPHAN_MIN_AGE_MS = 10 * 60_000;
 /** File tạm (tải lên dở, lỗi giữa chừng) quá chừng này thì dọn. */
 const STAGED_MAX_AGE_MS = 24 * 60 * 60_000;
 const STAGED_PREFIX = "upload-";
@@ -146,6 +159,29 @@ const RETURNING = "id::text AS id, thread_id, text, source, status, created_by, 
 // Mọi lần gửi xếp hàng qua khoá này: đếm trần và chuyển trạng thái không bị hai request chen nhau.
 const SEND_LOCK = "zalo_gateway_outbox_send";
 
+/**
+ * Đọc file trên đĩa theo luồng, băm dần (không chặn event loop với một lần băm 100 MB).
+ * Null khi không có file, sai cỡ hay sai sha256.
+ */
+async function readVerified(path: string, size: number, sha256: string): Promise<Buffer | null> {
+  const hash = createHash("sha256");
+  const parts: Buffer[] = [];
+  let total = 0;
+  try {
+    for await (const chunk of createReadStream(path)) {
+      const buffer = chunk as Buffer;
+      total += buffer.length;
+      if (total > size) return null;
+      hash.update(buffer);
+      parts.push(buffer);
+    }
+  } catch (error) {
+    if (errorCode(error) === "ENOENT" || errorCode(error) === "EISDIR") return null;
+    throw error;
+  }
+  return total === size && hash.digest("hex") === sha256 ? Buffer.concat(parts, total) : null;
+}
+
 export class OutboxService {
   constructor(
     private readonly database: Pool,
@@ -162,6 +198,32 @@ export class OutboxService {
   private diskPath(fileId: string): string {
     if (!this.filesDir || !/^\d{1,18}$/.test(fileId)) throw new Error("invalid outbox file path");
     return join(this.filesDir, fileId);
+  }
+
+  /**
+   * Kiểm trước khi nhận byte (tải lên thô): nháp còn `draft`, còn chỗ cho thêm một file cỡ `size` (số file, tổng nháp),
+   * còn hạn ngạch đĩa và ổ còn trống. Không khoá: addFile kiểm lại trong khoá. Ném lỗi như addFile.
+   */
+  async checkRoom(id: string, size: number): Promise<void> {
+    if (size > this.limits.maxFileBytes) throw new OutboxFileLimitError("size");
+    const found = await this.database.query<{ status: OutboxStatus; count: number; total: string; disk: string }>(
+      `SELECT o.status,
+         (SELECT count(*)::int FROM outbox_files f WHERE f.outbox_id = o.id) AS count,
+         (SELECT coalesce(sum(size), 0)::text FROM outbox_files f WHERE f.outbox_id = o.id) AS total,
+         (SELECT coalesce(sum(size), 0)::text FROM outbox_files f WHERE f.on_disk AND f.purged_at IS NULL) AS disk
+       FROM outbox o WHERE o.id = $1`,
+      [id],
+    );
+    const row = found.rows[0];
+    if (row?.status !== "draft") throw new OutboxStateError(id, "attach");
+    if (row.count >= this.limits.perDraft) throw new OutboxFileLimitError("count");
+    if (Number(row.total) + size > this.limits.maxTotalBytes) throw new OutboxFileLimitError("total");
+    if (this.filesDir) {
+      if (Number(row.disk) + size > DISK_QUOTA_BYTES) throw new OutboxStorageFullError();
+      await mkdir(this.filesDir, { recursive: true, mode: 0o700 });
+      const fs = await statfs(this.filesDir);
+      if (fs.bavail * fs.bsize < size + DISK_FREE_MARGIN_BYTES) throw new OutboxStorageFullError();
+    }
   }
 
   /** Chỗ ghi một file tạm mới (chưa tạo file). Null khi không có thư mục tệp kèm. */
@@ -260,7 +322,7 @@ export class OutboxService {
       [FILE_RETENTION.finishedDays, FILE_RETENTION.draftDays],
     );
     if (this.filesDir) {
-      for (const row of result.rows) if (row.on_disk) await rm(this.diskPath(row.id), { force: true });
+      for (const row of result.rows) if (row.on_disk) await this.removeQuietly(this.diskPath(row.id));
       await this.removeOrphans(now);
     }
     return result.rowCount ?? 0;
@@ -282,12 +344,26 @@ export class OutboxService {
         [ids],
       );
       const keep = new Set(live.rows.map((row) => row.id));
-      for (const id of ids) if (!keep.has(id)) await rm(join(this.filesDir!, id), { force: true });
+      for (const id of ids) {
+        if (keep.has(id)) continue;
+        const path = join(this.filesDir!, id);
+        const info = await stat(path).catch(() => null);
+        if (info && now - info.mtimeMs > ORPHAN_MIN_AGE_MS) await this.removeQuietly(path);
+      }
     }
     for (const name of names.filter((entry) => entry.startsWith(STAGED_PREFIX))) {
       const path = join(this.filesDir!, name);
       const info = await stat(path).catch(() => null);
-      if (info && now - info.mtimeMs > STAGED_MAX_AGE_MS) await rm(path, { force: true });
+      if (info && now - info.mtimeMs > STAGED_MAX_AGE_MS) await this.removeQuietly(path);
+    }
+  }
+
+  /** Xoá một file; lỗi chỉ log mã, không dừng cả lượt dọn. */
+  private async removeQuietly(path: string): Promise<void> {
+    try {
+      await rm(path, { force: true });
+    } catch (error) {
+      logger.warn("could not remove outbox file", { code: errorCode(error) ?? null });
     }
   }
 
@@ -348,12 +424,10 @@ export class OutboxService {
         let data = file.data;
         if (file.on_disk) {
           if (!this.filesDir) throw new OutboxFileExpiredError();
-          data = await readFile(this.diskPath(file.id)).catch((error: unknown) => {
-            if (errorCode(error) === "ENOENT") throw new OutboxFileExpiredError();
-            throw error;
-          });
+          const read = await readVerified(this.diskPath(file.id), file.size, file.sha256);
           // File trên đĩa phải đúng byte đã nhận lúc tải lên.
-          if (data.length !== file.size || createHash("sha256").update(data).digest("hex") !== file.sha256) throw new OutboxFileExpiredError();
+          if (read === null) throw new OutboxFileExpiredError();
+          data = read;
         }
         attachments.push({
           data: data!, filename: file.filename, totalSize: file.size,

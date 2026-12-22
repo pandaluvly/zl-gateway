@@ -106,7 +106,7 @@ export function zipEntryNames(b: Buffer): string[] | null {
 // Gói cài đặt, file chạy được và file nén lồng (không xét được bên trong), nằm trong zip hay chính là zip (apk, jar, ipa, xpi đều là zip):
 // có mục nào khớp thì từ chối cả file. `.app/` là thư mục gói ứng dụng macOS và iOS (mục bên trong không mang đuôi .app).
 const EXECUTABLE_ENTRY = new RegExp([
-  String.raw`(^|/)(AndroidManifest\.xml|classes\d*\.dex|META-INF/MANIFEST\.MF)$`,
+  String.raw`(^|/)(AndroidManifest\.xml|classes\d*\.dex|META-INF/MANIFEST\.MF|vbaProject\.bin)$`,
   String.raw`(^|/)[^/]+\.(app|framework|appex)(/|$)`,
   String.raw`\.(exe|msi|msp|mst|scr|com|pif|bat|cmd|ps1|psm1|vbs|vbe|js|jse|wsf|wsh|hta|jar|jnlp|apk|aab|xapk|ipa|dmg|pkg|mpkg|sh|command|py|pyw|pl|rb|lnk|dll|sys|cpl|reg|chm|gadget|appx|appxbundle|msix|msixbundle|deb|rpm|run|elf|so|dylib|iso|img|vhd|vhdx)$`,
   String.raw`\.(zip|rar|7z|tar|gz|tgz|bz2|xz|cab|arj|lzh|z)$`,
@@ -327,6 +327,13 @@ export const BLOCKED_EXTS: ReadonlySet<string> = new Set([
   "hta", "jar", "jnlp", "apk", "aab", "xapk", "ipa", "dmg", "pkg", "mpkg", "sh", "bash", "zsh", "command", "py", "pyw", "pl", "rb",
   "lnk", "dll", "sys", "cpl", "reg", "chm", "gadget", "appx", "appxbundle", "msix", "msixbundle", "deb", "rpm", "run", "elf", "so",
   "dylib", "app", "workflow", "scpt", "applescript", "inf", "url", "desktop", "html", "htm", "svg", "xhtml", "mht", "mhtml",
+  // Ổ đĩa ảo: mở ra là thấy chương trình, Windows tự gắn khi bấm đúp.
+  "iso", "img", "vhd", "vhdx",
+  // Office có macro.
+  "docm", "dotm", "xlsm", "xltm", "xlam", "pptm", "potm", "ppam", "ppsm", "sldm",
+  // Chạy hay kích hoạt được theo cách khác.
+  "xll", "ps1xml", "psc1", "scf", "wsc", "ws", "war", "class", "ocx", "drv", "swf", "php", "jsp", "asp", "aspx", "cgi", "xsl", "xslt",
+  "webloc", "settingcontent-ms", "library-ms", "search-ms",
 ]);
 
 /** Byte đầu của file chạy được: PE (MZ), ELF, Mach-O (32/64, hai chiều byte, fat), script (`#!`). */
@@ -349,6 +356,15 @@ function isMsi(b: Buffer): boolean {
 }
 
 const MEDIA_TOKEN = /^[a-z0-9!#$&^_.+-]{1,100}\/[a-z0-9!#$&^_.+-]{1,100}$/;
+
+/**
+ * Cần cả file mới kiểm được không: zip (thư mục trung tâm ở cuối), OLE (bảng thư mục có thể ở xa), chữ (UTF-8 cả file).
+ * Còn lại mấy byte đầu là đủ, khỏi đọc cả file 100 MB vào RAM.
+ */
+export function needsWholeFile(filename: string, head: Buffer): boolean {
+  const ext = extensionOf(filename);
+  return isZip(head) || isOle(head) || ext === "txt" || ext === "csv";
+}
 
 /** Kết quả kiểm một file gửi lên. `mediaType` là loại đã biết, hay loại app khai (đúng dạng), không thì octet-stream. */
 export type CheckedUpload = Readonly<{ kind: FileKind; mediaType: string; width: number | null; height: number | null }>;

@@ -217,6 +217,9 @@ describe("response headers", () => {
     expect(contentDisposition("Báo giá (1).pdf")).toBe("attachment; filename=\"Bao gia (1).pdf\"; filename*=UTF-8''B%C3%A1o%20gi%C3%A1%20%281%29.pdf");
     expect(contentDisposition("Đơn \"x\"\u202Efdp.exe")).toBe("attachment; filename=\"Don _x__fdp.exe\"; filename*=UTF-8''%C4%90%C6%A1n%20%22x%22_fdp.exe");
     expect(contentDisposition("../a\r\nb.pdf")).toBe("attachment; filename=\".._a__b.pdf\"; filename*=UTF-8''.._a__b.pdf");
+    // Tên dài cắt đúng chỗ emoji, hay có surrogate lẻ: không ném lỗi.
+    expect(() => contentDisposition(`${"a".repeat(254)}😀😀.pdf`)).not.toThrow();
+    expect(() => contentDisposition("a\uD800b.pdf")).not.toThrow();
     expect(contentDisposition("it's.txt")).toBe("attachment; filename=\"it_s.txt\"; filename*=UTF-8''it%27s.txt");
   });
 });

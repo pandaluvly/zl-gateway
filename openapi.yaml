@@ -680,6 +680,9 @@ paths:
         của file (không có thì `application/octet-stream`). `Content-Length` bắt buộc (411 `length_required`); thân ngắn hơn
         hay dài hơn số đó: 400 `upload_incomplete`. `filename` là tên file gửi lên Zalo, cùng luật tên và luật loại
         như route POST. Gateway ghi byte thẳng ra đĩa khi có `OUTBOX_FILES_DIR` (trần 100 MB), không thì giữ trong bộ nhớ (trần 20 MB).
+        Mọi trần (số file, tổng nháp, trần Zalo, chỗ trống trên đĩa) kiểm trước khi nhận byte; lỗi thì gateway đóng kết nối, không đọc tiếp thân.
+        Không có byte nào trong 30 giây: 408 `upload_timeout`. Quá 3 lượt tải lên cùng lúc: 429 `upload_busy`.
+        Hết chỗ (tổng file chờ gửi trên đĩa quá 5 GB, hay ổ còn dưới 1 GB trống): 507 `storage_full`.
       parameters:
         - $ref: "#/components/parameters/DraftId"
         - name: filename
@@ -1000,7 +1003,7 @@ components:
             code:
               type: string
               description: Mã máy đọc được.
-              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete]
+              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete, upload_timeout, upload_busy, storage_full]
             message:
               type: string
     Health:

@@ -120,6 +120,30 @@ describe.skipIf(!testDatabaseUrl)("API v1 files on disk", () => {
     expect(await onDisk()).toEqual([]);
   });
 
+  it("checks every cap before reading the body: full draft, Zalo's cap, disk quota", async () => {
+    const draft = await createDraft();
+    for (let i = 0; i < 5; i += 1) expect((await put(draft.id, `f${i}.bin`, "x")).statusCode).toBe(201);
+    const full = await put(draft.id, "f5.bin", "x");
+    expect(full.statusCode).toBe(409);
+    expect(full.json()).toMatchObject({ error: { code: "too_many_files" } });
+    expect(full.headers.connection).toBe("close");
+
+    const other = await createDraft();
+    // Giả các nháp khác đã chiếm gần hết hạn ngạch 5 GB.
+    for (let i = 0; i < 3; i += 1) {
+      await query(`INSERT INTO outbox_files (outbox_id,kind,filename,media_type,size,sha256,on_disk) VALUES ($1,'file','x.bin','application/octet-stream',$2,$3,true)`,
+        [draft.id, 2_000_000_000, "0".repeat(64)]);
+    }
+    const quota = await put(other.id, "a.bin", Buffer.alloc(MB));
+    expect(quota.statusCode).toBe(507);
+    expect(quota.json()).toMatchObject({ error: { code: "storage_full" } });
+  });
+
+  it("refuses macro Office files and disk images", async () => {
+    const draft = await createDraft();
+    for (const name of ["bang.xlsm", "van-ban.docm", "dia.iso", "dia.vhdx"]) expect((await put(draft.id, name, "x")).statusCode, name).toBe(415);
+  });
+
   it("needs Content-Length and a body of exactly that length; checks the name", async () => {
     const draft = await createDraft();
     // Thân dạng luồng: không có Content-Length.
@@ -162,6 +186,8 @@ describe.skipIf(!testDatabaseUrl)("API v1 files on disk", () => {
     expect(await onDisk()).toEqual([b.id]);
 
     await writeFile(join(dir, "999"), "mo coi");
+    await writeFile(join(dir, "998"), "vua doi ten, giao dich chua xong");
+    await utimes(join(dir, "999"), new Date(Date.now() - 60 * 60_000), new Date(Date.now() - 60 * 60_000));
     await writeFile(join(dir, "upload-cu"), "tai do");
     await writeFile(join(dir, "upload-moi"), "dang tai");
     const old = new Date(Date.now() - 2 * 24 * 60 * 60_000);
@@ -170,7 +196,8 @@ describe.skipIf(!testDatabaseUrl)("API v1 files on disk", () => {
 
     const service = new OutboxService(database.pool, () => client, process.env, dir);
     expect(await service.cleanupFiles()).toBe(1);
-    expect(await onDisk()).toEqual(["upload-moi"]);
+    // 998 còn mới (có thể đang giữa đổi tên và COMMIT): chưa xoá.
+    expect(await onDisk()).toEqual(["998", "upload-moi"]);
     expect((await query("SELECT purged_at IS NOT NULL AS purged FROM outbox_files WHERE id = $1", [b.id])).rows).toEqual([{ purged: true }]);
     expect((await send(draft.id)).json()).toMatchObject({ error: { code: "file_expired" } });
   });

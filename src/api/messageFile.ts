@@ -223,13 +223,20 @@ export async function openDownload(url: string, options: Readonly<{ fetch: Fetch
   }
 
   const reader = response.body?.getReader();
-  // fetch thật huỷ body khi signal bị huỷ, nhưng không phải luồng nào cũng vậy: tự đua với signal để chắc chắn cắt được.
-  const aborted = new Promise<never>((_, reject) => {
-    const fail = (): void => reject(controller.signal.reason ?? new DOMException("idle", "TimeoutError"));
-    if (controller.signal.aborted) fail(); else controller.signal.addEventListener("abort", fail, { once: true });
+  /**
+   * Một lần đọc upstream, có hẹn giờ idle chỉ trong lúc chờ (không tính lúc app đọc chậm). fetch thật huỷ body khi signal bị huỷ,
+   * nhưng không phải luồng nào cũng vậy: mỗi lần đọc tự nghe signal và gỡ ngay khi xong, không giữ chunk nào lại.
+   */
+  const read = (): Promise<ReadableStreamReadResult<Uint8Array>> => new Promise((resolve, reject) => {
+    touch();
+    const onAbort = (): void => reject(controller.signal.reason ?? new DOMException("idle", "TimeoutError"));
+    if (controller.signal.aborted) { onAbort(); return; }
+    controller.signal.addEventListener("abort", onAbort, { once: true });
+    reader!.read().then(
+      (result) => { controller.signal.removeEventListener("abort", onAbort); stop(); resolve(result); },
+      (error: unknown) => { controller.signal.removeEventListener("abort", onAbort); stop(); reject(error); },
+    );
   });
-  aborted.catch(() => undefined);
-  const read = (): Promise<ReadableStreamReadResult<Uint8Array>> => Promise.race([reader!.read(), aborted]);
   const headChunks: Uint8Array[] = [];
   let total = 0;
   let finished = reader === undefined;
@@ -237,7 +244,6 @@ export async function openDownload(url: string, options: Readonly<{ fetch: Fetch
     while (!finished && total < HEAD_BYTES) {
       const { done, value } = await read();
       if (done) { finished = true; break; }
-      touch();
       total += value.byteLength;
       if (total > maxBytes) {
         await reader!.cancel().catch(() => undefined);
@@ -264,7 +270,6 @@ export async function openDownload(url: string, options: Readonly<{ fetch: Fetch
           throw new DownloadAbortedError(errorReason(error));
         }
         if (next.done) { finished = true; return; }
-        touch();
         total += next.value.byteLength;
         if (total > maxBytes) throw new DownloadAbortedError("too_large");
         yield Buffer.from(next.value.buffer, next.value.byteOffset, next.value.byteLength);
@@ -300,8 +305,10 @@ export function responseType(contentType: string | null, bytes: Buffer): string 
  * `filename` là bản chỉ chữ ASCII (bỏ dấu tiếng Việt) cho công cụ không đọc `filename*`, như `curl -J`.
  */
 export function contentDisposition(name: string): string {
+  // Surrogate lẻ (tên do người gửi đặt) làm encodeURIComponent ném lỗi. Cắt theo code point, không cắt đôi emoji.
   // eslint-disable-next-line no-control-regex
-  const safe = name.replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069/\\]/g, "_").slice(0, 255) || "file";
+  const cleaned = name.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, "\uFFFD").replace(/[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u2066-\u2069/\\]/g, "_");
+  const safe = [...cleaned].slice(0, 255).join("") || "file";
   const encoded = encodeURIComponent(safe).replace(/['()*!]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
   const ascii = safe.normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/đ/g, "d").replace(/Đ/g, "D")
     .replace(/[^A-Za-z0-9 ._()-]/g, "_") || "file";
@@ -352,6 +359,8 @@ export function registerMessageFileRoute(
         throw new ApiError(413, "file_too_large", `The file is ${mb(file.size)}, larger than the ${mb(maxBytes)} limit`);
       }
 
+      // Tính header từ tên trước khi mở luồng: lỗi ở đây không để luồng upstream treo.
+      const disposition = contentDisposition(file.name);
       const result = await openDownload(file.url, { fetch: fetchFn, maxBytes, ...(options.idleMs !== undefined ? { idleMs: options.idleMs } : {}) });
       if (!result.ok) {
         logger.info("message file", { msg_id: msgId, result: result.reason });
@@ -360,7 +369,7 @@ export function registerMessageFileRoute(
       const type = responseType(result.contentType, result.head);
       const sniffed = sniffMediaType(result.head);
       // Ảnh không có tên: đổi đuôi theo loại thật (vd CDN trả png).
-      const name = file.kind === "image" && sniffed?.startsWith("image/") ? `${msgId}.${extensionFor(sniffed)}` : file.name;
+      const name = file.kind === "image" && sniffed?.startsWith("image/") ? `${msgId}.${extensionFor(sniffed)}` : null;
       const started = Date.now();
       let sent = 0;
       result.body.on("data", (chunk: Buffer) => { sent += chunk.length; });
@@ -371,9 +380,11 @@ export function registerMessageFileRoute(
       request.rowsReturned = 1;
       reply
         .header("content-type", type)
-        .header("content-disposition", contentDisposition(name))
+        .header("content-disposition", name === null ? disposition : contentDisposition(name))
         .header("cache-control", "no-store")
-        .header("x-content-type-options", "nosniff");
+        .header("x-content-type-options", "nosniff")
+        // Loại do CDN (người gửi) quyết, có thể là text/html hay svg: trình duyệt có mở nhầm cũng không chạy được gì.
+        .header("content-security-policy", "sandbox; default-src 'none'");
       if (result.contentLength !== null) reply.header("content-length", result.contentLength);
       return reply.send(result.body);
     },
