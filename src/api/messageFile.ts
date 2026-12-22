@@ -172,7 +172,7 @@ export function resolvePoll(message: MessageRow): MessagePoll | null {
   const attachment = asRecord(message.attachment);
   const params = attachmentParams(attachment);
   const pollId = params.pollId;
-  if ((typeof pollId !== "number" && typeof pollId !== "string") || !/^\d{1,18}$/.test(String(pollId))) return null;
+  if ((typeof pollId !== "number" && typeof pollId !== "string") || !/^\d{1,15}$/.test(String(pollId))) return null;
   const action = typeof attachment.action === "string" && attachment.action !== "" ? attachment.action : null;
   const question = typeof params.question === "string" && params.question !== "" ? params.question : null;
   return { poll_id: String(pollId), action, question };

@@ -927,6 +927,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -941,7 +942,7 @@ paths:
         - $ref: "#/components/parameters/ThreadId"
         - name: page
           in: query
-          schema: { type: integer, minimum: 1, maximum: 1000, default: 1 }
+          schema: { type: integer, minimum: 1, maximum: 100, default: 1 }
         - name: count
           in: query
           schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
@@ -955,6 +956,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -964,7 +966,7 @@ paths:
       operationId: getReminderResponses
       summary: Ai tham gia, ai không tham gia một nhắc hẹn
       description: |
-        Nhắc hẹn phải có trong 50 nhắc hẹn đầu của cuộc chat, không thì 404. Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+        Nhắc hẹn phải có trong 50 nhắc hẹn mới nhất của cuộc chat (nhắc hẹn cũ hơn trả 404). Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
       parameters:
         - $ref: "#/components/parameters/ThreadId"
         - name: reminder_id
@@ -981,6 +983,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -995,7 +998,7 @@ paths:
         - $ref: "#/components/parameters/ThreadId"
         - name: page
           in: query
-          schema: { type: integer, minimum: 1, maximum: 1000, default: 1 }
+          schema: { type: integer, minimum: 1, maximum: 100, default: 1 }
         - name: count
           in: query
           schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
@@ -1009,6 +1012,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -1031,6 +1035,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -1045,7 +1050,7 @@ paths:
         - $ref: "#/components/parameters/ThreadId"
         - name: page
           in: query
-          schema: { type: integer, minimum: 1, maximum: 1000, default: 1 }
+          schema: { type: integer, minimum: 1, maximum: 100, default: 1 }
         - name: count
           in: query
           schema: { type: integer, minimum: 1, maximum: 50, default: 50 }
@@ -1059,6 +1064,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -1068,7 +1074,7 @@ paths:
       operationId: getGroupLink
       summary: Link mời vào nhóm
       description: |
-        Chỉ nhóm. Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+        Chỉ nhóm, và chỉ key phạm vi “tất cả” (link cho phép bất kỳ ai vào nhóm; không thì 403). Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
       parameters:
         - $ref: "#/components/parameters/ThreadId"
       responses:
@@ -1079,8 +1085,10 @@ paths:
               schema: { $ref: "#/components/schemas/ZaloData" }
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -1094,7 +1102,7 @@ paths:
       parameters:
         - name: page
           in: query
-          schema: { type: integer, minimum: 1, maximum: 1000, default: 1 }
+          schema: { type: integer, minimum: 1, maximum: 100, default: 1 }
         - name: count
           in: query
           schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
@@ -1108,6 +1116,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -1121,7 +1130,7 @@ paths:
       parameters:
         - name: page
           in: query
-          schema: { type: integer, minimum: 1, maximum: 1000, default: 1 }
+          schema: { type: integer, minimum: 1, maximum: 100, default: 1 }
         - name: count
           in: query
           schema: { type: integer, minimum: 1, maximum: 200, default: 100 }
@@ -1135,6 +1144,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -1155,6 +1165,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -1175,6 +1186,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -1195,6 +1207,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -1215,6 +1228,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -1235,6 +1249,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -1255,6 +1270,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -1282,6 +1298,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -1307,6 +1324,7 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
@@ -1397,7 +1415,9 @@ components:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
     ZaloError:
-      description: Zalo từ chối hay lỗi (502 `zalo_error`), hoặc không trả lời kịp 20 giây (504 `zalo_timeout`).
+      description: |
+        Zalo từ chối hay lỗi (502 `zalo_error`), hoặc không trả lời kịp 20 giây (504 `zalo_timeout`).
+        Hàng đợi đọc Zalo đã đầy (429 `zalo_busy`), hoặc key đã đọc quá 20 lần trong một phút (429 `rate_limited`).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -1426,7 +1446,7 @@ components:
             code:
               type: string
               description: Mã máy đọc được.
-              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, no_poll, not_a_group, zalo_error, zalo_timeout, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete, upload_timeout, upload_busy, storage_full]
+              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, no_poll, not_a_group, zalo_error, zalo_timeout, zalo_busy, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete, upload_timeout, upload_busy, storage_full]
             message:
               type: string
     Health:

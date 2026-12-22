@@ -12,11 +12,12 @@ export const messageColumns = (includeRaw = false): string =>
     'sender_uid', nullif(m.raw->'quote'->>'ownerId', ''),
     'sender_name', nullif(m.raw->'quote'->>'fromD', ''),
     'text', nullif(m.raw->'quote'->>'msg', ''),
-    'ts', CASE WHEN jsonb_typeof(m.raw->'quote'->'ts') = 'number' OR (m.raw->'quote'->>'ts') ~ '^\\d{10,15}$'
+    -- Chỉ mili giây dạng 10–13 chữ số (khoảng năm 2001–2286): số lạ (1e30, âm) không được làm hỏng cả danh sách tin.
+    'ts', CASE WHEN (m.raw->'quote'->>'ts') ~ '^\\d{10,13}$'
       THEN to_char(to_timestamp((m.raw->'quote'->>'ts')::numeric / 1000) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') END
   ) END AS quote,
   coalesce((SELECT jsonb_agg(jsonb_build_object('uid', e->>'uid', 'pos', (e->>'pos')::int, 'len', (e->>'len')::int))
     FROM jsonb_array_elements(CASE WHEN jsonb_typeof(m.raw->'mentions') = 'array' THEN m.raw->'mentions' ELSE '[]'::jsonb END) e
     WHERE (e->>'pos') ~ '^\\d{1,6}$' AND (e->>'len') ~ '^\\d{1,6}$'), '[]'::jsonb) AS mentions,
   coalesce((SELECT jsonb_agg(jsonb_build_object('uid', r.reactor_uid, 'icon', r.icon, 'ts', r.ts) ORDER BY r.ts)
-    FROM message_reactions r WHERE r.msg_id = m.msg_id), '[]'::jsonb) AS reactions${includeRaw ? ", m.raw" : ""}`;
+    FROM message_reactions r WHERE r.msg_id = m.msg_id AND r.thread_id = m.thread_id), '[]'::jsonb) AS reactions${includeRaw ? ", m.raw" : ""}`;

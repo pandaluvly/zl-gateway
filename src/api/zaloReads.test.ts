@@ -131,9 +131,13 @@ describe.skipIf(!testDatabaseUrl)("B1 reads", () => {
     client.readResults.getGroupBlockedMember = { blocked_members: [] };
     client.readResults.getGroupLinkDetail = { link: "https://zalo.me/g/x", enabled: 1 };
     for (const path of ["board", "members/pending", "members/blocked", "link"]) {
-      expect((await get(`/v1/threads/g-bep/${path}`, keys.bep)).statusCode, path).toBe(200);
+      if (path !== "link") expect((await get(`/v1/threads/g-bep/${path}`, keys.bep)).statusCode, path).toBe(200);
+      if (path === "link") continue;
       expect((await get(`/v1/threads/u-khach/${path}`, keys.bep)).json(), path).toMatchObject({ error: { code: "not_a_group" } });
     }
+    // Link mời: key hẹp không lấy được, dù nhóm trong phạm vi.
+    expect((await get("/v1/threads/g-bep/link", keys.bep)).statusCode).toBe(403);
+    expect((await get("/v1/threads/g-bep/link")).statusCode).toBe(200);
   });
 
   it("reads friends and conversation settings only with an all-chats key, never passing on the hidden-chat PIN", async () => {
@@ -154,6 +158,33 @@ describe.skipIf(!testDatabaseUrl)("B1 reads", () => {
     expect(client.reads[0]).toEqual({ name: "searchSticker", keyword: "cảm ơn", limit: 5 });
     expect((await get("/v1/stickers/detail?ids=1,2", keys.bep)).statusCode).toBe(200);
     expect((await get("/v1/stickers/detail?ids=1;2", keys.bep)).statusCode).toBe(400);
+  });
+
+  it("does not let a strange quote time break the list, and shows reactions only for the message's own thread", async () => {
+    await query("INSERT INTO messages (msg_id,thread_id,sender_uid,ts,text,raw) VALUES ('q1','g-bep','u-k',now(),'a',$1)", [{ quote: { globalMsgId: 1, ts: 1e30 } }]);
+    await query("INSERT INTO messages (msg_id,thread_id,sender_uid,ts,text,raw) VALUES ('q2','g-bep','u-k',now(),'b',$1)", [{ quote: { globalMsgId: 2, ts: -5 } }]);
+    await query("INSERT INTO message_reactions (msg_id,thread_id,reactor_uid,icon,ts) VALUES ('q1','g-nang','u-x','/-heart',now())");
+    const response = await get("/v1/threads/g-bep/messages");
+    expect(response.statusCode).toBe(200);
+    const rows = response.json<{ data: { msg_id: string; quote: { ts: string | null }; reactions: unknown[] }[] }>().data;
+    expect(rows.map((row) => [row.msg_id, row.quote.ts, row.reactions.length]).sort()).toEqual([["q1", null, 0], ["q2", null, 0]]);
+  });
+
+  it("shares one Zalo call between identical requests and caps reads per key", async () => {
+    let release: (value: unknown) => void = () => undefined;
+    client.read = async (call) => { client.reads.push(call); return new Promise((resolve) => { release = resolve; }); };
+    const both = Promise.all([get("/v1/conversations/pinned"), get("/v1/conversations/pinned")]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    release({ threads: [] });
+    const [first, second] = await both;
+    expect([first.statusCode, second.statusCode]).toEqual([200, 200]);
+    expect(client.reads).toHaveLength(1);
+
+    client.read = async (call) => { client.reads.push(call); return []; };
+    const statuses: number[] = [];
+    for (let i = 0; i < 25; i += 1) statuses.push((await get(`/v1/stickers?q=tu${i}`, keys.bep)).statusCode);
+    expect(statuses.filter((status) => status === 200)).toHaveLength(20);
+    expect(statuses.slice(20)).toEqual([429, 429, 429, 429, 429]);
   });
 
   it("answers 503 when the listener is not connected, and 502 when Zalo refuses", async () => {
