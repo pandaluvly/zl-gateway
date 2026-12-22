@@ -1801,8 +1801,9 @@ components:
           default: message
           description: |
             `message` chữ (và file như cũ). `sticker` (chữ rỗng, `sticker_id` và `cate_id` lấy từ `GET /v1/stickers`).
-            `card` danh thiếp (chữ rỗng, `user_id` là người gateway đã biết, không nhận số điện thoại). `link` (chữ là lời kèm).
-            `forward` chuyển tiếp chữ của một tin key đọc được vào chính thread của nháp; chữ lấy từ tin gốc, không sửa được.
+            `card` danh thiếp (chữ rỗng, `user_id` là người key thấy được ở `GET /v1/people`, không nhận số điện thoại). `link` (chữ là lời kèm).
+            `forward` chuyển tiếp chữ (tối đa 2000 ký tự) của một tin key đọc được vào chính thread của nháp; chữ lấy từ tin gốc, không sửa được.
+            Tin đi như chữ của chủ tài khoản, không kèm dấu chuyển tiếp từ ai.
         options: { $ref: "#/components/schemas/DraftOptions" }
     DraftOptions:
       type: object
@@ -1810,7 +1811,8 @@ components:
       description: |
         Mỗi loại chỉ nhận trường của nó, thừa thì 400 `invalid_options`. Loại `message`: `quote_msg_id` (tin cùng thread, chưa thu hồi;
         bị thu hồi trước lúc gửi thì 409 `quote_gone`), `mentions` (chỉ nhóm; `uid` là thành viên hiện tại hoặc `-1` cho cả nhóm;
-        vị trí tính theo UTF-16 và phải nằm trong chữ), `styles`, `urgency` (0 thường, 1 quan trọng, 2 khẩn).
+        vị trí tính theo UTF-16, phải nằm trong chữ và không chồng nhau), `styles`, `urgency` (0 thường, 1 quan trọng, 2 khẩn).
+        Bốn trường này cần chữ không rỗng. Không trích dẫn được tin bình chọn. Lúc gửi, tham số đã lưu sai dạng thì 409 `invalid_options`.
       properties:
         quote_msg_id: { type: string, minLength: 1, maxLength: 200 }
         mentions:

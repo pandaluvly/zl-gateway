@@ -191,14 +191,15 @@ Tạo nháp vẫn qua `POST /v1/outbox`, thêm hai trường `kind` và `options
  "options": {"quote_msg_id": "<msg_id>", "mentions": [{"uid": "<uid>", "pos": 0, "len": 3}], "urgency": 1}}
 ```
 
-- **Trả lời trích dẫn** (`quote_msg_id`): tin phải cùng cuộc chat. Tin gốc bị thu hồi trước lúc gửi thì gateway không gửi, báo 409 `quote_gone`, nháp giữ nguyên.
-- **Nhắc tên @** (`mentions`): chỉ trong nhóm. `uid` là thành viên còn trong nhóm, hoặc `-1` để nhắc cả nhóm. `pos` và `len` đếm theo `String.length` của JavaScript và phải nằm trong chữ.
+- **Trả lời trích dẫn** (`quote_msg_id`): tin phải cùng cuộc chat và không phải bình chọn. Tin gốc bị thu hồi trước lúc gửi thì gateway không gửi, báo 409 `quote_gone`, nháp giữ nguyên.
+- **Nhắc tên @** (`mentions`): chỉ trong nhóm. `uid` là thành viên còn trong nhóm, hoặc `-1` để nhắc cả nhóm. `pos` và `len` đếm theo `String.length` của JavaScript, phải nằm trong chữ và không chồng nhau.
 - **Định dạng** (`styles`): đậm `b`, nghiêng `i`, gạch dưới `u`, gạch ngang `s`, bốn màu, chữ nhỏ `f_13`, chữ lớn `f_18`, danh sách `lst_1` và `lst_2`.
 - **Mức khẩn** (`urgency`): 0 thường, 1 quan trọng, 2 khẩn.
+- Trích dẫn, @tên, định dạng và mức khẩn cần chữ không rỗng.
 - **Sticker**: `"kind": "sticker"`, chữ rỗng, `sticker_id` và `cate_id` lấy từ `GET /v1/stickers/detail`.
-- **Danh thiếp**: `"kind": "card"`, chữ rỗng, `user_id` là người gateway đã biết (có trong `GET /v1/people`). Không nhận số điện thoại.
+- **Danh thiếp**: `"kind": "card"`, chữ rỗng, `user_id` là người key thấy được (có trong `GET /v1/people` của key đó). Không nhận số điện thoại.
 - **Link**: `"kind": "link"`, `url` là http hoặc https, chữ là lời kèm.
-- **Chuyển tiếp**: `"kind": "forward"`, `msg_id` là tin key đọc được. Gateway chép chữ của tin đó vào nháp và gửi vào chính cuộc chat của nháp. Nháp chuyển tiếp không sửa chữ được; muốn khác thì bỏ nháp, tạo nháp chữ.
+- **Chuyển tiếp**: `"kind": "forward"`, `msg_id` là tin key đọc được. Gateway chép chữ của tin đó (tối đa 2000 ký tự) vào nháp và gửi vào chính cuộc chat của nháp. Trên Zalo, tin hiện như chữ của chủ tài khoản, không có dòng “chuyển tiếp từ ai”. Nháp chuyển tiếp không sửa chữ được; muốn khác thì bỏ nháp, tạo nháp chữ.
 
 Sửa nháp (`PATCH`) không gửi `options` thì gateway giữ tham số cũ và kiểm lại theo chữ mới. Ví dụ chữ ngắn đi làm @tên lệch ra ngoài thì báo 400 `invalid_options`. Sai tham số luôn là 400 `invalid_options` kèm lý do. File chỉ thêm được vào nháp chữ.
 

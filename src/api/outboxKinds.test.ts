@@ -56,6 +56,9 @@ describe.skipIf(!testDatabaseUrl)("API v1 outbox kinds", () => {
       await query("INSERT INTO messages (msg_id,thread_id,sender_uid,ts,text,raw) VALUES ($1,$2,'u-an',now() - interval '1 hour','Tin gốc của ' || $2,'{}')", [`m-${thread}`, thread]);
     }
     await query("INSERT INTO messages (msg_id,thread_id,sender_uid,ts,text,raw) VALUES ('q-1','g-bep','u-an',now(),'Mai họp mấy giờ?',$1)", [quotedRaw]);
+    // zca-js không trích được bình chọn, hay tin webchat có nội dung không phải chữ.
+    await query("INSERT INTO messages (msg_id,thread_id,sender_uid,ts,raw) VALUES ('q-poll','g-bep','u-an',now(),$1),('q-photo','g-bep','u-an',now(),$2)",
+      [{ ...quotedRaw, msgId: "q-poll", msgType: "group.poll", content: { action: "x" } }, { ...quotedRaw, msgId: "q-photo", content: { href: "x" } }]);
     client = Object.assign(new FakeZaloClient(), { ownId: "me" });
     client.sendScript = async () => ({ msgId: "z-1" });
     vi.stubEnv("SEND_MODE", "approve");
@@ -99,6 +102,10 @@ describe.skipIf(!testDatabaseUrl)("API v1 outbox kinds", () => {
       [{ thread_id: "g-bep", text: "abc", options: { styles: [{ start: 0, len: 1, st: "ind_$" }] } }, "invalid_request"],
       [{ thread_id: "g-bep", text: "abc", options: { urgency: 3 } }, "invalid_request"],
       [{ thread_id: "g-bep", text: "abc", options: { sticker_id: 1 } }, "invalid_options"],
+      [{ thread_id: "g-bep", text: "@An@An", options: { mentions: [{ uid: "u-an", pos: 0, len: 3 }, { uid: "u-binh", pos: 2, len: 3 }] } }, "invalid_options"],
+      [{ thread_id: "g-bep", text: "", options: { urgency: 2 } }, "invalid_options"],
+      [{ thread_id: "g-bep", text: "x", options: { quote_msg_id: "q-poll" } }, "invalid_options"],
+      [{ thread_id: "g-bep", text: "x", options: { quote_msg_id: "q-photo" } }, "invalid_options"],
     ];
     for (const [body, code] of cases) {
       const response = await create(body);
@@ -134,6 +141,9 @@ describe.skipIf(!testDatabaseUrl)("API v1 outbox kinds", () => {
     const card = await created({ thread_id: "u-khach", kind: "card", options: { user_id: "1234567890" } }).catch(() => null);
     expect(card).toBeNull();
     await query("INSERT INTO people (uid) VALUES ('1234567890')");
+    // Có trong danh bạ nhưng chưa ở cuộc chat nào: vẫn không được.
+    expect((await create({ thread_id: "u-khach", kind: "card", options: { user_id: "1234567890" } })).statusCode).toBe(400);
+    await query("INSERT INTO members (thread_id,uid,role) VALUES ('g-nang','1234567890','member')");
     const card2 = await created({ thread_id: "u-khach", kind: "card", options: { user_id: "1234567890" } });
     const link = await created({ thread_id: "u-khach", kind: "link", text: "Thực đơn", options: { url: "https://example.com/menu" } });
     for (const draft of [sticker, card2, link]) expect((await send(draft.id)).statusCode).toBe(200);
@@ -168,6 +178,26 @@ describe.skipIf(!testDatabaseUrl)("API v1 outbox kinds", () => {
     expect((await call("PATCH", `/v1/outbox/${draft.id}`, { text: "khác" })).statusCode).toBe(409);
     expect((await send(draft.id)).statusCode).toBe(200);
     expect(client.sent[0]!.special).toEqual({ name: "forwardMessage", message: "Tin gốc của g-nang" });
+  });
+
+  it("refuses a contact card of someone only seen in a chat outside the key's scope, like an unknown one", async () => {
+    await query("INSERT INTO members (thread_id,uid,role) VALUES ('g-nang','u-khach','member') ON CONFLICT DO NOTHING");
+    const outside = await create({ thread_id: "g-bep", kind: "card", options: { user_id: "1234567891" } }, keys.bep);
+    await query("INSERT INTO people (uid) VALUES ('1234567891') ON CONFLICT DO NOTHING");
+    await query("INSERT INTO members (thread_id,uid,role) VALUES ('g-nang','1234567891','member') ON CONFLICT DO NOTHING");
+    const hidden = await create({ thread_id: "g-bep", kind: "card", options: { user_id: "1234567891" } }, keys.bep);
+    expect([outside.statusCode, hidden.statusCode]).toEqual([400, 400]);
+    expect(hidden.json()).toEqual(outside.json());
+  });
+
+  it("does not send a draft whose stored options were changed behind the API, and leaves it a draft", async () => {
+    const draft = await created({ thread_id: "u-khach", kind: "sticker", options: { sticker_id: 1, cate_id: 1 } });
+    await query("UPDATE outbox SET options = '{\"sticker_id\": \"1\"}' WHERE id = $1", [draft.id]);
+    const response = await send(draft.id);
+    expect(response.statusCode).toBe(409);
+    expect(errorCodeOf(response)).toBe("invalid_options");
+    expect(client.sent).toEqual([]);
+    expect((await query("SELECT status FROM outbox WHERE id = $1", [draft.id])).rows[0].status).toBe("draft");
   });
 
   it("answers 404 when the forwarded message is outside the key's scope, like a missing one", async () => {

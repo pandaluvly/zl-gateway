@@ -8,6 +8,7 @@ import type { Pool, PoolClient } from "pg";
 import { readSendMode } from "../config.js";
 import { errorCode, isNetworkError } from "../errors.js";
 import { logger } from "../logger.js";
+import { quoteFromRaw } from "../zalo/quote.js";
 import type { ZaloAttachment, ZaloClient, ZaloMessageExtras, ZaloQuote, ZaloSpecialSend, ZaloThreadKind } from "../zalo/client.js";
 
 export * from "./autoReplyRules.js";
@@ -111,14 +112,6 @@ export class OutboxQuoteGoneError extends Error {
   constructor() { super("The quoted message is gone or cannot be quoted"); }
 }
 
-/** Dữ liệu zca-js cần để trích dẫn, lấy từ dữ liệu thô của tin đã lưu; thiếu trường bắt buộc thì null. */
-export function quoteFromRaw(raw: Record<string, unknown> | null): ZaloQuote | null {
-  if (!raw) return null;
-  const str = (value: unknown): string | null => typeof value === "string" || typeof value === "number" ? String(value) : null;
-  const msgId = str(raw.msgId), cliMsgId = str(raw.cliMsgId), uidFrom = str(raw.uidFrom), msgType = str(raw.msgType), ts = str(raw.ts);
-  if (!msgId || !cliMsgId || !uidFrom || !msgType || !ts || raw.content === undefined) return null;
-  return { content: raw.content, msgType, propertyExt: raw.propertyExt ?? undefined, uidFrom, msgId, cliMsgId, ts, ttl: Number(raw.ttl) || 0 };
-}
 
 /** Phần thêm của tin chữ từ `options` đã kiểm. */
 function messageExtras(options: OutboxOptions, quote: ZaloQuote | undefined): ZaloMessageExtras {
@@ -133,14 +126,29 @@ function messageExtras(options: OutboxOptions, quote: ZaloQuote | undefined): Za
   };
 }
 
-/** Nháp loại khác chữ ⇒ lệnh gửi riêng; `message` ⇒ null (đi sendMessage). */
-function specialSend(item: OutboxItem): ZaloSpecialSend | null {
-  const o = item.options;
-  switch (item.kind) {
-    case "sticker": return { name: "sendSticker", sticker: { id: Number(o.sticker_id), cateId: Number(o.cate_id), type: Number(o.type ?? 1) } };
-    case "card": return { name: "sendCard", userId: String(o.user_id) };
-    case "link": return { name: "sendLink", link: String(o.url), msg: item.text };
-    case "forward": return { name: "forwardMessage", message: item.text };
+/** Tham số đã lưu của nháp không đúng hình dạng (chỉ API ghi `options`, nên đây là chốt thứ hai): không gửi. */
+export class OutboxInvalidOptionsError extends Error {
+  override readonly name = "OutboxInvalidOptionsError";
+  constructor() { super("The stored options of this draft are not valid; reject it and make a new one"); }
+}
+
+const positiveInt = (value: unknown): number | null => typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+
+/** Nháp loại khác chữ ⇒ lệnh gửi riêng; `message` ⇒ null (đi sendMessage). Kiểm lại hình dạng tham số trước khi gửi. */
+function specialSend(kind: OutboxKind, o: OutboxOptions, text: string): ZaloSpecialSend | null {
+  switch (kind) {
+    case "sticker": {
+      const id = positiveInt(o.sticker_id), cateId = positiveInt(o.cate_id), type = o.type === undefined ? 1 : positiveInt(o.type);
+      if (id === null || cateId === null || type === null) throw new OutboxInvalidOptionsError();
+      return { name: "sendSticker", sticker: { id, cateId, type } };
+    }
+    case "card":
+      if (typeof o.user_id !== "string" || !/^\d{1,30}$/.test(o.user_id)) throw new OutboxInvalidOptionsError();
+      return { name: "sendCard", userId: o.user_id };
+    case "link":
+      if (typeof o.url !== "string" || !/^https?:\/\//i.test(o.url)) throw new OutboxInvalidOptionsError();
+      return { name: "sendLink", link: o.url, msg: text };
+    case "forward": return { name: "forwardMessage", message: text };
     default: return null;
   }
 }
@@ -294,7 +302,7 @@ export class OutboxService {
   /** Sửa chữ (và tham số nếu có), chỉ khi còn là nháp. */
   async updateText(id: string, text: string, options?: OutboxOptions): Promise<OutboxItem> {
     const result = await this.database.query<OutboxItem>(
-      `UPDATE outbox SET text=$2, options=coalesce($3, options) WHERE id=$1 AND status='draft' RETURNING ${RETURNING}`,
+      `UPDATE outbox SET text=$2, options=coalesce($3, options) WHERE id=$1 AND status='draft' AND kind <> 'forward' RETURNING ${RETURNING}`,
       [id, text, options ?? null],
     );
     if (!result.rows[0]) throw new OutboxStateError(id, "edit");
@@ -450,7 +458,7 @@ export class OutboxService {
       throw new OutboxDisabledError();
     }
 
-    const { item, client, attachments, quote } = await this.inTransaction(async (db) => {
+    const { item, client, attachments, quote, special } = await this.inTransaction(async (db) => {
       await db.query("SELECT pg_advisory_xact_lock(hashtext($1))", [SEND_LOCK]);
       const found = await db.query<SendRow>(
         `SELECT o.id::text AS id, o.status, o.text, o.kind, o.options, o.thread_id, t.type AS thread_type, a.zalo_uid AS owner_uid
@@ -469,6 +477,7 @@ export class OutboxService {
       );
       if (row.kind === "message" && row.text.trim() === "" && files.rows.length === 0) throw new OutboxEmptyError();
       if (row.kind === "forward" && row.text.trim() === "") throw new OutboxEmptyError();
+      const special = specialSend(row.kind, row.options, row.text);
       // Trích dẫn: đọc lại tin gốc trong khoá (phải còn, cùng cuộc chat, chưa thu hồi). Hỏng thì không gửi thiếu.
       let quote: ZaloQuote | undefined;
       const quoteId = row.kind === "message" ? row.options.quote_msg_id : undefined;
@@ -528,13 +537,12 @@ export class OutboxService {
         [id, approvedBy],
       );
       if (!approved.rows[0]) throw new OutboxStateError(id, "send");
-      return { item: { ...approved.rows[0], thread_type: row.thread_type }, client, attachments, quote };
+      return { item: { ...approved.rows[0], thread_type: row.thread_type }, client, attachments, quote, special };
     });
 
     let timer: NodeJS.Timeout | undefined;
     let msgIds: readonly string[];
     try {
-      const special = specialSend(item);
       const sending = special
         ? client.sendSpecial(special, item.thread_id, item.thread_type)
         : client.sendMessage(item.text, item.thread_id, item.thread_type, attachments, messageExtras(item.options, quote));

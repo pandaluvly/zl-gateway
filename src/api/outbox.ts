@@ -11,7 +11,7 @@ import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
 import {
   FILE_LIMITS, type FileLimits, type NewOutboxFile, OutboxDisabledError, OutboxStorageFullError, OutboxEmptyError, OutboxFileExpiredError, OutboxFileLimitError, OutboxFileNotFoundError,
-  OutboxNoRecentIncomingError, OutboxQuoteGoneError, OutboxRateLimitError, OutboxSendFailedError, OutboxService, OutboxStateError, OutboxUnavailableError,
+  OutboxInvalidOptionsError, OutboxNoRecentIncomingError, OutboxQuoteGoneError, OutboxRateLimitError, OutboxSendFailedError, OutboxService, OutboxStateError, OutboxUnavailableError,
   type OutboxKind, type OutboxOptions, type OutboxSource, type OutboxStatus,
 } from "../outbox/index.js";
 import type { ZaloClient } from "../zalo/client.js";
@@ -319,6 +319,7 @@ export function registerOutboxRoutes(
         if (error instanceof OutboxEmptyError) throw new ApiError(400, "empty_message", "The draft has no text and no file; it is unchanged");
         if (error instanceof OutboxFileExpiredError) throw new ApiError(409, "file_expired", error.message);
         if (error instanceof OutboxQuoteGoneError) throw new ApiError(409, "quote_gone", error.message);
+        if (error instanceof OutboxInvalidOptionsError) throw new ApiError(409, "invalid_options", error.message);
         if (error instanceof OutboxNoRecentIncomingError) throw new ApiError(409, "no_recent_incoming", error.message);
         if (error instanceof OutboxRateLimitError) throw new ApiError(429, "rate_limited", error.message);
         if (error instanceof OutboxUnavailableError) throw new ApiError(503, "zalo_unavailable", error.message);

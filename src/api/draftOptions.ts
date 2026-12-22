@@ -1,6 +1,7 @@
 // Kiểm tham số nháp dạng mới (spec 2026-12-22 Phần B, B2): trả lời trích dẫn, nhắc tên @, định dạng chữ, mức khẩn;
 // sticker, danh thiếp, link, chuyển tiếp. Mọi kiểm ở đây chạy lúc tạo và sửa nháp; lúc gửi outbox đọc lại tin được trích dẫn.
 import type { Pool } from "pg";
+import { quoteFromRaw } from "../zalo/quote.js";
 import { ApiError } from "./errors.js";
 import type { ApiKey } from "./keys.js";
 import { inScope } from "./scope.js";
@@ -14,6 +15,7 @@ export const TEXT_STYLES = ["b", "i", "u", "s", "c_db342e", "c_f27806", "c_f7b50
 const MAX_MENTIONS = 50;
 const MAX_STYLES = 100;
 const MAX_URL = 2000;
+const MAX_FORWARD_TEXT = 2000;
 
 const range = { type: "integer", minimum: 0, maximum: 2000 } as const;
 /** Schema JSON của `options` (Fastify kiểm hình dạng; ý nghĩa kiểm ở checkDraftOptions). */
@@ -68,9 +70,14 @@ export async function checkDraftOptions(
 
   if (kind === "message") {
     const clean: Record<string, unknown> = {};
+    const extras = options.quote_msg_id !== undefined || (options.mentions as unknown[] | undefined)?.length || (options.styles as unknown[] | undefined)?.length
+      || (options.urgency !== undefined && options.urgency !== 0);
+    // zca-js không gửi trích dẫn, @tên, định dạng hay mức khẩn khi không có chữ.
+    if (extras && text === "") throw bad("quote, mentions, styles and urgency need text");
     if (options.quote_msg_id !== undefined) {
-      const found = await pool.query("SELECT 1 FROM messages WHERE msg_id = $1 AND thread_id = $2 AND recalled_at IS NULL AND raw IS NOT NULL", [options.quote_msg_id, thread.id]);
-      if (found.rows.length === 0) throw bad("quote_msg_id must be a message of this chat that is not recalled");
+      const found = await pool.query<{ raw: Record<string, unknown> | null }>(
+        "SELECT raw FROM messages WHERE msg_id = $1 AND thread_id = $2 AND recalled_at IS NULL", [options.quote_msg_id, thread.id]);
+      if (!quoteFromRaw(found.rows[0]?.raw)) throw bad("quote_msg_id must be a message of this chat that is not recalled and can be quoted");
       clean.quote_msg_id = options.quote_msg_id;
     }
     const mentions = (options.mentions ?? []) as { uid: string; pos: number; len: number }[];
@@ -79,6 +86,9 @@ export async function checkDraftOptions(
       for (const mention of mentions) {
         if (mention.pos + mention.len > units(text)) throw bad("a mention lies outside the text");
       }
+      // zca-js từ chối khi tổng độ dài các @tên vượt độ dài chữ; chồng lấn thì cấm luôn.
+      const sorted = [...mentions].sort((a, b) => a.pos - b.pos);
+      if (sorted.some((mention, index) => index > 0 && mention.pos < sorted[index - 1]!.pos + sorted[index - 1]!.len)) throw bad("mentions must not overlap");
       const uids = [...new Set(mentions.map((mention) => mention.uid).filter((uid) => uid !== "-1"))];
       if (uids.length > 0) {
         const members = await pool.query<{ uid: string }>("SELECT uid FROM members WHERE thread_id = $1 AND uid = ANY($2::text[]) AND left_at IS NULL", [thread.id, uids]);
@@ -103,9 +113,16 @@ export async function checkDraftOptions(
   if (kind === "card") {
     if (text !== "") throw bad("a contact card draft has no text");
     if (typeof options.user_id !== "string") throw bad("user_id is required");
-    // Chỉ người đã có trong danh bạ của gateway (đã nhắn, hay cùng nhóm): không gửi danh thiếp của người lạ.
-    const person = await pool.query("SELECT 1 FROM people WHERE uid = $1", [options.user_id]);
-    if (person.rows.length === 0) throw bad("user_id must be someone the gateway knows (GET /v1/people)");
+    // Chỉ người key thấy được (thành viên hay người gửi tin trong thread thuộc phạm vi, như GET /v1/people):
+    // không gửi danh thiếp của người lạ, không lộ người ở thread ngoài phạm vi. Không có hay ngoài phạm vi: cùng một lỗi.
+    const params: unknown[] = [options.user_id];
+    const person = await pool.query(
+      `SELECT 1 FROM people p WHERE p.uid = $1 AND (
+         EXISTS (SELECT 1 FROM members mb WHERE mb.uid = p.uid AND ${inScope(key.scope, "mb.thread_id", params)})
+         OR EXISTS (SELECT 1 FROM messages m WHERE m.sender_uid = p.uid AND ${inScope(key.scope, "m.thread_id", params)}))`,
+      params,
+    );
+    if (person.rows.length === 0) throw bad("user_id must be someone this key can see (GET /v1/people)");
     return { text, options: { user_id: options.user_id } };
   }
 
@@ -133,5 +150,6 @@ export async function checkDraftOptions(
   if (!row) throw new ApiError(404, "not_found", "Not found");
   if (!row.text || row.text.trim() === "") throw bad("only a message with text can be forwarded");
   if (text !== "" && text !== row.text) throw bad("a forward draft carries the original text; leave text empty");
-  return { text: row.text.slice(0, 2000), options: { msg_id: options.msg_id } };
+  if (row.text.length > MAX_FORWARD_TEXT) throw bad(`only a message of at most ${MAX_FORWARD_TEXT} characters can be forwarded`);
+  return { text: row.text, options: { msg_id: options.msg_id } };
 }
