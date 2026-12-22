@@ -1,17 +1,22 @@
 // API nháp tin (spec 2026-12-17 §4.2, tệp kèm: spec 2026-12-18 §3). Cần key có `can_draft`; thread ngoài phạm vi key trả 404 như mọi route khác.
 // File API DUY NHẤT dùng module outbox (test/read-only-source.test.ts).
+import { createHash } from "node:crypto";
+import { createWriteStream } from "node:fs";
+import { open, readFile, rm } from "node:fs/promises";
+import { Transform, type Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
 import {
-  FILE_LIMITS, OutboxDisabledError, OutboxEmptyError, OutboxFileExpiredError, OutboxFileLimitError, OutboxFileNotFoundError,
+  FILE_LIMITS, type FileLimits, type NewOutboxFile, OutboxDisabledError, OutboxStorageFullError, OutboxEmptyError, OutboxFileExpiredError, OutboxFileLimitError, OutboxFileNotFoundError,
   OutboxNoRecentIncomingError, OutboxRateLimitError, OutboxSendFailedError, OutboxService, OutboxStateError, OutboxUnavailableError,
   type OutboxSource, type OutboxStatus,
 } from "../outbox/index.js";
 import type { ZaloClient } from "../zalo/client.js";
 import { ApiError, notFound } from "./errors.js";
-import { checkFile, FileTypeError, MAX_FILENAME, MEDIA_TYPES, validFilename } from "./fileTypes.js";
+import { checkUpload, FileTypeError, MAX_FILENAME, needsWholeFile, validFilename, type ZaloFileRules } from "./fileTypes.js";
 import type { ApiKey } from "./keys.js";
 import { inScope } from "./scope.js";
 
@@ -91,9 +96,85 @@ function decodeBase64(value: string): Buffer {
 }
 
 export type ZaloClientSource = () => ZaloClient | null;
+export type OutboxRouteOptions = Readonly<{ filesDir?: string }>;
 
-export function registerOutboxRoutes(v1: FastifyInstance, pool: Pool, keyOf: (request: FastifyRequest) => ApiKey, zaloClient: ZaloClientSource): void {
-  const service = new OutboxService(pool, zaloClient);
+const mb = (bytes: number): number => Math.round(bytes / 1024 / 1024);
+
+/** Lỗi trần tệp kèm ⇒ lỗi API, nói rõ trần đang áp dụng. */
+function limitError(error: OutboxFileLimitError, limits: FileLimits): ApiError {
+  if (error.limit === "count") return new ApiError(409, "too_many_files", `A draft can have at most ${limits.perDraft} files`);
+  if (error.limit === "total") return new ApiError(413, "draft_too_large", `Files of a draft must total at most ${mb(limits.maxTotalBytes)} MB`);
+  return new ApiError(413, "file_too_large", `A file must be at most ${mb(limits.maxFileBytes)} MB`);
+}
+
+/** Luật file của Zalo theo phiên đang chạy; không có phiên thì null (zca-js vẫn kiểm lại lúc gửi). */
+const zaloRulesOf = (source: ZaloClientSource): ZaloFileRules | null => {
+  try {
+    return source()?.fileRules() ?? null;
+  } catch {
+    return null;
+  }
+};
+
+/** Đếm byte, tính sha256, giữ lại phần đầu (để kiểm loại) khi byte chảy qua; quá trần thì báo lỗi ngay. */
+/** Không có byte nào trong chừng này thì cắt lượt tải lên (client nhỏ giọt giữ socket và file tạm). */
+export const UPLOAD_IDLE_MS = 30_000;
+/** Số lượt tải lên thô cùng lúc. */
+export const MAX_CONCURRENT_UPLOADS = 3;
+/** Byte đầu đọc lại để kiểm loại khi không cần cả file. */
+const HEAD_BYTES = 64 * 1024;
+
+class UploadMeter extends Transform {
+  size = 0;
+  readonly hash = createHash("sha256");
+  private timer: NodeJS.Timeout | undefined;
+  constructor(private readonly maxBytes: number, private readonly idleMs: number) {
+    super();
+    this.arm();
+  }
+  private arm(): void {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.destroy(new UploadIdleError()), this.idleMs);
+    this.timer.unref?.();
+  }
+  override _transform(chunk: Buffer, _encoding: BufferEncoding, done: (error?: Error | null, data?: Buffer) => void): void {
+    this.arm();
+    this.size += chunk.length;
+    if (this.size > this.maxBytes) { done(new UploadTooLargeError()); return; }
+    this.hash.update(chunk);
+    done(null, chunk);
+  }
+  override _flush(done: (error?: Error | null) => void): void { clearTimeout(this.timer); done(); }
+  override _destroy(error: Error | null, done: (error?: Error | null) => void): void { clearTimeout(this.timer); done(error); }
+}
+class UploadTooLargeError extends Error { override readonly name = "UploadTooLargeError"; }
+class UploadIdleError extends Error { override readonly name = "UploadIdleError"; }
+
+/** Lỗi do phía client (đứt, huỷ giữa chừng) chứ không phải do máy chủ. */
+const isClientAbort = (error: unknown): boolean => {
+  const code = errorCode(error);
+  return code === "ERR_STREAM_PREMATURE_CLOSE" || code === "ECONNRESET" || code === "ECONNABORTED"
+    || (error instanceof Error && (error.name === "AbortError" || error.message === "aborted"));
+};
+
+/** Đọc tối đa `limit` byte đầu của file. */
+async function readHead(path: string, limit: number): Promise<Buffer> {
+  const handle = await open(path, "r");
+  try {
+    const buffer = Buffer.alloc(limit);
+    const { bytesRead } = await handle.read(buffer, 0, limit, 0);
+    return buffer.subarray(0, bytesRead);
+  } finally {
+    await handle.close();
+  }
+}
+
+export function registerOutboxRoutes(
+  v1: FastifyInstance, pool: Pool, keyOf: (request: FastifyRequest) => ApiKey, zaloClient: ZaloClientSource, options: OutboxRouteOptions = {},
+): void {
+  const service = new OutboxService(pool, zaloClient, process.env, options.filesDir ?? null);
+  const limits = service.limits;
+  let activeUploads = 0;
 
   // Dọn byte tệp kèm cũ (spec 2026-12-18 §3.5): lúc khởi động và mỗi giờ. Lỗi chỉ log.
   const cleanup = async (): Promise<void> => {
@@ -254,29 +335,121 @@ export function registerOutboxRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
       }
       const bytes = decodeBase64(request.body.data_base64);
       if (bytes.length === 0) throw new ApiError(400, "invalid_request", "The file is empty");
-      if (bytes.length > FILE_LIMITS.maxFileBytes) throw new ApiError(413, "file_too_large", `A file must be at most ${FILE_LIMITS.maxFileBytes / 1024 / 1024} MB`);
-      let checked;
-      try {
-        checked = checkFile(filename, mediaType, bytes);
-      } catch (error) {
-        if (error instanceof FileTypeError) throw new ApiError(415, "unsupported_media_type", `${error.message}; accepted: ${MEDIA_TYPES.join(", ")}`);
-        throw error;
+      const maxBase64File = Math.min(limits.maxFileBytes, FILE_LIMITS.maxFileBytes);
+      if (bytes.length > maxBase64File) {
+        throw new ApiError(413, "file_too_large", `A file sent as base64 must be at most ${mb(maxBase64File)} MB; use PUT /v1/outbox/{id}/files?filename=… for larger files`);
       }
-      try {
-        const file = await service.addFile(id, { ...checked, filename, bytes }, key.name);
-        request.rowsReturned = 1;
-        return reply.code(201).send(file);
-      } catch (error) {
-        if (error instanceof OutboxStateError) throw new ApiError(409, "invalid_state", "Files can only be added to a draft");
-        if (error instanceof OutboxFileLimitError) {
-          if (error.limit === "count") throw new ApiError(409, "too_many_files", `A draft can have at most ${FILE_LIMITS.perDraft} files`);
-          if (error.limit === "total") throw new ApiError(413, "draft_too_large", `Files of a draft must total at most ${FILE_LIMITS.maxTotalBytes / 1024 / 1024} MB`);
-          throw new ApiError(413, "file_too_large", `A file must be at most ${FILE_LIMITS.maxFileBytes / 1024 / 1024} MB`);
-        }
-        throw error;
-      }
+      const file = await addChecked(id, filename, mediaType, { bytes }, bytes, key.name);
+      request.rowsReturned = 1;
+      return reply.code(201).send(file);
     },
   );
+
+  /** Kiểm loại rồi thêm vào nháp; lỗi đổi sang lỗi API. `content` là toàn bộ byte để kiểm (zip cần cả file). */
+  const addChecked = async (id: string, filename: string, mediaType: string, source: { bytes: Buffer } | { staged: { path: string; size: number; sha256: string } }, content: Buffer, createdBy: string) => {
+    let checked;
+    try {
+      checked = checkUpload(filename, mediaType, content, zaloRulesOf(zaloClient));
+    } catch (error) {
+      if (error instanceof FileTypeError) throw new ApiError(415, "unsupported_media_type", error.message);
+      throw error;
+    }
+    const zaloMax = zaloRulesOf(zaloClient)?.maxFileBytes ?? null;
+    const size = "bytes" in source ? source.bytes.length : source.staged.size;
+    if (zaloMax !== null && size > zaloMax) throw new ApiError(413, "file_too_large", `Zalo accepts files of at most ${mb(zaloMax)} MB`);
+    try {
+      return await service.addFile(id, { ...checked, filename, ...source } as NewOutboxFile, createdBy);
+    } catch (error) {
+      if (error instanceof OutboxStateError) throw new ApiError(409, "invalid_state", "Files can only be added to a draft");
+      if (error instanceof OutboxFileLimitError) throw limitError(error, limits);
+      throw error;
+    }
+  };
+
+  // Tải lên thô (spec 2026-12-21 §2.2): thân request là byte của file, không base64. Cần Content-Length.
+  // Byte chảy thẳng ra file tạm trên đĩa (có OUTBOX_FILES_DIR), không đệm cả file; không có thư mục thì đệm trong bộ nhớ
+  // với trần nhỏ như route base64. Plugin con riêng: bỏ mọi bộ đọc thân mặc định (JSON…), nhận mọi Content-Type dạng luồng.
+  void v1.register(async (raw) => {
+    // Trả lỗi khi chưa đọc thân: đóng kết nối thay vì đọc bỏ hết thân (có thể rất lớn, hay không bao giờ hết).
+    raw.addHook("onSend", async (_request, reply) => {
+      if (reply.statusCode >= 400) void reply.header("connection", "close");
+    });
+    raw.removeAllContentTypeParsers();
+    raw.addContentTypeParser("*", (_request, payload, done) => done(null, payload));
+    raw.put<{ Params: { id: string }; Querystring: { filename: string } }>(
+      "/outbox/:id/files",
+      {
+        preValidation,
+        schema: { querystring: { type: "object", additionalProperties: false, required: ["filename"], properties: { filename: { type: "string", minLength: 1, maxLength: MAX_FILENAME } } } },
+      },
+      async (request, reply) => {
+        const key = keyOf(request);
+        const { id } = request.params;
+        const { filename } = request.query;
+        const body = request.body as Readable | undefined;
+        const item = await visibleItem(key, id);
+        if (item.status !== "draft") throw new ApiError(409, "invalid_state", "Files can only be added to a draft");
+        if (!validFilename(filename)) {
+          throw new ApiError(400, "invalid_request", `filename must be 1-${MAX_FILENAME} characters, without slashes or control characters`);
+        }
+        const lengthHeader = request.headers["content-length"];
+        if (lengthHeader === undefined || !/^\d+$/.test(lengthHeader)) throw new ApiError(411, "length_required", "Content-Length is required");
+        const declared = Number(lengthHeader);
+        if (declared === 0 || !body) throw new ApiError(400, "invalid_request", "The file is empty");
+        // Mọi trần kiểm TRƯỚC khi nhận byte: nháp đầy hay file quá cỡ thì không tốn đĩa, băng thông.
+        const zaloMax = zaloRulesOf(zaloClient)?.maxFileBytes ?? null;
+        if (zaloMax !== null && declared > zaloMax) throw new ApiError(413, "file_too_large", `Zalo accepts files of at most ${mb(zaloMax)} MB`);
+        try {
+          await service.checkRoom(id, declared);
+        } catch (error) {
+          if (error instanceof OutboxStateError) throw new ApiError(409, "invalid_state", "Files can only be added to a draft");
+          if (error instanceof OutboxFileLimitError) throw limitError(error, limits);
+          if (error instanceof OutboxStorageFullError) throw new ApiError(507, "storage_full", "The gateway has no room for more files; remove old drafts or try later");
+          throw error;
+        }
+        if (activeUploads >= MAX_CONCURRENT_UPLOADS) throw new ApiError(429, "upload_busy", "Too many uploads at once; try again shortly");
+        const mediaType = String(request.headers["content-type"] ?? "application/octet-stream");
+
+        activeUploads += 1;
+        const meter = new UploadMeter(limits.maxFileBytes, UPLOAD_IDLE_MS);
+        const stagedPath = await service.stagingPath().catch((error: unknown) => { activeUploads -= 1; throw error; });
+        let source: { bytes: Buffer } | { staged: { path: string; size: number; sha256: string } };
+        let content: Buffer;
+        try {
+          try {
+            if (stagedPath) {
+              await pipeline(body, meter, createWriteStream(stagedPath, { mode: 0o600, flags: "wx" }));
+              source = { staged: { path: stagedPath, size: meter.size, sha256: meter.hash.digest("hex") } };
+            } else {
+              const parts: Buffer[] = [];
+              meter.on("data", (chunk: Buffer) => parts.push(chunk));
+              await pipeline(body, meter);
+              content = Buffer.concat(parts);
+              source = { bytes: content };
+            }
+          } catch (error) {
+            if (error instanceof UploadTooLargeError) throw new ApiError(413, "file_too_large", `A file must be at most ${mb(limits.maxFileBytes)} MB`);
+            if (error instanceof UploadIdleError) throw new ApiError(408, "upload_timeout", `No bytes arrived for ${UPLOAD_IDLE_MS / 1000} seconds`);
+            if (isClientAbort(error)) throw new ApiError(400, "upload_incomplete", "The upload ended before all bytes arrived");
+            logger.warn("outbox upload failed", { code: errorCode(error) ?? null });
+            throw error;
+          }
+          if (meter.size !== declared) throw new ApiError(400, "upload_incomplete", "The body length does not match Content-Length");
+          if ("staged" in source) {
+            // Kiểm loại chỉ cần phần đầu; zip, OLE, chữ mới cần cả file (tối đa 100 MB, chỉ các loại đó).
+            const head = await readHead(source.staged.path, HEAD_BYTES);
+            content = needsWholeFile(filename, head) ? await readFile(source.staged.path) : head;
+          }
+          const file = await addChecked(id, filename, mediaType, source, content!, key.name);
+          request.rowsReturned = 1;
+          return await reply.code(201).send(file);
+        } finally {
+          activeUploads -= 1;
+          if (stagedPath) await rm(stagedPath, { force: true }).catch(() => undefined);
+        }
+      },
+    );
+  });
 
   v1.delete<{ Params: { id: string; file_id: string } }>(
     "/outbox/:id/files/:file_id",

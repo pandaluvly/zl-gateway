@@ -53,13 +53,13 @@ Chi tiết từng route, tham số và mã lỗi ở [`openapi.yaml`](openapi.ya
 | `GET /healthz` | không cần key | trạng thái listener và DB |
 | `GET /v1/threads`, `GET /v1/threads/{id}` | đọc | danh sách cuộc chat, một cuộc chat kèm thành viên |
 | `GET /v1/threads/{id}/messages`, `GET /v1/messages` | đọc | tin theo thời gian; mỗi tin có trường `file` |
-| `GET /v1/messages/{msg_id}/file` | đọc | tải file, hình khách gửi (gateway tải hộ từ Zalo, không lưu, tối đa 25 MB) |
+| `GET /v1/messages/{msg_id}/file` | đọc | tải file, hình, video, tin thoại, gif khách gửi (gateway chuyển thẳng từ Zalo, không lưu, mặc định tối đa 2 GB) |
 | `GET /v1/search` | đọc | tìm tin theo từ khoá |
 | `GET /v1/people`, `GET /v1/people/{uid}` | đọc | người trong các cuộc chat thuộc phạm vi |
 | `POST`, `GET /v1/webhooks`; `DELETE /v1/webhooks/{id}` | đọc (`--events-read` cho loại khác `message.created`) | đăng ký, xem, xoá webhook |
 | `GET`, `POST /v1/tasks`; `PATCH /v1/tasks/{id}` | `--tasks-read` / `--tasks` | việc cần theo dõi |
 | `GET`, `POST /v1/outbox`; `GET`, `PATCH /v1/outbox/{id}` | `--outbox` | nháp trả lời (chữ được rỗng nếu có file) |
-| `POST /v1/outbox/{id}/files`; `DELETE /v1/outbox/{id}/files/{file_id}` | `--outbox` | thêm, bỏ hình hay file của nháp (tối đa 5 file, 20 MB mỗi file, 25 MB tổng) |
+| `POST /v1/outbox/{id}/files` (base64), `PUT /v1/outbox/{id}/files?filename=` (byte thô); `DELETE /v1/outbox/{id}/files/{file_id}` | `--outbox` | thêm, bỏ file của nháp: mọi loại trừ chương trình, tối đa 5 file; 100 MB khi có `OUTBOX_FILES_DIR`, không thì 20 MB mỗi file, 25 MB tổng |
 | `POST /v1/outbox/{id}/reject` | `--outbox` | bỏ nháp |
 | `POST /v1/outbox/{id}/send` | `--outbox` | gửi thật, chỉ khi `SEND_MODE=approve`, body `{"confirm": true}`, luôn do người bấm |
 | `POST /v1/events` | `--events` | job phát sự kiện |

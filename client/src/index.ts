@@ -12,6 +12,8 @@ export type ClientOptions = Readonly<{
   fetch?: FetchFn;
   /** Quá hạn mỗi request, mặc định 30 giây. */
   timeoutMs?: number;
+  /** Quá hạn tải một file (cả lúc tải lên lẫn tải về), mặc định 30 phút: video, file lớn tới vài GB cần lâu. */
+  fileTimeoutMs?: number;
 }>;
 
 /** Thời điểm: chuỗi ISO 8601 hoặc Date (đổi sang ISO UTC). */
@@ -38,21 +40,25 @@ export type Message = {
   text: string | null;
   attachment: Record<string, unknown> | null;
   recalled_at: string | null;
-  /** File tải được của tin (ảnh, file), null nếu không có. Tải bằng `downloadFile(msg_id)`. Gateway cũ (trước 18/12/2026) không trả trường này. */
+  /** File tải được của tin (ảnh, file, video, tin thoại, gif), null nếu không có. Tải bằng `downloadFile(msg_id)`. Gateway cũ (trước 18/12/2026) không trả trường này. */
   file?: MessageFile | null;
   /** Chỉ có khi key phạm vi "tất cả" và gửi `include: "raw"`. */
   raw?: Record<string, unknown>;
 };
 
 export type MessageFile = {
-  kind: "image" | "file";
-  /** Tên file gốc; ảnh thì `<msg_id>.<đuôi>`. */
+  kind: "image" | "file" | "video" | "voice" | "gif";
+  /** Tên file gốc; ảnh, video, tin thoại, gif thì `<msg_id>.<đuôi>`. */
   name: string;
   /** Cỡ (byte) Zalo khai báo, null nếu không biết. */
   size: number | null;
   ext: string | null;
+  /** Số giây của video, tin thoại (gateway từ 22/12/2026); loại khác null. */
+  duration?: number | null;
 };
 export type DownloadedFile = { bytes: Uint8Array; mediaType: string; filename: string };
+/** File tới cỡ này gửi bằng base64 trong JSON (route cũ, mọi gateway đều có); lớn hơn thì tải lên thô. */
+const BASE64_UPLOAD_MAX = 15 * 1024 * 1024;
 
 export type Person = {
   uid: string;
@@ -179,7 +185,10 @@ export type DraftFile = {
   width: number | null;
   height: number | null;
 };
-/** Ảnh jpeg/png/webp/gif; file pdf, doc(x), xls(x), ppt(x), txt, csv, zip. Tối đa 20 MB một file, 5 file và 25 MB một nháp. */
+/**
+ * Mọi loại file trừ chương trình và gói cài đặt (exe, apk, sh, js, html…). Ảnh, pdf, Office, txt, csv, zip phải đúng loại theo đuôi.
+ * Tối đa 5 file một nháp; 100 MB một file và một nháp khi gateway cất file trên đĩa, không thì 20 MB một file, 25 MB một nháp.
+ */
 export type NewDraftFile = { filename: string; mediaType: string; bytes: Uint8Array };
 /** `text` được rỗng khi nháp sẽ có file. */
 export type NewDraft = { thread_id: string; text: string; source: "llm" | "manual" };
@@ -237,6 +246,7 @@ export function createClient(options: ClientOptions) {
   new URL(base); // sai địa chỉ thì báo ngay, không đợi đến lần gọi đầu
   const doFetch = options.fetch ?? fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const fileTimeoutMs = options.fileTimeoutMs ?? 30 * 60_000;
 
   // Thông báo lỗi chỉ có phương thức + đường dẫn (không query: có thể chứa từ khoá tìm kiếm) và không bao giờ có apiKey.
   const fail = (method: string, path: string, detail: string, status: number | undefined, code: string): ZaloGatewayError =>
@@ -289,9 +299,9 @@ export function createClient(options: ClientOptions) {
     }
   };
 
-  /** Tải byte (không phải JSON). Lỗi HTTP vẫn là JSON như mọi route. Quá hạn tối thiểu 60 giây: gateway chờ Zalo tới 30 giây. */
+  /** Tải byte (không phải JSON). Lỗi HTTP vẫn là JSON như mọi route. Quá hạn `fileTimeoutMs` (mặc định 30 phút): file có thể tới 2 GB. */
   async function download(path: string): Promise<DownloadedFile> {
-    const downloadTimeout = Math.max(timeoutMs, 60_000);
+    const downloadTimeout = Math.max(timeoutMs, fileTimeoutMs);
     let response: Response;
     try {
       response = await doFetch(`${base}${path}`, {
@@ -324,6 +334,30 @@ export function createClient(options: ClientOptions) {
       mediaType: response.headers.get("content-type") ?? "application/octet-stream",
       filename: dispositionName(response.headers.get("content-disposition")) ?? "file",
     };
+  }
+
+  /** Tải lên thô (`PUT …/files?filename=`), cho file lớn hơn trần base64. Gateway trước 22/12/2026 không có route này (404). */
+  async function upload(path: string, file: NewDraftFile): Promise<DraftFile> {
+    const timeout = Math.max(timeoutMs, fileTimeoutMs);
+    let response: Response;
+    try {
+      response = await doFetch(`${base}${path}${queryString({ filename: file.filename })}`, {
+        method: "PUT",
+        // fetch tự đặt Content-Length cho thân Uint8Array (gateway bắt buộc có).
+        headers: { accept: "application/json", authorization: `Bearer ${apiKey}`, "content-type": file.mediaType || "application/octet-stream" },
+        body: file.bytes as unknown as BodyInit,
+        signal: AbortSignal.timeout(timeout),
+      });
+    } catch (error) {
+      const timedOut = error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+      throw timedOut ? fail("PUT", path, `timeout after ${timeout}ms`, undefined, "timeout") : fail("PUT", path, "network error", undefined, "network_error");
+    }
+    if (!response.ok) {
+      const parsed = await response.json().then(errorFields, () => ({}) as ReturnType<typeof errorFields>);
+      const code = parsed.code ?? "http_error";
+      throw fail("PUT", path, `HTTP ${response.status} ${code}${parsed.message ? `: ${parsed.message}` : ""}`, response.status, code);
+    }
+    return (await response.json()) as DraftFile;
   }
 
   return {
@@ -394,12 +428,13 @@ export function createClient(options: ClientOptions) {
      * Thêm hình/file vào nháp còn `draft`. Không gửi gì lên Zalo. Lỗi: 409 `invalid_state`/`too_many_files`,
      * 413 `file_too_large`/`draft_too_large`, 415 `unsupported_media_type` (loại, đuôi, nội dung không khớp).
      */
-    addDraftFile: (id: string, file: NewDraftFile): Promise<DraftFile> =>
-      request("POST", `/v1/outbox/${segment(id)}/files`, {}, {
+    addDraftFile: (id: string, file: NewDraftFile): Promise<DraftFile> => file.bytes.byteLength <= BASE64_UPLOAD_MAX
+      ? request("POST", `/v1/outbox/${segment(id)}/files`, {}, {
         filename: file.filename,
         media_type: file.mediaType,
         data_base64: Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength).toString("base64"),
-      }),
+      })
+      : upload(`/v1/outbox/${segment(id)}/files`, file),
     /** Bỏ một tệp khỏi nháp còn `draft`. */
     removeDraftFile: (id: string, fileId: string): Promise<void> => request("DELETE", `/v1/outbox/${segment(id)}/files/${segment(fileId)}`),
     /**

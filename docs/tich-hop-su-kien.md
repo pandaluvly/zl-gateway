@@ -122,9 +122,10 @@ curl -sS -H "Authorization: Bearer $ZG_KEY" -OJ \
   http://zl-gateway:8790/v1/messages/<msg_id>/file
 ```
 
-- `-OJ` lưu file theo tên gateway trả trong `Content-Disposition`. curl chỉ đọc bản tên không dấu (`filename`), còn tên gốc có dấu nằm ở `filename*`. Ảnh thì tên là `<msg_id>.jpg`.
+- `-OJ` lưu file theo tên gateway trả trong `Content-Disposition`. curl chỉ đọc bản tên không dấu (`filename`), còn tên gốc có dấu nằm ở `filename*`. Ảnh thì tên là `<msg_id>.jpg`, video `<msg_id>.mp4`, tin thoại `<msg_id>.m4a` (hay `.aac`), gif `<msg_id>.gif`.
+- Tải được: ảnh, file mọi đuôi, video, tin thoại, gif. Trường `file` của tin cho biết loại (`kind`), cỡ, và số giây (`duration`) của video, tin thoại.
 - Key đọc thường là đủ. Tin ngoài phạm vi key trả 404 như tin không tồn tại.
-- Gateway tải hộ rồi trả thẳng, không giữ lại bản nào. File quá 25 MB trả 413 `file_too_large`. Link Zalo hết hạn hay hỏng trả 502 `file_unavailable`. Zalo không trả trong 30 giây thì 504 `file_timeout`.
+- Gateway chuyển thẳng byte từ Zalo sang app, không giữ lại bản nào. Trần mặc định 2 GB (`MAX_DOWNLOAD_BYTES`), quá trần trả 413 `file_too_large`. Link Zalo hết hạn hay hỏng trả 502 `file_unavailable`. Zalo không gửi byte nào trong 30 giây thì 504 `file_timeout`, hay cắt giữa chừng nếu đang trả dở. File lớn tải lâu: app đặt thời gian chờ đủ dài.
 
 ### Gửi kèm hình, file
 Gửi file là ba bước: tạo nháp, thêm file vào nháp, rồi **người** bấm Gửi.
@@ -140,10 +141,14 @@ printf '{"filename": "bao-gia.pdf", "media_type": "application/pdf", "data_base6
   "$(base64 < bao-gia.pdf | tr -d '\n')" > /tmp/file.json
 curl -sS -H "Authorization: Bearer $ZG_KEY" -H "Content-Type: application/json" \
   --data-binary @/tmp/file.json http://zl-gateway:8790/v1/outbox/<id>/files
+
+# File lớn (trên 20 MB, như video): gửi byte thô, tên file trong query.
+curl -sS -H "Authorization: Bearer $ZG_KEY" -H "Content-Type: video/mp4" \
+  -T clip.mp4 "http://zl-gateway:8790/v1/outbox/<id>/files?filename=clip.mp4"
 ```
 
-- Mỗi nháp nhận tối đa 5 file, mỗi file tối đa 20 MB, tổng không quá 25 MB.
-- Loại được nhận: ảnh jpg, png, webp, gif; file pdf, doc, docx, xls, xlsx, ppt, pptx, txt, csv, zip. Gateway đọc mấy byte đầu của file để biết loại thật. `media_type`, đuôi tên file và nội dung phải khớp nhau, không thì 415 `unsupported_media_type`. File chạy được như exe hay apk không bao giờ được nhận, kể cả khi đổi đuôi. File zip không được chứa file chạy được, gói cài đặt hay file nén lồng bên trong.
+- Mỗi nháp nhận tối đa 5 file. Gateway có `OUTBOX_FILES_DIR` (cất file trên đĩa): 100 MB mỗi file và mỗi nháp. Không có: 20 MB mỗi file, 25 MB tổng. Route base64 luôn chỉ nhận tới 20 MB một file. Zalo còn có trần riêng cho tài khoản; gateway ghi trần đó vào log lúc đăng nhập và báo 413 khi file vượt.
+- Loại được nhận: mọi đuôi, trừ chương trình, script và gói cài đặt (exe, msi, bat, ps1, js, jar, apk, ipa, dmg, pkg, sh, py, dll, html, svg…) và trừ đuôi Zalo cấm. Nội dung là chương trình thì bị từ chối dù đổi đuôi. Ảnh jpg, png, webp, gif, file pdf, Office, txt, csv, zip còn được kiểm chặt: nội dung phải đúng loại theo đuôi. Sai thì 415 `unsupported_media_type`. Video mp4, mov gửi như tệp. Zip không được chứa chương trình, gói cài đặt hay file nén lồng bên trong.
 - Bỏ một file khỏi nháp: `DELETE /v1/outbox/<id>/files/<file_id>`. Thêm hay bỏ file chỉ làm được khi nháp còn `draft`.
 - `GET /v1/outbox/<id>` trả nháp kèm danh sách `files` (tên, loại, cỡ), không kèm nội dung file.
 
