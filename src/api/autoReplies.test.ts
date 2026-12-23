@@ -222,6 +222,17 @@ describe.skipIf(!testDatabaseUrl)("API v1 auto-reply actions", () => {
     expect(rules[0]!.enable).toBe(false);
   });
 
+  it("does not trust a read-back taken while the hanging change was landing", async () => {
+    const service = new ActionService(database.pool, () => client, process.env, 50);
+    const land = hangNext();
+    await enableHanging(service, 1, (read) => client.read(read));
+    const off = await drafted("auto_reply.disable", { rule_id: 1 });
+    let reads = 0;
+    const read = async (read: ZaloReadCall) => { const list = await client.read(read); if (++reads === 2) await land(); return list; };
+    await expect(service.run(off.id, "bot", read)).rejects.toMatchObject({ unknown: true, item: { error: "auto_reply_unverified" } });
+    expect(rules[0]!.enable).toBe(true);
+  });
+
   it("keeps other changes out until every hanging one has landed, but still turns off and deletes", async () => {
     const service = new ActionService(database.pool, () => client, process.env, 50);
     const read = (read: ZaloReadCall) => client.read(read);
