@@ -4,6 +4,7 @@ import { createPool } from "./db/pool.js";
 import { tryZaloApiLock } from "./db/zaloApiLock.js";
 import { syncDirectory } from "./listener/syncDirectory.js";
 import { createNotifier } from "./notify/telegram.js";
+import { TerminalQrNotifier } from "./notify/terminalQr.js";
 import { DbSessionProvider } from "./session/dbSessionProvider.js";
 import { QrLogin } from "./session/qrLogin.js";
 import { requestQr } from "./session/qrRequest.js";
@@ -39,11 +40,11 @@ async function syncDirectoryCommand(): Promise<void> {
   }
 }
 
-async function loginQrCommand(): Promise<void> {
+async function loginQrCommand(terminal: boolean): Promise<void> {
   const config = loadConfig();
-  const notifier = createNotifier(config);
+  const notifier = terminal ? new TerminalQrNotifier((line) => { console.log(line); }) : createNotifier(config);
   if (!notifier.deliversQr) {
-    console.error("thiếu TELEGRAM_BOT_TOKEN hoặc TELEGRAM_CHAT_ID, không có chỗ gửi QR");
+    console.error("thiếu TELEGRAM_BOT_TOKEN hoặc TELEGRAM_CHAT_ID, không có chỗ gửi QR; muốn hiện mã trên màn hình thì thêm --terminal");
     process.exitCode = 1;
     return;
   }
@@ -51,6 +52,11 @@ async function loginQrCommand(): Promise<void> {
   let release: (() => Promise<void>) | null = null;
   try {
     release = await tryZaloApiLock(config.DATABASE_URL);
+    if (!release && terminal) {
+      console.error("gateway đang chạy và giữ phiên Zalo. Dừng nó trước (docker compose stop gateway), quét xong thì chạy lại");
+      process.exitCode = 1;
+      return;
+    }
     if (!release) {
       await requestQr(pool);
       console.log("daemon sẽ gửi QR qua Telegram trong ~30 giây");
@@ -58,7 +64,7 @@ async function loginQrCommand(): Promise<void> {
     }
     const sessions = new DbSessionProvider(pool, Buffer.from(config.SESSION_ENC_KEY, "base64"));
     const qrLogin = new QrLogin(() => new RealZaloClient(sessions), sessions, notifier);
-    console.log("đang gửi QR qua Telegram, chờ quét");
+    console.log(terminal ? "đang lấy mã QR từ Zalo" : "đang gửi QR qua Telegram, chờ quét");
     const result = await qrLogin.run({ manual: true });
     if (result.status === "ok") {
       console.log("đã đăng nhập và lưu phiên");
@@ -79,9 +85,9 @@ const [name, ...args] = process.argv.slice(2);
 const adminCommand = name && Object.hasOwn(adminCommands, name) ? adminCommands[name] : undefined;
 
 if (name === "sync:directory") await syncDirectoryCommand();
-else if (name === "login:qr") await loginQrCommand();
+else if (name === "login:qr") await loginQrCommand(args.includes("--terminal"));
 else if (adminCommand) await runAdminCommand(adminCommand, args, () => createPool(loadConfig().DATABASE_URL));
 else {
-  console.error(["Lệnh có sẵn:", "sync:directory [--force]", "login:qr", ...Object.values(adminCommands).map((command) => command.usage)].join("\n  "));
+  console.error(["Lệnh có sẵn:", "sync:directory [--force]", "login:qr [--terminal]", ...Object.values(adminCommands).map((command) => command.usage)].join("\n  "));
   process.exitCode = 1;
 }
