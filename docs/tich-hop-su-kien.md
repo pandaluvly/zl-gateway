@@ -243,6 +243,6 @@ Luật chạy:
 - Lúc chạy, gateway đọc lại thứ thao tác trỏ tới. Tin đã bị thu hồi chẳng hạn thì báo 409 `target_gone` và giữ nguyên nháp.
 - Zalo từ chối: 502 `action_failed`, thao tác thành `failed`, cột `error` là mã ngắn.
 - Hết 20 giây hay đứt mạng giữa chừng: 502 `result_unknown`. Zalo có thể đã làm rồi, nên phải mở Zalo xem trước khi tạo lại.
-- Nhãn: Zalo chỉ cho ghi đè cả bộ nhãn. Gateway lưu bản cũ 30 ngày, đổi đúng một chỗ, rồi đọc lại để so. Lệch thì báo 502 `result_unknown`, không tự ghi lần nữa. Đừng sửa nhãn trên điện thoại đúng lúc đang chạy.
+- Nhãn: Zalo chỉ cho ghi đè cả bộ nhãn. Gateway lưu bản cũ 30 ngày, đổi đúng một chỗ, rồi đọc lại để so. Lệch thì báo 502 `result_unknown`, không tự ghi lần nữa. Lần đổi trước còn treo ở Zalo thì báo 503 `labels_busy`, đợi rồi chạy lại. Đừng sửa nhãn trên điện thoại đúng lúc đang chạy.
 
 Chưa mở: tạo, sửa câu trả lời tự động (Zalo tự nhắn khách mà không qua duyệt từng tin). Xem danh sách đang có ở `GET /v1/auto-replies`.

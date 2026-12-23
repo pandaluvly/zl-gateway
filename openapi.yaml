@@ -982,7 +982,7 @@ paths:
                     properties:
                       item: { $ref: "#/components/schemas/Action" }
         "503":
-          description: DB không kết nối được (`unavailable`), hoặc listener Zalo chưa kết nối (`zalo_unavailable`, thao tác giữ nguyên).
+          description: DB không kết nối được (`unavailable`), hoặc listener Zalo chưa kết nối (`zalo_unavailable`), hoặc một lần đổi nhãn trước còn treo ở Zalo (`labels_busy`). Thao tác giữ nguyên.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1658,7 +1658,7 @@ components:
             code:
               type: string
               description: Mã máy đọc được.
-              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, no_poll, not_a_group, zalo_error, zalo_timeout, zalo_busy, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete, upload_timeout, upload_busy, storage_full, invalid_options, quote_gone, invalid_params, target_gone, action_failed, result_unknown, too_many_drafts, has_other_label]
+              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, no_poll, not_a_group, zalo_error, zalo_timeout, zalo_busy, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete, upload_timeout, upload_busy, storage_full, invalid_options, quote_gone, invalid_params, target_gone, action_failed, result_unknown, too_many_drafts, has_other_label, labels_busy]
             message:
               type: string
     Health:

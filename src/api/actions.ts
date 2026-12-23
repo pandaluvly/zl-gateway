@@ -3,7 +3,7 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import {
-  ActionDisabledError, ActionFailedError, ActionNoRecentIncomingError, ActionOtherLabelError, ActionRateLimitError, ActionTooManyDraftsError, ActionService, ActionStateError, ActionTargetError, ActionUnavailableError,
+  ActionDisabledError, ActionFailedError, ActionLabelsBusyError, ActionNoRecentIncomingError, ActionOtherLabelError, ActionRateLimitError, ActionTooManyDraftsError, ActionService, ActionStateError, ActionTargetError, ActionUnavailableError,
   type ActionStatus,
 } from "../actions/index.js";
 import { ACTION_NAMES, isActionName, isLabelAction, parseParams, scopeOf } from "../actions/catalog.js";
@@ -240,6 +240,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
         if (error instanceof ActionStateError) throw new ApiError(409, "invalid_state", "Only a draft action can run");
         if (error instanceof ActionTargetError) throw new ApiError(409, "target_gone", error.message);
         if (error instanceof ActionNoRecentIncomingError) throw new ApiError(409, "no_recent_incoming", error.message);
+        if (error instanceof ActionLabelsBusyError) throw new ApiError(503, "labels_busy", error.message);
         if (error instanceof ActionOtherLabelError) throw new ApiError(409, "has_other_label", error.message);
         if (error instanceof ActionRateLimitError) throw new ApiError(429, "rate_limited", error.message);
         if (error instanceof ActionUnavailableError) throw new ApiError(503, "zalo_unavailable", error.message);

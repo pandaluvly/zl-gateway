@@ -389,6 +389,48 @@ describe.skipIf(!testDatabaseUrl)("API v1 actions", () => {
       expect(chatsOf(1)).toEqual(["gxa"]);
     });
 
+    it("has the old set saved before Zalo is called", async () => {
+      const add = await created({ action: "label.add", thread_id: "g-bep", params: { label_id: 2 } });
+      const write = client.actScript;
+      let saved = -1;
+      client.actScript = async (call) => { saved = (await query("SELECT 1 FROM label_backups WHERE action_id = $1", [add.id])).rows.length; return write(call); };
+      expect((await run(add.id)).statusCode).toBe(200);
+      expect(saved).toBe(1);
+    });
+
+    it("starts no other label change while a timed-out write is still in flight", async () => {
+      const first = await created({ action: "label.add", thread_id: "g-bep", params: { label_id: 2 } });
+      const second = await created({ action: "label.add", thread_id: "g-nang", params: { label_id: 2, replace: true } });
+      const write = client.actScript;
+      let release = (): void => undefined;
+      client.actScript = async (call) => { await new Promise<void>((resolve) => { release = resolve; }); return write(call); };
+      const service = new ActionService(database.pool, () => client, process.env, 20);
+      const read = (call: ZaloReadCall) => client.read(call);
+      const codes: string[] = [];
+      for (const id of [first.id, second.id]) codes.push(await service.run(id, "bot", read).then(() => "done", (error: Error) => error.name));
+      expect(codes).toEqual(["ActionFailedError", "ActionLabelsBusyError"]);
+      expect([await statusOf(first.id), await statusOf(second.id)]).toEqual(["failed", "draft"]);
+      release();
+      await vi.waitFor(() => expect(chatsOf(2)).toEqual(["gg-bep"]));
+      client.actScript = write;
+      expect((await service.run(second.id, "bot", read)).status).toBe("done");
+      expect([...chatsOf(2) ?? []].sort()).toEqual(["gg-bep", "gg-nang"]);
+    });
+
+    it("reads back when Zalo's answer cannot be parsed, instead of saying Zalo refused", async () => {
+      const write = client.actScript;
+      const applied = await created({ action: "label.add", thread_id: "g-bep", params: { label_id: 2 } });
+      client.actScript = async (call) => { await write(call); throw new SyntaxError("bad json"); };
+      expect((await run(applied.id)).json<Action>()).toMatchObject({ status: "done", result: { changed: true } });
+      const lost = await created({ action: "label.remove", thread_id: "g-bep", params: { label_id: 2 } });
+      client.actScript = async () => { throw new SyntaxError("bad json"); };
+      expect((await run(lost.id)).json<{ item: Action }>().item.error).toBe("labels_mismatch");
+      const refused = await created({ action: "label.remove", thread_id: "g-bep", params: { label_id: 2 } });
+      client.actScript = async () => { throw Object.assign(new Error("no"), { code: 114 }); };
+      const response = await run(refused.id);
+      expect([codeOf(response), response.json<{ item: Action }>().item.error]).toEqual(["action_failed", "zalo_114"]);
+    });
+
     it("clears saved label sets after 30 days", async () => {
       const add = await created({ action: "label.add", thread_id: "g-bep", params: { label_id: 2 } });
       await run(add.id);

@@ -48,6 +48,11 @@ export class ActionOtherLabelError extends Error {
   override readonly name = "ActionOtherLabelError";
   constructor() { super("This chat already has another label; use replace: true to move it"); }
 }
+/** Một lần ghi nhãn trước đó hết giờ mà chưa ngã ngũ: đọc lúc này có thể ra bản cũ rồi ghi đè mất thay đổi. Giữ nháp. */
+export class ActionLabelsBusyError extends Error {
+  override readonly name = "ActionLabelsBusyError";
+  constructor() { super("An earlier label change has not finished on Zalo yet; try again later"); }
+}
 /** Đã gửi bộ nhãn lên nhưng đọc lại không khớp, hoặc không đọc lại được. */
 class LabelCheckError extends Error {
   override readonly name = "LabelCheckError";
@@ -102,6 +107,8 @@ type MessageRow = { msg_id: string; cli_msg_id: string | null; sender_uid: strin
 export class ActionService {
   /** Thao tác nhãn chạy lần lượt: đọc cả bộ, sửa, ghi đè. Hàng đợi trong tiến trình là đủ vì chỉ một tiến trình giữ phiên Zalo. */
   private labelQueue: Promise<unknown> = Promise.resolve();
+  /** Lần ghi nhãn chưa ngã ngũ. Hết 20 giây thì thao tác kết thúc nhưng zca-js không huỷ được request, nó vẫn có thể tới Zalo. */
+  private labelWrite: Promise<unknown> | null = null;
 
   constructor(private readonly database: Pool, private readonly client: () => ZaloClient | null, private readonly environment: NodeJS.ProcessEnv = process.env,
     private readonly timeoutMs: number = ACTION_LIMITS.timeoutMs) {}
@@ -165,7 +172,10 @@ export class ActionService {
   async run(id: string, approvedBy: string, read: ZaloLookup): Promise<ActionItem> {
     const found = await this.database.query<{ action: ActionName }>("SELECT action FROM zalo_actions WHERE id = $1", [id]);
     if (!found.rows[0] || !isLabelAction(found.rows[0].action)) return this.runNow(id, approvedBy, read);
-    const turn = this.labelQueue.then(() => this.runNow(id, approvedBy, read));
+    const turn = this.labelQueue.then(() => {
+      if (this.labelWrite) throw new ActionLabelsBusyError();
+      return this.runNow(id, approvedBy, read);
+    });
     this.labelQueue = turn.catch(() => undefined);
     return turn;
   }
@@ -221,10 +231,18 @@ export class ActionService {
       for (const call of calls) {
         let timer: NodeJS.Timeout | undefined;
         try {
+          const acting = client.act(call);
+          if (call.name === "updateLabels") {
+            const write: Promise<unknown> = acting.then(() => undefined, () => undefined).then(() => { if (this.labelWrite === write) this.labelWrite = null; });
+            this.labelWrite = write;
+          }
           results.push(await Promise.race([
-            client.act(call),
+            acting,
             new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("zalo_action_timeout")), this.timeoutMs); }),
           ]));
+        } catch (error) {
+          // zca-js đọc phần trả lời SAU khi Zalo đã nhận: lỗi không có mã Zalo thì chưa chắc là bị từ chối. Đọc lại bên dưới mới biết.
+          if (call.name !== "updateLabels" || actionErrorCode(error) !== "action_failed") throw error;
         } finally {
           if (timer) clearTimeout(timer);
         }

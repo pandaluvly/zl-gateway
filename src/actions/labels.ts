@@ -44,14 +44,19 @@ export function planLabels(before: LabelSet, action: "label.add" | "label.remove
   return { target, before, after: done ? null : { labelData, version: before.version }, otherLabel: adding && others.length > 0 };
 }
 
-/** So nội dung hai bộ nhãn, không kể số phiên bản và thứ tự. */
-export function sameLabels(a: LabelSet, b: LabelSet): boolean {
+/** Bản đọc lại có đúng những gì đã gửi không: đủ và chỉ những nhãn đó, từng trường đã gửi giữ nguyên. Không kể phiên bản, thứ tự, và trường Zalo tự thêm. */
+export function sameLabels(sent: LabelSet, now: LabelSet): boolean {
   const canonical = (value: unknown): unknown => {
     if (Array.isArray(value)) return value.map(canonical);
     if (value === null || typeof value !== "object") return value;
     return Object.fromEntries(Object.entries(value).sort(([x], [y]) => x < y ? -1 : 1).map(([key, item]) => [key, canonical(item)]));
   };
-  const text = (set: LabelSet) => JSON.stringify([...set.labelData].sort((x, y) => Number(x.id) - Number(y.id))
-    .map((label) => canonical({ ...label, conversations: [...conversations(label)].sort() })));
-  return text(a) === text(b);
+  const text = (value: unknown) => JSON.stringify(canonical(value));
+  if (sent.labelData.length !== now.labelData.length) return false;
+  return sent.labelData.every((label) => {
+    const found = now.labelData.find((item) => item.id === label.id);
+    return found !== undefined && Object.entries(label).every(([key, value]) => key === "conversations"
+      ? text([...conversations(label)].sort()) === text([...conversations(found)].sort())
+      : text(value) === text(found[key]));
+  });
 }
