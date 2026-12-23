@@ -3,13 +3,15 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import {
+  ActionAutoRepliesBusyError, ActionEveryoneRuleError,
   ActionDisabledError, ActionFailedError, ActionLabelsBusyError, ActionNeedsConfirmError, ActionNoRecentIncomingError, ActionOtherLabelError, ActionRateLimitError, ActionTooManyDraftsError, ActionService, ActionStateError, ActionTargetError, ActionUnavailableError,
   type ActionStatus,
 } from "../actions/index.js";
 import { ConfirmationFlow, ConfirmLimitError, ConfirmOffError, ConfirmUndeliveredError, PRESS_TEXT } from "../actions/confirm.js";
-import { ACTION_NAMES, isActionName, isLabelAction, parseParams, scopeOf, type ActionName } from "../actions/catalog.js";
+import { planAutoReply } from "../actions/autoReplies.js";
+import { ACTION_NAMES, isActionName, isAutoReplyAction, isLabelAction, parseParams, scopeOf, type ActionName } from "../actions/catalog.js";
 import { ConfirmTooLongError, isHeavy } from "../actions/heavy.js";
-import { lookUpTarget, needsLookup } from "../actions/lookup.js";
+import { lookUpTarget, needsLookup, type StoredTarget } from "../actions/lookup.js";
 import { CONFIRM_OFF, type ConfirmSettings } from "../confirm/settings.js";
 import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
@@ -190,7 +192,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
         }
       }
       // Nhắc hẹn, ghi chú, lựa chọn poll: gateway không lưu nên hỏi Zalo, qua hàng đợi và trần đọc của key.
-      let target = null;
+      let target: StoredTarget | null = null;
       if (chat && needsLookup(action)) {
         const found = typeof p.poll_msg_id === "string"
           ? await pool.query<{ msg_id: string; type: string | null; attachment: unknown; recalled_at: unknown }>(
@@ -201,6 +203,16 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
         if (!looked) throw new ApiError(400, "invalid_params", "Zalo does not list this reminder, note, poll option or label (reminders and notes: only the first 50 of this chat are checked)");
         if (looked.labels?.otherLabel && p.replace !== true) throw new ApiError(409, "has_other_label", "This chat already has another label; use replace: true to move it");
         target = looked.target;
+      }
+      if (isAutoReplyAction(action)) {
+        if (Array.isArray(p.thread_ids)) {
+          const known = await pool.query("SELECT 1 FROM threads WHERE id = ANY($1::text[]) AND type = 'user'", [p.thread_ids]);
+          if (known.rows.length !== p.thread_ids.length) throw new ApiError(400, "invalid_params", "thread_ids must be private chats the gateway knows");
+        }
+        const plan = await planAutoReply(action, p, await reads(key, { name: "getAutoReplyList" }), service.namesOf);
+        if (!plan) throw new ApiError(400, "invalid_params", "Zalo does not list this auto-reply, or it has hidden characters or a form the gateway cannot keep (a rule that is not daily can only be deleted)");
+        if (plan.otherEveryone) throw new ApiError(409, "everyone_rule_on", "Another auto-reply for everyone is already on; turn it off first");
+        target = plan.target;
       }
       let created;
       try {
@@ -305,6 +317,8 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
         if (error instanceof ActionNeedsConfirmError) throw new ApiError(409, "needs_confirm", error.message);
         if (error instanceof ActionTargetError) throw new ApiError(409, "target_gone", error.message);
         if (error instanceof ActionNoRecentIncomingError) throw new ApiError(409, "no_recent_incoming", error.message);
+        if (error instanceof ActionEveryoneRuleError) throw new ApiError(409, "everyone_rule_on", error.message);
+        if (error instanceof ActionAutoRepliesBusyError) throw new ApiError(503, "auto_replies_busy", error.message);
         if (error instanceof ActionLabelsBusyError) throw new ApiError(503, "labels_busy", error.message);
         if (error instanceof ActionOtherLabelError) throw new ApiError(409, "has_other_label", error.message);
         if (error instanceof ActionRateLimitError) throw new ApiError(429, "rate_limited", error.message);

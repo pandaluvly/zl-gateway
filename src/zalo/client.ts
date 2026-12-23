@@ -105,7 +105,11 @@ export type ZaloActionCall =
   | Readonly<{ name: "updateLabels"; labelData: readonly Record<string, unknown>[]; version: number }>
   | Readonly<{ name: "addQuickMessage"; keyword: string; title: string }>
   | Readonly<{ name: "updateQuickMessage"; itemId: number; keyword: string; title: string }>
-  | Readonly<{ name: "removeQuickMessage"; itemId: number }>;
+  | Readonly<{ name: "removeQuickMessage"; itemId: number }>
+  /** Luật trả lời tự động: bật rồi thì Zalo tự nhắn. Chỉ gọi với bản dựng từ danh sách vừa đọc (src/actions/autoReplies.ts). */
+  | Readonly<{ name: "createAutoReply"; content: string; enabled: boolean; startTime: number; endTime: number; scope: number; uids: readonly string[] }>
+  | Readonly<{ name: "updateAutoReply"; ruleId: number; content: string; enabled: boolean; startTime: number; endTime: number; scope: number; uids: readonly string[] }>
+  | Readonly<{ name: "deleteAutoReply"; ruleId: number }>;
 export type ZaloActionName = ZaloActionCall["name"];
 
 export interface ZaloClient {
@@ -339,6 +343,11 @@ export class RealZaloClient implements ZaloClient {
       case "addQuickMessage": return this.api.addQuickMessage({ keyword: call.keyword, title: call.title });
       case "updateQuickMessage": return this.api.updateQuickMessage({ keyword: call.keyword, title: call.title }, call.itemId);
       case "removeQuickMessage": return this.api.removeQuickMessage(call.itemId);
+      case "createAutoReply": return this.api.createAutoReply({
+        content: call.content, isEnable: call.enabled, startTime: call.startTime, endTime: call.endTime, scope: call.scope, uids: [...call.uids] });
+      case "updateAutoReply": return this.api.updateAutoReply({
+        id: call.ruleId, content: call.content, isEnable: call.enabled, startTime: call.startTime, endTime: call.endTime, scope: call.scope, uids: [...call.uids] });
+      case "deleteAutoReply": return this.api.deleteAutoReply(call.ruleId);
     }
   }
 

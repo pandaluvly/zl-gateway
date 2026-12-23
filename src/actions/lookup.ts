@@ -2,6 +2,7 @@
 // người bấm thấy sẽ đụng vào gì, và đọc lại lúc chạy. Zalo dùng chung một lệnh xoá cho nhắc hẹn và ghi chú của nhóm
 // (`board/topic/remove`), nên mã phải nằm đúng danh sách của đúng cuộc chat thì mới được chạy.
 import type { ZaloReadCall, ZaloThreadKind } from "../zalo/client.js";
+import { sameRule, type AutoReplyPlan, type AutoReplyTarget } from "./autoReplies.js";
 import { isLabelAction, type ActionName } from "./catalog.js";
 import { parseLabels, planLabels, type LabelPlan, type LabelTarget } from "./labels.js";
 
@@ -12,8 +13,9 @@ export type StoredTarget =
   | { kind: "reminder"; title: string | null; start_at: string | null }
   | { kind: "note"; title: string | null }
   | { kind: "poll_options"; options: { id: number; text: string }[] }
+  | AutoReplyTarget
   | LabelTarget;
-export type LookupResult = Readonly<{ target: StoredTarget; votedOptionIds?: readonly number[]; labels?: LabelPlan }>;
+export type LookupResult = Readonly<{ target: StoredTarget; votedOptionIds?: readonly number[]; labels?: LabelPlan; autoReply?: AutoReplyPlan }>;
 
 /** Chỉ xét 50 mục đầu, như route đọc nhắc hẹn. */
 const LOOKUP_COUNT = 50;
@@ -79,6 +81,8 @@ export function sameTarget(stored: unknown, current: StoredTarget): boolean {
     const options = Array.isArray(old.options) ? old.options.map(record) : [];
     return options.length === current.options.length && current.options.every((option, index) => options[index]?.id === option.id && options[index]?.text === option.text);
   }
+  // So cả nội dung: chưa chắc Zalo đổi `modified` ở mọi lần sửa.
+  if (current.kind === "auto_reply") return old.rule_id === current.rule_id && old.modified === current.modified && sameRule(old.before, current.before);
   if (current.kind === "label") return old.label === current.label && old.current_label === current.current_label;
   if (old.title !== current.title) return false;
   return current.kind !== "reminder" || old.start_at === current.start_at;

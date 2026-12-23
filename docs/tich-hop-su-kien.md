@@ -247,7 +247,7 @@ Luật chạy:
 
 ## Việc nặng: chủ tài khoản phải đồng ý
 
-Việc nặng là việc khó sửa lại hoặc ảnh hưởng nhiều người. App chỉ xin được, còn chủ tài khoản đồng ý ở một chỗ riêng mà app không giả được. Hiện có một việc để thử: `confirm.test`, không đổi gì trên Zalo.
+Việc nặng là việc khó sửa lại hoặc ảnh hưởng nhiều người. App chỉ xin được, còn chủ tài khoản đồng ý ở một chỗ riêng mà app không giả được. Hiện gồm tạo và sửa [câu trả lời tự động](#câu-trả-lời-tự-động), cùng một việc để thử là `confirm.test`, không đổi gì trên Zalo.
 
 Chọn cách đồng ý bằng `CONFIRM_CHANNEL`:
 
@@ -296,4 +296,33 @@ App phải chuyển đúng mã người bấm mà Telegram đưa, không tự đ
 
 ## Câu trả lời tự động
 
-Chưa mở: tạo, sửa câu trả lời tự động (Zalo tự nhắn khách mà không qua duyệt từng tin). Xem danh sách đang có ở `GET /v1/auto-replies`.
+Luật trả lời nằm trên máy chủ Zalo. Tới giờ đã đặt, Zalo tự nhắn cho người gửi tới, gateway không đứng giữa. Vì vậy:
+- Đồng ý một luật là đồng ý mọi tin nó gửi về sau, không ai duyệt từng tin.
+- Tắt gateway hay đặt `SEND_MODE=off` không dừng được luật đang bật. Muốn dừng thì chạy `auto_reply.disable`, hoặc tắt trong app Zalo. Khi `SEND_MODE` không phải `approve`, gateway từ chối cả lệnh tắt, nên chỉ còn cách tắt trong app Zalo.
+- Trần gửi tin của gateway không áp vào các tin này.
+
+Xem luật đang có ở `GET /v1/auto-replies`. Bốn thao tác, đều cần key phạm vi “tất cả”:
+
+| Thao tác | Tham số | Chủ tài khoản phải đồng ý |
+|---|---|---|
+| `auto_reply.create` | `text`, `from`, `to`, `audience`, `thread_ids` | có |
+| `auto_reply.update` | `rule_id`, `enabled`, và các trường trên; bỏ trường nào thì giữ như cũ | có |
+| `auto_reply.disable` | `rule_id` | không |
+| `auto_reply.delete` | `rule_id` | không |
+
+- `audience`: `strangers` là người lạ, `only` là chỉ những người trong `thread_ids`, `except` là bạn bè trừ những người đó, `everyone` là tất cả. Mỗi mã trong `thread_ids` phải là chat riêng gateway đã biết.
+- `from`, `to` là giờ Việt Nam trong cùng một ngày. Luật chạy hằng ngày.
+- Luật mới luôn tắt. Bật là một lần `auto_reply.update` riêng với `"enabled": true`, để chủ tài khoản đọc lại trước khi nó bắt đầu nhắn.
+- Chỉ một luật `everyone` được bật cùng lúc, luật thứ hai báo 409 `everyone_rule_on`.
+- Lúc chạy, gateway đọc lại từ Zalo. Luật đã bị sửa hay xoá sau khi tạo nháp thì báo `target_gone`. Riêng `disable` vẫn tắt và giữ nội dung mới nhất.
+- `disable` và `delete` không bị tính trần 30 và 200 thao tác, và vẫn chạy khi một lần sửa trước còn treo ở Zalo. Lúc đó gateway gửi lệnh nhưng báo chưa rõ kết quả (`auto_reply_unverified`), vì lần sửa kia có thể tới sau và bật lại luật. Vài phút sau xem lại luật, còn bật thì tắt lần nữa.
+- Luật đặt trong app Zalo mà không lặp hằng ngày thì gateway chỉ xoá được, không sửa hay tắt được. Luật có ký tự ẩn thì phải gửi kèm `text` mới khi sửa.
+- Đừng sửa luật trong app Zalo đúng lúc gateway đang ghi: giữa lúc đọc và lúc ghi có một khoảng ngắn, thay đổi trên điện thoại lúc đó có thể bị ghi đè.
+- Ghi xong, gateway đọc lại để so. Lệch thì báo chưa rõ kết quả, không tự ghi lần nữa.
+- Bản cũ của luật nằm ở `target.before` của thao tác, dùng để dựng lại khi cần.
+
+```bash
+curl -s -H "Authorization: Bearer $ZG_KEY" -H 'content-type: application/json' \
+  -d '{"action": "auto_reply.create", "params": {"text": "Dạ em nhận tin rồi, em trả lời sau nhé.", "from": "12:00", "to": "13:30", "audience": "strangers"}}' \
+  http://zl-gateway:8790/v1/actions
+```

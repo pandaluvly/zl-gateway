@@ -851,8 +851,10 @@ paths:
         Tin được trỏ tới (`poll_msg_id`, `msg_id`) phải nằm trong chính cuộc chat và chưa bị thu hồi.
         `message.undo` chỉ thu hồi tin do gateway gửi: `outbox_id` là nháp đã `sent` của chính cuộc chat.
         `message.delete_for_me` chỉ xoá ở phía chủ tài khoản, người khác vẫn thấy.
-        Việc nặng (hiện có `confirm.test`, để thử kênh xác nhận, không đổi gì trên Zalo) cần quyền `manage` (`key:create --manage`, không thì 403)
+        Việc nặng (`auto_reply.create`, `auto_reply.update`, và `confirm.test` để thử kênh xác nhận, không đổi gì trên Zalo) cần quyền `manage` (`key:create --manage`, không thì 403)
         và gateway phải có kênh xác nhận (409 `confirm_off`).
+        `auto_reply.*` là của cả tài khoản như `quick_message.*`. Đã có một luật khác nhắn mọi người đang bật: 409 `everyone_rule_on`.
+        `auto_reply.disable` và `auto_reply.delete` không bị trần số thao tác, và vẫn chạy khi lần sửa trước còn treo; lúc đó kết quả là `result_unknown` (`auto_reply_unverified`): xem lại luật sau vài phút.
         Tham số sai: 400 `invalid_params` kèm lý do. Tham số từng loại xem `ActionCreate`.
       requestBody:
         required: true
@@ -995,7 +997,7 @@ paths:
                     properties:
                       item: { $ref: "#/components/schemas/Action" }
         "503":
-          description: DB không kết nối được (`unavailable`), hoặc listener Zalo chưa kết nối (`zalo_unavailable`), hoặc một lần đổi nhãn trước còn treo ở Zalo (`labels_busy`), hoặc không gửi được yêu cầu xác nhận (`confirm_unavailable`). Thao tác giữ nguyên.
+          description: DB không kết nối được (`unavailable`), hoặc listener Zalo chưa kết nối (`zalo_unavailable`), hoặc một lần đổi nhãn hay trả lời tự động trước còn treo ở Zalo (`labels_busy`, `auto_replies_busy`), hoặc không gửi được yêu cầu xác nhận (`confirm_unavailable`). Thao tác giữ nguyên.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1408,7 +1410,8 @@ paths:
       summary: Câu trả lời tự động đang đặt trên Zalo
       description: |
         Chỉ key phạm vi “tất cả” (không thì 403). Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
-        zca-js ghi lệnh này dành cho tài khoản kinh doanh: tài khoản thường có thể nhận 502 `zalo_error`.
+        zca-js ghi lệnh này dành cho tài khoản kinh doanh: có tài khoản thường đọc được, có thể có tài khoản nhận 502 `zalo_error`.
+        Tạo, sửa, tắt, xoá thì qua `POST /v1/actions`.
       responses:
         "200":
           description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
@@ -2191,7 +2194,7 @@ components:
       properties:
         action:
           type: string
-          enum: [poll.create, poll.vote, poll.lock, poll.add_options, poll.share, reminder.create, reminder.edit, reminder.remove, note.create, note.edit, reaction.add, message.undo, message.delete_for_me, conversation.pin, conversation.unpin, conversation.mute, conversation.unmute, conversation.archive, conversation.unarchive, conversation.mark_unread, conversation.mark_read, label.add, label.remove, quick_message.add, quick_message.update, quick_message.remove, confirm.test]
+          enum: [poll.create, poll.vote, poll.lock, poll.add_options, poll.share, reminder.create, reminder.edit, reminder.remove, note.create, note.edit, reaction.add, message.undo, message.delete_for_me, conversation.pin, conversation.unpin, conversation.mute, conversation.unmute, conversation.archive, conversation.unarchive, conversation.mark_unread, conversation.mark_read, label.add, label.remove, quick_message.add, quick_message.update, quick_message.remove, auto_reply.create, auto_reply.update, auto_reply.disable, auto_reply.delete, confirm.test]
         thread_id: { $ref: "#/components/schemas/Text" }
         params:
           type: object
@@ -2206,6 +2209,9 @@ components:
             `message.undo`: `outbox_id`. `message.delete_for_me`: `msg_id`. `conversation.mute`: `duration` (1h, 4h, until_8am, forever).
             Các `conversation.*` khác: không có tham số. `label.add`: `label_id` (từ `GET /v1/conversations/labels`), `replace` (mặc định false). `label.remove`: `label_id`. `quick_message.add`: `keyword` (chữ, số, gạch; ≤ 30), `text` (≤ 1000).
             `quick_message.update`: thêm `item_id`. `quick_message.remove`: `item_id`. `confirm.test`: không có tham số.
+            `auto_reply.create`: `text` (≤ 500, không có ký tự ẩn), `from`, `to` (`HH:mm` giờ Việt Nam, `to` sau `from`), `audience` (everyone, strangers, only, except),
+            `thread_ids` (1 đến 20 chat riêng gateway đã biết; chỉ khi `only` hay `except`). Luật mới luôn tắt. `auto_reply.update`: `rule_id`, `enabled` và các trường trên, bỏ trường nào thì giữ như cũ.
+            `auto_reply.disable`, `auto_reply.delete`: `rule_id`.
     Action:
       type: object
       required: [id, thread_id, thread_name, thread_type, action, params, status, created_by, approved_by, approved_at, done_at, result, error, created_at, target]
@@ -2226,9 +2232,10 @@ components:
           type: [object, "null"]
           description: |
             Thứ thao tác sẽ đụng tới, gateway tự tra, để người bấm xem trước. `kind`: `message` (`text` cắt 500 ký tự, `sender_name`, `ts`, `recalled`),
-            `poll` (`question`, `options` được chọn), `draft` (chữ của nháp sẽ thu hồi), `reminder` (`title`, `start_at`), `note` (`title`), `label` (`label` sẽ gắn hay gỡ, `current_label` đang có).
+            `poll` (`question`, `options` được chọn), `draft` (chữ của nháp sẽ thu hồi), `reminder` (`title`, `start_at`), `note` (`title`), `label` (`label` sẽ gắn hay gỡ, `current_label` đang có),
+            `auto_reply` (`rule_id`, `before` và `after`: `enabled`, `text`, `from`, `to`, `audience`, `people`; `after` null khi xoá).
             null khi thao tác không trỏ tới thứ gì, và với `quick_message.update`, `quick_message.remove` (chưa tra được).
-        error: { type: [string, "null"], description: "Mã lỗi ngắn khi failed (vd zalo_114, network, timeout_unknown, interrupted_unknown khi gateway sập giữa chừng, labels_mismatch và labels_unverified khi đọc lại bộ nhãn thấy lệch hay không đọc được, action_failed). Việc nặng: `confirm_declined`, `confirm_expired`, `confirm_interrupted` khi rejected; khi quay về draft sau lúc chủ tài khoản đồng ý thì là lý do chưa chạy (vd send_disabled, zalo_unavailable, target_gone, key_gone)." }
+        error: { type: [string, "null"], description: "Mã lỗi ngắn khi failed (vd zalo_114, network, timeout_unknown, interrupted_unknown khi gateway sập giữa chừng, labels_mismatch và labels_unverified khi đọc lại bộ nhãn thấy lệch hay không đọc được, auto_reply_mismatch và auto_reply_unverified cũng vậy với trả lời tự động, action_failed). Việc nặng: `confirm_declined`, `confirm_expired`, `confirm_interrupted` khi rejected; khi quay về draft sau lúc chủ tài khoản đồng ý thì là lý do chưa chạy (vd send_disabled, zalo_unavailable, target_gone, key_gone)." }
         confirm:
           type: object
           description: Chỉ có trong câu trả lời 202 của `run`.
