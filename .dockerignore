@@ -5,6 +5,8 @@ docs
 dist
 coverage
 qr.png
+docker-compose.yml
+setup.sh
 *.log
 .serena
 .ai

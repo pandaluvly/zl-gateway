@@ -103,6 +103,26 @@ describe("cli login:qr", () => {
     expect(mocks.release).toHaveBeenCalledOnce();
   });
 
+  it("shows the QR on screen without Telegram, and never hands a terminal request to a running daemon", async () => {
+    mocks.notifier.deliversQr = false;
+    process.argv = ["node", "cli.js", "login:qr", "--terminal"];
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const printed = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    mocks.tryLock.mockResolvedValue(mocks.release);
+    mocks.qrRun.mockResolvedValue({ status: "ok" });
+    await import("./cli.js");
+    expect(mocks.qrRun).toHaveBeenCalledOnce();
+    expect(process.exitCode).toBeUndefined();
+
+    vi.resetModules();
+    mocks.tryLock.mockResolvedValue(null);
+    await import("./cli.js");
+    expect(mocks.qrRun).toHaveBeenCalledOnce();
+    expect(mocks.requestQr).not.toHaveBeenCalled();
+    expect(printed).toHaveBeenCalledWith(expect.stringContaining("docker compose stop gateway"));
+    expect(process.exitCode).toBe(1);
+  });
+
   it("refuses without Telegram, before touching the lock", async () => {
     mocks.notifier.deliversQr = false;
     vi.spyOn(console, "error").mockImplementation(() => undefined);

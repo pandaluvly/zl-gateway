@@ -11,10 +11,13 @@ Những thứ sau là dữ liệu cá nhân hay khoá của chủ cũ. **Không*
 
 Chỉ chuyển **code** (repo git). Người mới tự tạo mọi thứ còn lại.
 
+## Cách nhanh
+Chỉ cần gateway trên một máy có Docker thì làm theo mục **Cài nhanh** trong [README](../README.md), không cần Telegram. Phần dưới dành cho người cài trên Coolify, hoặc muốn chạy cả các job bản tin, báo gấp.
+
 ## 1. Chuẩn bị
 - Một máy chạy 24/7: VPS hoặc máy luôn bật. Laptop hay gập máy thì listener mất kết nối, có thể sót tin trong lúc ngủ.
 - Docker và Postgres 16. Trên Coolify: một app gateway (`Dockerfile` ở gốc repo), một app jobs (`consumers/Dockerfile`), một database.
-- Bot Telegram riêng (BotFather) và id chat riêng của người mới.
+- Bot Telegram riêng (BotFather) và id chat riêng của người mới. Chỉ bắt buộc khi chạy các job.
 - Tài khoản Zalo của người mới. **Một tài khoản chỉ một listener:** không chạy gateway ở hai nơi cùng lúc, không mở chat.zalo.me trên trình duyệt khi gateway đang chạy.
 
 ## 2. Gateway

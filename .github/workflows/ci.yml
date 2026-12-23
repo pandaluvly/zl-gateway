@@ -47,3 +47,31 @@ jobs:
         env:
           TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:${{ job.services.postgres.ports['5432'] }}/zalo_gateway_test
       - run: pnpm build
+
+  install:
+    # Làm đúng phần "Cài nhanh" trong README, trừ quét QR: chưa có phiên thì gateway không gọi Zalo, chỉ đứng chờ.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: ./setup.sh --no-telegram
+      - name: setup.sh không ghi đè .env đang có
+        run: |
+          before=$(sha256sum .env)
+          if ./setup.sh --no-telegram; then exit 1; fi
+          test "$before" = "$(sha256sum .env)"
+          test "$(stat -c %a .env)" = 600
+      - run: docker compose up -d --build --wait --wait-timeout 180
+      - name: API chạy, tạo key và đọc được
+        run: |
+          curl -fsS http://127.0.0.1:8790/healthz
+          key=$(docker compose exec -T gateway node dist/cli.js key:create --name thu --all)
+          curl -fsS -H "Authorization: Bearer $key" http://127.0.0.1:8790/v1/messages
+      - name: login từ chối khi gateway đang chạy
+        run: |
+          if docker compose run --rm -T login > login.txt 2>&1; then cat login.txt; exit 1; fi
+          grep -q "docker compose stop gateway" login.txt
+      - if: failure()
+        run: docker compose logs --no-color

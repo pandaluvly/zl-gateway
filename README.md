@@ -4,11 +4,32 @@ Gateway lưu tin Zalo của một tài khoản cá nhân vào Postgres, rồi ch
 
 > **Đọc trước khi dùng.** Gateway nghe Zalo qua [zca-js](https://github.com/RFS-ADRENO/zca-js), một thư viện không chính thức. Zalo không hỗ trợ cách này và có thể khoá tài khoản. Tin nhắn là dữ liệu cá nhân của bạn và của người nhắn cho bạn: tự lo chỗ lưu, quyền đọc và thời gian giữ. Gửi tin mặc định tắt (`SEND_MODE=off`).
 
+## Cài nhanh
+
+Cần một máy chạy 24/7 có Docker, và app Zalo trên điện thoại. Không cần cài Node hay Postgres.
+
 ```sh
-pnpm install
-cp .env.example .env
-pnpm dev
+git clone https://github.com/pandaluvly/zl-gateway.git && cd zl-gateway
+./setup.sh                       # 1. tạo .env, tự sinh khoá; nối Telegram nếu muốn
+docker compose run --rm login    # 2. quét mã QR hiện trên màn hình bằng app Zalo
+docker compose up -d             # 3. chạy
+docker compose exec gateway node dist/cli.js key:create --name thu --all   # 4. tạo key, chỉ hiện một lần
+curl -H "Authorization: Bearer <key>" http://127.0.0.1:8790/v1/messages    # 5. đọc tin
 ```
+
+Gateway chỉ có tin từ lúc bắt đầu chạy, nên hãy nhờ ai đó nhắn một câu trước bước 5. Đừng mở chat.zalo.me khi gateway đang chạy: Zalo chỉ cho một phiên web, hai bên sẽ đá nhau.
+
+| Muốn | Làm |
+|---|---|
+| Xem gateway có ổn không | `curl http://127.0.0.1:8790/healthz`, `docker compose logs -f gateway` |
+| Đăng nhập lại khi mất phiên | `docker compose stop gateway`, chạy lại bước 2 rồi bước 3 |
+| Cho phép gửi tin | đổi `SEND_MODE=approve` trong `.env`, chạy `docker compose up -d`, tạo key có `--outbox` |
+| Cập nhật bản mới | `git pull && docker compose up -d --build` |
+| Đổi cổng | thêm `API_PORT=<cổng>` vào `.env`, chạy `docker compose up -d` |
+
+Dữ liệu nằm trong volume của Docker. `docker compose down` giữ nguyên dữ liệu, còn `docker compose down -v` xoá hết tin đã lưu.
+
+Chạy từ mã nguồn để sửa code: `pnpm install`, `cp .env.example .env`, điền database của bạn, `pnpm migrate:dev`, rồi `pnpm dev`.
 
 Trạng thái hiện tại: đã có listener, đăng nhập QR, báo qua Telegram, API đọc, webhook, sự kiện chung, nháp trả lời kèm hình và file. Gửi tin chỉ qua nút Gửi của nháp, khi gateway đặt `SEND_MODE=approve`.
 
@@ -20,7 +41,9 @@ Daemon giữ khoá Postgres `zalo_gateway_zalo_api` suốt thời gian chạy. M
 
 ## Đăng nhập Zalo bằng QR
 
-Cần `TELEGRAM_BOT_TOKEN` và `TELEGRAM_CHAT_ID`. Khi mất phiên, bot nhắn cho bạn, còn mã QR chỉ được tạo khi bạn chạy lệnh này trong container:
+Không dùng Telegram: dừng gateway rồi chạy `node dist/cli.js login:qr --terminal`, mã hiện ngay trên màn hình (bước 2 ở trên).
+
+Dùng Telegram thì cần `TELEGRAM_BOT_TOKEN` và `TELEGRAM_CHAT_ID`. Khi mất phiên, bot nhắn cho bạn, còn mã QR chỉ được tạo khi bạn chạy lệnh này trong container:
 
 ```sh
 node dist/cli.js login:qr
