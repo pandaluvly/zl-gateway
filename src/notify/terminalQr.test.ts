@@ -73,10 +73,10 @@ describe("terminal QR", () => {
 
   it("draws two modules per character with a quiet border", () => {
     const lines = drawModules(grid(21)).split("\n").map((line) => line.slice("\u001b[30;107m".length, -"\u001b[0m".length));
-    expect(lines).toHaveLength(13);
-    expect(new Set(lines.map((line) => line.length))).toEqual(new Set([25]));
-    expect(lines[0]).toBe(" ".repeat(25));
-    expect(lines[1]!.slice(0, 11)).toBe("  █▀▀▀▀▀█  ".slice(0, 11));
+    expect(lines).toHaveLength(15);
+    expect(new Set(lines.map((line) => line.length))).toEqual(new Set([29]));
+    expect(lines[0]).toBe(" ".repeat(29));
+    expect(lines[2]!.slice(0, 12)).toBe("    █▀▀▀▀▀█ ");
   });
 
   it("returns null for anything that is not a readable QR", () => {

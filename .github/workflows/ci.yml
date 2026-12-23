@@ -64,10 +64,19 @@ jobs:
           test "$before" = "$(sha256sum .env)"
           test "$(stat -c %a .env)" = 600
       - run: docker compose up -d --build --wait --wait-timeout 180
+      - name: Ctrl-C dừng được tiến trình
+        run: |
+          docker compose stop gateway
+          docker compose run -d --name thu-dung gateway node -e "setInterval(() => {}, 1000)"
+          docker kill --signal INT thu-dung
+          timeout 10 docker wait thu-dung
+          docker rm thu-dung
+          docker compose up -d --wait --wait-timeout 180
       - name: API chạy, tạo key và đọc được
         run: |
           curl -fsS http://127.0.0.1:8790/healthz
           key=$(docker compose exec -T gateway node dist/cli.js key:create --name thu --all)
+          echo "::add-mask::$key"
           curl -fsS -H "Authorization: Bearer $key" http://127.0.0.1:8790/v1/messages
       - name: login từ chối khi gateway đang chạy
         run: |

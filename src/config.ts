@@ -10,6 +10,9 @@ const sessionEncryptionKey = z.string().superRefine((value, context) => {
       code: "custom",
       message: "must be base64 that decodes to exactly 32 bytes"
     });
+  } else if (Buffer.from(normalized, "base64").every((byte) => byte === 0)) {
+    // Khoá mẫu ở .env.example: ai cũng biết, dùng thật thì phiên Zalo coi như không mã hoá.
+    context.addIssue({ code: "custom", message: "is the public example key; generate one with: openssl rand -base64 32" });
   }
 });
 

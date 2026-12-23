@@ -6,15 +6,16 @@ Gateway lưu tin Zalo của một tài khoản cá nhân vào Postgres, rồi ch
 
 ## Cài nhanh
 
-Cần một máy chạy 24/7 có Docker, và app Zalo trên điện thoại. Không cần cài Node hay Postgres.
+Cần một máy chạy 24/7 có Docker (kèm Compose v2), và app Zalo trên điện thoại. Không cần cài Node hay Postgres.
 
 ```sh
 git clone https://github.com/pandaluvly/zl-gateway.git && cd zl-gateway
 ./setup.sh                       # 1. tạo .env, tự sinh khoá; nối Telegram nếu muốn
 docker compose run --rm login    # 2. quét mã QR hiện trên màn hình bằng app Zalo
-docker compose up -d             # 3. chạy
+docker compose up -d --wait      # 3. chạy, đợi tới khi sẵn sàng
 docker compose exec gateway node dist/cli.js key:create --name thu --all   # 4. tạo key, chỉ hiện một lần
-curl -H "Authorization: Bearer <key>" http://127.0.0.1:8790/v1/messages    # 5. đọc tin
+read -rs ZG_KEY                  # 5. dán key rồi Enter (không hiện ra, không vào lịch sử lệnh), sau đó đọc tin
+curl -H "Authorization: Bearer $ZG_KEY" http://127.0.0.1:8790/v1/messages
 ```
 
 Gateway chỉ có tin từ lúc bắt đầu chạy, nên hãy nhờ ai đó nhắn một câu trước bước 5. Đừng mở chat.zalo.me khi gateway đang chạy: Zalo chỉ cho một phiên web, hai bên sẽ đá nhau.
@@ -25,11 +26,13 @@ Gateway chỉ có tin từ lúc bắt đầu chạy, nên hãy nhờ ai đó nh�
 | Đăng nhập lại khi mất phiên | `docker compose stop gateway`, chạy lại bước 2 rồi bước 3 |
 | Cho phép gửi tin | đổi `SEND_MODE=approve` trong `.env`, chạy `docker compose up -d`, tạo key có `--outbox` |
 | Cập nhật bản mới | `git pull && docker compose up -d --build` |
+| Thêm Telegram sau này | ghi `TELEGRAM_BOT_TOKEN` và `TELEGRAM_CHAT_ID` vào `.env`, chạy `docker compose up -d` |
+| Sao lưu | `docker compose exec -T db pg_dump -U zalo_gateway zalo_gateway > sao-luu.sql`; file này chứa toàn bộ tin, cất như mật khẩu. Giữ kèm một bản `.env` |
 | Đổi cổng | thêm `API_PORT=<cổng>` vào `.env`, chạy `docker compose up -d` |
 
-Dữ liệu nằm trong volume của Docker. `docker compose down` giữ nguyên dữ liệu, còn `docker compose down -v` xoá hết tin đã lưu.
+Dữ liệu nằm trong volume của Docker. `docker compose down` giữ nguyên dữ liệu, còn `docker compose down -v` xoá hết tin đã lưu. Tin nằm trên đĩa ở dạng đọc được, nên hãy bật mã hoá ổ đĩa của máy.
 
-Chạy từ mã nguồn để sửa code: `pnpm install`, `cp .env.example .env`, điền database của bạn, `pnpm migrate:dev`, rồi `pnpm dev`.
+Chạy từ mã nguồn để sửa code: `pnpm install`, `cp .env.example .env`, điền database của bạn, đặt `SESSION_ENC_KEY` bằng kết quả của `openssl rand -base64 32`, `pnpm migrate:dev`, rồi `pnpm dev`.
 
 Trạng thái hiện tại: đã có listener, đăng nhập QR, báo qua Telegram, API đọc, webhook, sự kiện chung, nháp trả lời kèm hình và file. Gửi tin chỉ qua nút Gửi của nháp, khi gateway đặt `SEND_MODE=approve`.
 
@@ -54,6 +57,8 @@ Daemon đang chạy thì lệnh chỉ ghi yêu cầu rồi thoát, và daemon g�
 Phiên được mã hoá bằng `SESSION_ENC_KEY` rồi lưu trong database. Đổi khoá này thì phải quét lại. `ZALO_CREDENTIALS_FILE` chỉ dùng khi chạy thử: còn đặt biến đó thì lần khởi động sau vẫn đọc file, không đọc phiên vừa quét.
 
 ## API và key
+
+Các lệnh `node dist/cli.js …` trong tài liệu này chạy bên trong container. Cài bằng Docker thì thêm phía trước: `docker compose exec gateway node dist/cli.js …`.
 
 API nghe ở `API_HOST:API_PORT`, chạy chung tiến trình với listener. `GET /healthz` không cần key. Mọi đường `/v1` cần header `Authorization: Bearer <key>`.
 

@@ -1,6 +1,6 @@
 # Cài nhanh trên một máy: gateway và Postgres. Chạy ./setup.sh trước để có file .env.
 #   docker compose run --rm login   # quét QR lần đầu (hiện ngay trên màn hình)
-#   docker compose up -d            # chạy
+#   docker compose up -d --wait     # chạy
 # API chỉ mở trên chính máy này (127.0.0.1). Muốn máy khác gọi thì đi qua VPN hoặc reverse proxy có HTTPS, đừng mở cổng ra internet.
 name: zl-gateway
 
@@ -8,6 +8,9 @@ x-gateway: &gateway
   build: .
   image: zl-gateway:local
   env_file: .env
+  # Chuyển Ctrl-C tới node: không có thì node là tiến trình số 1 và bỏ qua, vẫn giữ khoá phiên Zalo.
+  init: true
+  security_opt: ["no-new-privileges:true"]
   environment:
     DATABASE_URL: postgresql://zalo_gateway:${POSTGRES_PASSWORD:?chạy ./setup.sh trước}@db:5432/zalo_gateway
     API_HOST: 0.0.0.0

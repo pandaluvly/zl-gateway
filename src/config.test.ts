@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 import { loadConfig } from "./config.js";
@@ -20,6 +21,11 @@ describe("loadConfig", () => {
   it("rejects a SESSION_ENC_KEY that does not decode to 32 bytes", () => {
     expect(() => loadConfig({ ...validEnvironment, SESSION_ENC_KEY: Buffer.alloc(31).toString("base64") }))
       .toThrow("SESSION_ENC_KEY");
+  });
+
+  it("rejects the public example key", async () => {
+    const example = /^SESSION_ENC_KEY=(.+)$/m.exec(await readFile(".env.example", "utf8"))?.[1];
+    expect(() => loadConfig({ ...validEnvironment, SESSION_ENC_KEY: example })).toThrow("SESSION_ENC_KEY");
   });
 
   it("defaults SEND_MODE to off", () => {

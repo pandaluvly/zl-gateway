@@ -112,7 +112,7 @@ export function qrModules(image: Bitmap): boolean[][] | null {
 
 /** Mỗi ký tự là hai ô chồng nhau, ép màu đen trên trắng để nền terminal tối hay sáng đều quét được. */
 export function drawModules(modules: boolean[][]): string {
-  const quiet = 2;
+  const quiet = 4;
   const size = modules.length + quiet * 2;
   const at = (row: number, column: number): boolean => modules[row - quiet]?.[column - quiet] ?? false;
   const lines: string[] = [];
