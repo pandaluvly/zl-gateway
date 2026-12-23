@@ -215,6 +215,8 @@ describe.skipIf(!testDatabaseUrl)("API v1 actions", () => {
 
   it("shows what the action will touch, looked up by the gateway", async () => {
     await query("INSERT INTO outbox (thread_id,text,source,status,created_by,zalo_msg_ids) VALUES ('g-bep','Dạ em gửi','llm','sent','bot','{z-1}')");
+    // Mã viết kiểu khác không được lọt: xem trước phải luôn tra ra đúng nháp sẽ thu hồi.
+    for (const id of ["0001", "0"]) expect((await create({ action: "message.undo", thread_id: "g-bep", params: { outbox_id: id } })).statusCode).toBe(400);
     const target = async (body: object) => (await created(body) as Action & { target: unknown }).target;
     expect(await target({ action: "reaction.add", thread_id: "g-bep", params: { msg_id: "m-1", icon: "like" } })).toMatchObject({ kind: "message", text: "Mai họp nhé", recalled: false });
     expect(await target({ action: "message.undo", thread_id: "g-bep", params: { outbox_id: "1" } })).toMatchObject({ kind: "draft", text: "Dạ em gửi" });
@@ -246,6 +248,11 @@ describe.skipIf(!testDatabaseUrl)("API v1 actions", () => {
       const response = await run(remove.id);
       expect([response.statusCode, codeOf(response)]).toEqual([409, "target_gone"]);
     }
+    // Chat riêng: Zalo đặt mã ở `reminderId`.
+    client.readResults.getListReminder = [{ reminderId: "r-2", params: { title: "Gọi lại" }, startTime: 1_800_000_000_000 }];
+    const personal = await created({ action: "reminder.remove", thread_id: "u-khach", params: { reminder_id: "r-2" } });
+    expect(personal).toMatchObject({ target: { kind: "reminder", title: "Gọi lại" } });
+    expect(client.reads.at(-1)).toMatchObject({ threadId: "u-khach", kind: "user" });
     // Đọc Zalo hỏng: không chạy, giữ nháp.
     delete client.readResults.getListReminder;
     expect((await run(remove.id)).statusCode).toBe(502);

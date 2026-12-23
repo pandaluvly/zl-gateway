@@ -54,7 +54,7 @@ const COLUMNS = `a.id::text AS id, a.thread_id, t.name AS thread_name, t.type AS
 // Tin và nháp phải nằm trong chính cuộc chat của thao tác: phạm vi key đã xét theo a.thread_id.
 const FROM = `zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id
   LEFT JOIN messages m ON m.msg_id = coalesce(a.params->>'msg_id', a.params->>'poll_msg_id') AND m.thread_id = a.thread_id
-  LEFT JOIN outbox o ON o.id::text = a.params->>'outbox_id' AND o.thread_id = a.thread_id`;
+  LEFT JOIN outbox o ON o.id = CASE WHEN a.action = 'message.undo' THEN (a.params->>'outbox_id')::bigint END AND o.thread_id = a.thread_id`;
 
 type Row = Record<string, unknown> & {
   stored_target: Record<string, unknown> | null; m_id: string | null; m_type: string | null; m_attachment: unknown; m_recalled_at: unknown; m_text: string | null;

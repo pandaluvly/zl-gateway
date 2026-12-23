@@ -44,7 +44,7 @@ export const ACTIONS = {
   "note.create": { scope: "group", params: z.strictObject({ text: text(2000), pin: z.boolean().default(false) }) },
   "note.edit": { scope: "group", params: z.strictObject({ note_id: zaloId, text: text(2000), pin: z.boolean().default(false) }) },
   "reaction.add": { scope: "thread", params: z.strictObject({ msg_id: msgId, icon: z.enum(Object.keys(REACTION_ICONS) as [keyof typeof REACTION_ICONS]) }) },
-  "message.undo": { scope: "thread", params: z.strictObject({ outbox_id: z.string().regex(/^\d{1,18}$/) }) },
+  "message.undo": { scope: "thread", params: z.strictObject({ outbox_id: z.string().regex(/^[1-9]\d{0,17}$/) }) },
   "message.delete_for_me": { scope: "thread", params: z.strictObject({ msg_id: msgId }) },
   "conversation.pin": { scope: "thread", params: none },
   "conversation.unpin": { scope: "thread", params: none },
