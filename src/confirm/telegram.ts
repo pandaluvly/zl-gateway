@@ -37,17 +37,26 @@ export class TelegramConfirmChannel {
     return result.message_id;
   }
 
-  /** Đổi tin thành kết quả; bỏ luôn hai nút. Hỏng thì chỉ log: kết quả thật nằm ở thao tác. */
+  /** Đổi tin thành kết quả; bỏ luôn hai nút. Thử lại một lần, vẫn hỏng thì chỉ log: kết quả thật nằm ở thao tác. */
   async settle(messageId: string, text: string): Promise<void> {
-    try {
-      await this.call("editMessageText", { chat_id: this.settings.chatId, message_id: Number(messageId), text });
-    } catch { /* call() đã log */ }
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        await this.call("editMessageText", { chat_id: this.settings.chatId, message_id: Number(messageId), text });
+        return;
+      } catch { /* call() đã log */ }
+    }
   }
 
-  async acknowledge(callbackId: string, text: string): Promise<void> {
+  /**
+   * Trả lời lượt bấm. True khi Telegram nhận: `callbackId` là của một lượt bấm có thật trên bot này. Chế độ relay dựa vào đó,
+   * vì `callback_data` thì mọi thành viên trong nhóm đọc được bằng app Telegram tự viết, còn mã lượt bấm chỉ bot nhận được.
+   */
+  async acknowledge(callbackId: string, text: string): Promise<boolean> {
     try {
-      await this.call("answerCallbackQuery", { callback_query_id: callbackId, text });
-    } catch { /* call() đã log */ }
+      return await this.call("answerCallbackQuery", { callback_query_id: callbackId, text }) === true;
+    } catch {
+      return false;
+    }
   }
 
   /** Chờ lượt bấm tối đa `seconds` giây. Chỉ đọc callback_query. */
@@ -68,6 +77,9 @@ export class TelegramConfirmChannel {
     }
     return found;
   }
+
+  /** Mã cập nhật của Telegram có thể đếm lại từ số khác sau một tuần im lặng: mỗi đợt đọc bắt đầu lại từ đầu. */
+  forgetOffset(): void { this.offset = undefined; }
 
   private async call(method: string, body: object, timeoutMs = 10_000, signal?: AbortSignal): Promise<unknown> {
     let status: number | null = null;

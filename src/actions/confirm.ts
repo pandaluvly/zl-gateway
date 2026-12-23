@@ -8,9 +8,10 @@ import type { ZaloReads } from "../api/zaloReads.js";
 import { readSendMode } from "../config.js";
 import type { ConfirmSettings } from "../confirm/settings.js";
 import {
-  answerConfirmation, cancelConfirmations, claimApproved, CONFIRM_LIMITS, expireConfirmations, hashNonce, markUndelivered, messageIdOf, newNonce, openConfirmation,
-  pendingConfirmations, saveMessageId, type Confirmation,
+  answerConfirmation, cancelConfirmations, claimApproved, CONFIRM_LIMITS, expireConfirmations, hashNonce, markUndelivered, newNonce, openConfirmation,
+  pendingConfirmations, saveMessageId, saveOutcome, takeEnded, type Confirmation,
 } from "../confirm/store.js";
+import { outcomeText, UNKNOWN_TEXT } from "../confirm/outcome.js";
 import { parseButton, TelegramConfirmChannel, TelegramConfirmError } from "../confirm/telegram.js";
 import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
@@ -33,10 +34,10 @@ export class ConfirmUndeliveredError extends Error {
   constructor() { super("The confirmation request could not reach the account owner; the action is a draft again"); }
 }
 
-export type PressResult = "accepted" | "declined" | "expired" | "not_owner" | "not_ours";
+export type PressResult = "accepted" | "declined" | "expired" | "not_owner" | "not_ours" | "unverified";
 export const PRESS_TEXT: Readonly<Record<PressResult, string>> = {
   accepted: "Đã đồng ý, đang chạy.", declined: "Đã bỏ, không chạy.", expired: "Yêu cầu này đã hết hạn hoặc đã được trả lời.",
-  not_owner: "Chỉ chủ tài khoản bấm được.", not_ours: "",
+  not_owner: "Chỉ chủ tài khoản bấm được.", not_ours: "", unverified: "Chưa kiểm được lượt bấm này với Telegram. Bấm lại.",
 };
 
 const TICK_MS = 3_000;
@@ -117,13 +118,26 @@ export class ConfirmationFlow {
     if (!answered) return "expired";
     logger.info("confirmation answered", { id: answered.action_id, approve: button.approve });
     if (button.approve) void this.drain();
-    else void this.settle(answered, "Đã bỏ, không chạy.");
+    else void this.settleEnded();
     return button.approve ? "accepted" : "declined";
+  }
+
+  /**
+   * Lượt bấm do app khác chuyển tới. Trước khi tin, gateway tự trả lời lượt bấm với Telegram: mã lượt bấm giả thì Telegram từ chối.
+   * Nên biết `callback_data` và có key vẫn chưa đủ; phải là app thật sự đang nhận cập nhật của bot.
+   */
+  async relayed(callbackId: string, data: string, userId: string, chatId: string): Promise<PressResult> {
+    if (!this.telegram || this.settings.channel !== "telegram" || !parseButton(data)) return "not_ours";
+    const { ownerId, chatId: expected } = this.settings.telegram;
+    const owner = userId === ownerId && chatId === expected;
+    if (!await this.telegram.acknowledge(callbackId, owner ? "Đã nhận, kết quả hiện ngay trong tin." : PRESS_TEXT.not_owner)) return "unverified";
+    return this.press(data, userId, chatId);
   }
 
   /** App rút thao tác đang chờ. */
   async cancelled(actionId: string): Promise<void> {
-    for (const confirmation of await cancelConfirmations(this.pool, actionId)) await this.settle(confirmation, "App đã rút yêu cầu, không chạy.");
+    await cancelConfirmations(this.pool, actionId);
+    void this.settleEnded();
   }
 
   /** Chạy mọi yêu cầu đã được đồng ý, dọn yêu cầu hết hạn. Lần lượt, không chồng nhau. Không ném. */
@@ -134,7 +148,8 @@ export class ConfirmationFlow {
         if (channel !== "off") {
           for (let next = await claimApproved(this.pool, channel); next; next = await claimApproved(this.pool, channel)) await this.execute(next);
         }
-        for (const expired of await expireConfirmations(this.pool)) await this.settle(expired, "Đã hết hạn, không chạy.");
+        await expireConfirmations(this.pool);
+        await this.settleEnded();
       } catch (error) {
         logger.warn("could not process confirmations", { code: errorCode(error) ?? null });
       }
@@ -167,11 +182,10 @@ export class ConfirmationFlow {
     if (!this.telegram) return;
     try {
       while (!this.abort.signal.aborted && (await pendingConfirmations(this.pool, "telegram")).length > 0) {
-        for (const press of await this.telegram.presses(seconds, this.abort.signal)) {
-          const result = await this.press(press.data, press.userId, press.chatId);
-          if (result !== "not_ours") await this.telegram.acknowledge(press.callbackId, PRESS_TEXT[result]);
-        }
+        await this.readPresses(seconds);
       }
+      // Báo Telegram là đã đọc hết, để đợt sau không nhận lại.
+      if (!this.abort.signal.aborted) await this.readPresses(0);
     } catch (error) {
       if (this.abort.signal.aborted) return;
       this.pollAfter = Date.now() + (error instanceof TelegramConfirmError && error.status === 409 ? CONFLICT_WAIT_MS : 5_000);
@@ -180,6 +194,16 @@ export class ConfirmationFlow {
       } else if (!(error instanceof TelegramConfirmError)) {
         logger.warn("could not read confirmation presses", { code: errorCode(error) ?? null });
       }
+    } finally {
+      this.telegram.forgetOffset();
+    }
+  }
+
+  private async readPresses(seconds: number): Promise<void> {
+    if (!this.telegram) return;
+    for (const press of await this.telegram.presses(seconds, this.abort.signal)) {
+      const result = await this.press(press.data, press.userId, press.chatId);
+      if (result !== "not_ours") await this.telegram.acknowledge(press.callbackId, PRESS_TEXT[result]);
     }
   }
 
@@ -189,21 +213,21 @@ export class ConfirmationFlow {
     try {
       const key = await this.keyStillAllowed(confirmation);
       await this.service.run(id, `confirm:${confirmation.channel}`, (call) => this.reads(key, call, { fresh: true }), { paramsHash: confirmation.params_hash });
-      text = "Đã làm xong.";
+      text = outcomeText({ status: "done", error: null, result: null });
     } catch (error) {
       if (error instanceof ActionFailedError) {
-        text = error.unknown ? "Chưa rõ kết quả. Mở Zalo xem trước khi làm lại." : "Zalo không nhận, chưa làm được.";
+        text = outcomeText(error.item);
       } else if (error instanceof ActionStateError) {
         text = "Yêu cầu đã bị rút, không chạy.";
       } else {
         const reason = notRun(error);
         // Còn `waiting_confirm` nghĩa là chưa gọi Zalo: trả về nháp để app xin lại. Không còn thì không dám nói là chưa chạy.
         const back = await this.pool.query("UPDATE zalo_actions SET status = 'draft', error = $2 WHERE id = $1 AND status = 'waiting_confirm' RETURNING id", [id, reason.code]);
-        text = back.rows.length > 0 ? `Chưa chạy: ${reason.text}. Không có gì thay đổi trên Zalo.` : "Chưa rõ kết quả. Mở Zalo xem trước khi làm lại.";
+        text = back.rows.length > 0 ? `Chưa chạy: ${reason.text}. Không có gì thay đổi trên Zalo.` : UNKNOWN_TEXT;
         logger.warn("confirmed action did not run", { id, code: reason.code, name: error instanceof Error ? error.name : null });
       }
     }
-    await this.settle(confirmation, text);
+    await saveOutcome(this.pool, confirmation.id, text);
   }
 
   /** Key xin việc có thể đã bị thu hồi, hay cuộc chat ra khỏi phạm vi, trong lúc chờ. */
@@ -218,11 +242,17 @@ export class ConfirmationFlow {
     return key;
   }
 
-  private async settle(confirmation: Confirmation, text: string): Promise<void> {
-    if (!this.telegram || confirmation.channel !== "telegram") return;
+  /** Đổi tin của mọi yêu cầu đã ngã ngũ thành kết quả, kể cả yêu cầu dở dang từ lần chạy trước. Không ném. */
+  private async settleEnded(): Promise<void> {
+    if (!this.telegram) return;
     try {
-      const messageId = confirmation.message_id ?? await messageIdOf(this.pool, confirmation.id);
-      if (messageId !== null) await this.telegram.settle(messageId, `${confirmation.summary}\n\n${text}`);
+      for (const ended of await takeEnded(this.pool)) {
+        const text = ended.confirmation_status === "declined" ? "Đã bỏ, không chạy."
+          : ended.confirmation_status === "expired" ? "Đã hết hạn, không chạy."
+          : ended.confirmation_status === "cancelled" ? "App đã rút yêu cầu, không chạy."
+          : ended.outcome ?? outcomeText(ended);
+        await this.telegram.settle(ended.message_id, `${ended.summary}\n\n${text}`);
+      }
     } catch (error) {
       logger.warn("could not update the confirmation message", { code: errorCode(error) ?? null });
     }

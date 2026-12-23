@@ -2,6 +2,7 @@
 -- Xác nhận việc nặng (spec 2026-12-23 xác nhận việc nặng): app xin chạy, chủ tài khoản đồng ý ở kênh riêng, gateway mới gọi Zalo.
 -- `nonce_hash`: băm của mã dùng một lần nằm trong nút Telegram; mã gốc không lưu. Kênh `cli` không có mã: ai vào được database mới gõ được lệnh.
 -- `params_hash`: băm nội dung thao tác lúc xin, so lại lúc chạy. `summary`: đúng câu chủ tài khoản đã đọc.
+-- `outcome`: câu báo kết quả; `settled_at`: lúc tin Telegram được đổi thành kết quả (gateway sập giữa chừng thì lượt dọn sau làm nốt).
 
 ALTER TABLE api_keys ADD COLUMN can_manage boolean NOT NULL DEFAULT false;
 
@@ -23,6 +24,8 @@ CREATE TABLE action_confirmations (
   expires_at timestamptz NOT NULL,
   answered_at timestamptz,
   used_at timestamptz,
+  outcome text,
+  settled_at timestamptz,
   CHECK ((channel = 'telegram') = (nonce_hash IS NOT NULL))
 );
 

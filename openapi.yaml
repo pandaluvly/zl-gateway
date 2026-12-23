@@ -1011,8 +1011,8 @@ paths:
       summary: Chuyển một lượt bấm nút xác nhận từ Telegram về gateway
       description: |
         Dùng khi app khác đang đọc bot Telegram (`CONFIRM_TELEGRAM_RECEIVE=relay`; không thì 409 `confirm_off`). Cần quyền `manage`.
-        Chuyển nguyên `callback_data`, mã người bấm và mã chat từ `callback_query`. Mã dùng một lần chỉ nằm trong nút gateway đã gửi,
-        nên app không tự đồng ý thay được. Người bấm không phải chủ tài khoản thì không đổi gì.
+        Chuyển nguyên `id`, `data`, mã người bấm và mã chat từ `callback_query`. Gateway tự gọi `answerCallbackQuery` với `id` đó:
+        Telegram không nhận thì coi là lượt bấm giả (`unverified`), không đổi gì. Người bấm không phải chủ tài khoản cũng không đổi gì.
       requestBody:
         required: true
         content:
@@ -1021,7 +1021,7 @@ paths:
               $ref: "#/components/schemas/ConfirmationPress"
       responses:
         "200":
-          description: Gateway đã nhận lượt bấm. Hiện `message` cho người bấm (answerCallbackQuery).
+          description: Gateway đã xét lượt bấm và đã trả lời người bấm. App không gọi answerCallbackQuery nữa.
           content:
             application/json:
               schema:
@@ -1030,7 +1030,7 @@ paths:
                 properties:
                   result:
                     type: string
-                    enum: [accepted, declined, expired, not_owner, not_ours]
+                    enum: [accepted, declined, expired, not_owner, not_ours, unverified]
                     description: "`expired`: hết hạn, đã trả lời, hoặc không có. `not_ours`: nút không phải của gateway, app tự xử lý."
                   message: { type: string }
         "400": { $ref: "#/components/responses/BadRequest" }
@@ -2178,8 +2178,9 @@ components:
     ConfirmationPress:
       type: object
       additionalProperties: false
-      required: [callback_data, user_id, chat_id]
+      required: [callback_query_id, callback_data, user_id, chat_id]
       properties:
+        callback_query_id: { type: string, minLength: 1, maxLength: 64 }
         callback_data: { type: string, minLength: 1, maxLength: 64 }
         user_id: { type: string, pattern: '^\d{1,20}$' }
         chat_id: { type: string, pattern: '^-?\d{1,20}$' }

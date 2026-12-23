@@ -282,12 +282,14 @@ Telegram chỉ cho một nơi đọc nút bấm của mỗi bot. Mặc định g
 2. Gọi `POST /v1/confirmations` bằng key có `--manage`:
 
 ```json
-{"callback_data": "<callback_query.data>", "user_id": "<callback_query.from.id>", "chat_id": "<callback_query.message.chat.id>"}
+{"callback_query_id": "<callback_query.id>", "callback_data": "<callback_query.data>", "user_id": "<callback_query.from.id>", "chat_id": "<callback_query.message.chat.id>"}
 ```
 
-3. Lấy `message` trong câu trả lời, hiện cho người bấm bằng `answerCallbackQuery`. Gateway tự sửa tin thành kết quả.
+3. Không gọi `answerCallbackQuery` cho nút này. Gateway tự gọi để kiểm lượt bấm có thật, rồi tự sửa tin thành kết quả.
 
-App phải chuyển đúng mã người bấm mà Telegram đưa, không tự điền. Đừng ghi `callback_data` vào log hay đưa cho mô hình AI đọc, vì trong đó có mã đồng ý dùng một lần.
+App phải chuyển đúng mã người bấm mà Telegram đưa, không tự điền: gateway tin app ở chỗ này. Ai chiếm được cả app đang đọc bot lẫn key có `--manage` thì đồng ý thay bạn được. Đừng ghi `callback_query_id` và `callback_data` vào log hay đưa cho mô hình AI đọc.
+
+Đừng để `poll` khi bot đã có app khác đọc: hai bên giành nhau, app kia có thể mất tin. Chế độ `poll` cũng làm bot chỉ còn nhận lượt bấm nút, app nào đọc sau phải tự khai lại `allowed_updates`.
 
 ## Câu trả lời tự động
 

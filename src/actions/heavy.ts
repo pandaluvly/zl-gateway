@@ -23,13 +23,31 @@ export const oneLine = (value: string, max = 100): string => {
 
 export function summarize(item: { id: string; action: HeavyActionName; params: Record<string, unknown>; thread_id: string | null; thread_name: string | null; thread_type: string | null }, keyName: string, minutes: number): string {
   const { describe, irreversible } = HEAVY[item.action];
-  const place = item.thread_id === null ? "cả tài khoản" : `${item.thread_type === "group" ? "nhóm" : "chat với"} “${oneLine(item.thread_name ?? item.thread_id)}”`;
+  return confirmText({ id: item.id, lines: describe(item.params), irreversible, thread: item.thread_id === null ? null : { id: item.thread_id, name: item.thread_name, type: item.thread_type }, keyName, minutes });
+}
+
+const MAX_DESCRIPTION = 3000;
+
+/** Mỗi dòng mô tả đều được làm sạch ở đây. Mô tả dài thì chỉ cắt mô tả: nơi, app xin và "không hoàn tác được" luôn còn. */
+export function confirmText(input: Readonly<{ id: string; lines: readonly string[]; irreversible: boolean; thread: Readonly<{ id: string; name: string | null; type: string | null }> | null; keyName: string; minutes: number }>): string {
+  const lines: string[] = [];
+  let used = 0;
+  let cut = false;
+  for (const line of input.lines.map((item) => oneLine(item, MAX_DESCRIPTION))) {
+    if (used + line.length > MAX_DESCRIPTION) { cut = true; break; }
+    lines.push(line);
+    used += line.length + 1;
+  }
+  const { thread } = input;
+  // Hai nhóm có thể trùng tên: kèm đuôi mã để phân biệt.
+  const place = thread === null ? "cả tài khoản" : `${thread.type === "group" ? "nhóm" : "chat với"} “${oneLine(thread.name ?? "không tên")}” (mã …${oneLine(thread.id).slice(-6)})`;
   return [
-    `Cần xác nhận việc số ${item.id}`,
-    ...describe(item.params),
+    `Cần xác nhận việc số ${input.id}`,
+    ...lines,
+    ...(cut ? ["(Nội dung dài, phần còn lại không hiện ở đây.)"] : []),
     `Nơi: ${place}`,
-    `App xin: ${oneLine(keyName)}`,
-    ...(irreversible ? ["Không hoàn tác được."] : []),
-    `Hết hạn sau ${minutes} phút.`,
-  ].join("\n").slice(0, 3500);
+    `App xin: ${oneLine(input.keyName)}`,
+    ...(input.irreversible ? ["Không hoàn tác được."] : []),
+    `Hết hạn sau ${input.minutes} phút.`,
+  ].join("\n");
 }

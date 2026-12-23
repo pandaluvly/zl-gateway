@@ -4,16 +4,10 @@ import { createInterface } from "node:readline/promises";
 import type { Pool } from "pg";
 import { loadConfig } from "../config.js";
 import { createPool } from "../db/pool.js";
+import { outcomeText } from "./outcome.js";
 import { answerConfirmation, pendingConfirmations } from "./store.js";
 
 type Io = Readonly<{ print: (line: string) => void; ask: (question: string) => Promise<string>; sleep: (ms: number) => Promise<void> }>;
-
-const OUTCOME: Readonly<Record<string, string>> = {
-  done: "Đã làm xong.",
-  draft: "Chưa chạy, không có gì thay đổi trên Zalo. App có thể xin lại.",
-  rejected: "Không chạy: yêu cầu đã bị rút hoặc hết hạn.",
-};
-const UNKNOWN = ["timeout_unknown", "network", "labels_mismatch", "labels_unverified", "interrupted_unknown"];
 
 /** Trả mã thoát. */
 export async function confirmInTerminal(pool: Pool, actionId: string | undefined, io: Io): Promise<number> {
@@ -34,7 +28,7 @@ export async function confirmInTerminal(pool: Pool, actionId: string | undefined
     io.print("Chưa trả lời gì, việc vẫn đang chờ.");
     return 1;
   }
-  if (!await answerConfirmation(pool, { actionId }, typed === "dong y")) {
+  if (!await answerConfirmation(pool, { confirmationId: item.id }, typed === "dong y")) {
     io.print("Yêu cầu vừa hết hạn hoặc đã được trả lời.");
     return 1;
   }
@@ -45,10 +39,9 @@ export async function confirmInTerminal(pool: Pool, actionId: string | undefined
   io.print("Đã đồng ý, đợi gateway chạy.");
   for (let waited = 0; waited < 60; waited += 1) {
     await io.sleep(1000);
-    const row = (await pool.query<{ status: string; error: string | null }>("SELECT status, error FROM zalo_actions WHERE id = $1", [actionId])).rows[0];
+    const row = (await pool.query<{ status: string; error: string | null; result: unknown }>("SELECT status, error, result FROM zalo_actions WHERE id = $1", [actionId])).rows[0];
     if (!row || row.status === "waiting_confirm" || row.status === "approved") continue;
-    if (row.status === "failed") io.print(UNKNOWN.includes(row.error ?? "") ? "Chưa rõ kết quả. Mở Zalo xem trước khi làm lại." : `Zalo không nhận, chưa làm được (${row.error ?? "?"}).`);
-    else io.print(`${OUTCOME[row.status] ?? row.status}${row.status === "draft" && row.error ? ` Lý do: ${row.error}.` : ""}`);
+    io.print(`${outcomeText(row)}${row.status !== "done" && row.error ? ` Mã: ${row.error}.` : ""}`);
     return row.status === "done" ? 0 : 1;
   }
   io.print("Gateway chưa chạy xong. Nếu gateway đang tắt thì việc này sẽ hết hạn và không chạy.");

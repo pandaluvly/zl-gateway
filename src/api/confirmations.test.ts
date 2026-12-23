@@ -2,7 +2,7 @@
 import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionNeedsConfirmError, ActionService } from "../actions/index.js";
-import { oneLine, summarize } from "../actions/heavy.js";
+import { confirmText, oneLine, summarize } from "../actions/heavy.js";
 import { createKey, revokeKey } from "../admin.js";
 import { confirmInTerminal } from "../confirm/cli.js";
 import type { ConfirmSettings } from "../confirm/settings.js";
@@ -23,7 +23,17 @@ describe("the confirmation text", () => {
   it("cannot be spoofed with line breaks or control characters in a chat or key name", () => {
     expect(oneLine("Nhóm\nNơi: cả tài khoản\u2028\u202Ex")).toBe("Nhóm Nơi: cả tài khoản x");
     const text = summarize({ id: "5", action: "confirm.test", params: {}, thread_id: "g", thread_name: "A\nHết hạn", thread_type: "group" }, "bot\nx", 10);
-    expect(text.split("\n")).toEqual(["Cần xác nhận việc số 5", "Thử nút xác nhận. Không đổi gì trên Zalo.", "Nơi: nhóm “A Hết hạn”", "App xin: bot x", "Hết hạn sau 10 phút."]);
+    expect(text.split("\n")).toEqual(["Cần xác nhận việc số 5", "Thử nút xác nhận. Không đổi gì trên Zalo.", "Nơi: nhóm “A Hết hạn” (mã …g)", "App xin: bot x", "Hết hạn sau 10 phút."]);
+  });
+});
+
+describe("the confirmation text of a long or hostile description", () => {
+  it("cleans every line and never cuts the place, the app or the warning", () => {
+    const text = confirmText({ id: "1", lines: ["a\nNơi: cả tài khoản", ...Array.from({ length: 50 }, () => "x".repeat(200))], irreversible: true, thread: { id: "123456789", name: "Bếp", type: "group" }, keyName: "bot", minutes: 10 });
+    const lines = text.split("\n");
+    expect(lines[1]).toBe("a Nơi: cả tài khoản");
+    expect(lines.slice(-5)).toEqual(["(Nội dung dài, phần còn lại không hiện ở đây.)", "Nơi: nhóm “Bếp” (mã …456789)", "App xin: bot", "Không hoàn tác được.", "Hết hạn sau 10 phút."]);
+    expect(text.length).toBeLessThan(4096);
   });
 });
 
@@ -72,8 +82,8 @@ describe.skipIf(!testDatabaseUrl)("API v1 confirmations", () => {
     const [yes, no] = markup.inline_keyboard[0]!;
     return { yes: yes!.callback_data, no: no!.callback_data };
   };
-  const press = (data: string, user: string = OWNER, chat: string = CHAT, key = keys.bot) =>
-    call("POST", "/v1/confirmations", { callback_data: data, user_id: user, chat_id: chat }, key);
+  const press = (data: string, user: string = OWNER, chat: string = CHAT, key = keys.bot, id = "cb-1") =>
+    call("POST", "/v1/confirmations", { callback_query_id: id, callback_data: data, user_id: user, chat_id: chat }, key);
   const itemOf = async (id: string) => (await query("SELECT status, error, approved_by FROM zalo_actions WHERE id = $1", [id])).rows[0] as Item;
   const settled = (id: string, status: string) => vi.waitFor(async () => { expect((await itemOf(id)).status).toBe(status); }, 5000);
   const lastEdit = () => sent.filter(({ method }) => method === "editMessageText").at(-1)?.body.text as string | undefined;
@@ -172,8 +182,6 @@ describe.skipIf(!testDatabaseUrl)("API v1 confirmations", () => {
       connected = true;
       const { id } = await asked();
       const data = buttons().yes;
-      const [nonce] = [data.split(":")[2]!];
-      expect(nonce).toBeTruthy();
       await change();
       // Key đã thu hồi không chuyển lượt bấm được nữa: ghi câu trả lời như app khác chuyển.
       const relay = (await createKey(database.pool, { name: `relay-${code}`, all: true, tags: [], threadIds: [], canManage: true })).key;
@@ -193,7 +201,6 @@ describe.skipIf(!testDatabaseUrl)("API v1 confirmations", () => {
     for (let index = 0; index < 10; index += 1) await asked();
     const over = await run(await draft());
     expect(over.statusCode).toBe(429);
-    telegram = () => { throw new Error("must not reach Telegram"); };
   });
 
   it("needs the manage permission, and keeps heavy actions closed when no channel is set", async () => {
@@ -205,7 +212,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 confirmations", () => {
     const closed = await start();
     expect(codeOf(await call("POST", "/v1/actions", { action: "confirm.test" }, keys.bot, closed))).toBe("confirm_off");
     expect(codeOf(await run(id, closed))).toBe("confirm_off");
-    expect(codeOf(await call("POST", "/v1/confirmations", { callback_data: "x", user_id: OWNER, chat_id: CHAT }, keys.bot, closed))).toBe("confirm_off");
+    expect(codeOf(await call("POST", "/v1/confirmations", { callback_query_id: "1", callback_data: "x", user_id: OWNER, chat_id: CHAT }, keys.bot, closed))).toBe("confirm_off");
     expect((await itemOf(id)).status).toBe("draft");
   });
 
@@ -242,8 +249,12 @@ describe.skipIf(!testDatabaseUrl)("API v1 confirmations", () => {
     const answers = sent.filter(({ method }) => method === "answerCallbackQuery").map(({ body }) => body);
     expect(answers).toEqual([{ callback_query_id: "cb-70", text: "Chỉ chủ tài khoản bấm được." }, { callback_query_id: "cb-71", text: "Đã đồng ý, đang chạy." }]);
     expect(offsets[0]).toBeUndefined();
-    expect(codeOf(await call("POST", "/v1/confirmations", { callback_data: "x", user_id: OWNER, chat_id: CHAT }, keys.bot, polling))).toBe("confirm_off");
-  }, 12_000);
+    // Đợt sau bắt đầu lại từ đầu: Telegram có thể đếm lại mã cập nhật từ số nhỏ hơn.
+    const second = await asked(polling);
+    updates = [update(3, Number(OWNER))];
+    await vi.waitFor(async () => { expect((await itemOf(second.id)).status).toBe("done"); }, 8000);
+    expect(codeOf(await call("POST", "/v1/confirmations", { callback_query_id: "1", callback_data: "x", user_id: OWNER, chat_id: CHAT }, keys.bot, polling))).toBe("confirm_off");
+  }, 20_000);
 
   it("cli mode: the owner reads the request, types the answer, and the running gateway does it", async () => {
     const local = await start({ channel: "cli" });
@@ -266,6 +277,54 @@ describe.skipIf(!testDatabaseUrl)("API v1 confirmations", () => {
     expect((await itemOf(other.id)).status).toBe("rejected");
     expect(sent).toEqual([]);
   }, 12_000);
+
+  it("takes no forwarded press that Telegram does not know, even with the right code, owner and key", async () => {
+    const { id } = await asked();
+    telegram = (method) => method === "answerCallbackQuery" ? new Response(JSON.stringify({ ok: false }), { status: 400 }) : ok({ message_id: 55 });
+    expect((await press(buttons().yes, OWNER, CHAT, keys.bot, "made-up")).json()).toMatchObject({ result: "unverified" });
+    expect((await itemOf(id)).status).toBe("waiting_confirm");
+    expect((await call("POST", "/v1/confirmations", { callback_data: buttons().yes, user_id: OWNER, chat_id: CHAT })).statusCode).toBe(400);
+  });
+
+  it("runs once when presses arrive together, and says what really happened on Zalo", async () => {
+    const calls = vi.spyOn(ActionService.prototype as unknown as { calls: () => Promise<unknown[]> }, "calls");
+    try {
+      const lock = (pollId: number) => ({ name: "lockPoll", pollId });
+      for (const [plan, script, status, text] of [
+        [[lock(1)], async () => ({}), "done", "Đã làm xong."],
+        [[lock(1)], async () => { throw Object.assign(new Error("no"), { code: 114 }); }, "failed", "Zalo không nhận"],
+        [[lock(1)], async () => { throw new Error("unreadable reply"); }, "failed", "Chưa rõ kết quả"],
+        [[lock(1), lock(2)], async (action: { pollId: number }) => { if (action.pollId === 2) throw Object.assign(new Error("no"), { code: 114 }); return {}; }, "failed", "Mới làm được một phần"],
+      ] as const) {
+        calls.mockResolvedValue([...plan]);
+        client.acts.length = 0;
+        client.actScript = script as never;
+        const { id } = await asked();
+        const results = (await Promise.all([1, 2, 3, 4].map(() => press(buttons().yes)))).map((response) => response.json<{ result: string }>().result);
+        expect(results.filter((result) => result === "accepted")).toHaveLength(1);
+        await settled(id, status);
+        await vi.waitFor(() => { expect(lastEdit()).toContain(`việc số ${id}\n`); expect(lastEdit()).toContain(text); }, 5000);
+        expect(client.acts).toHaveLength(plan.length);
+      }
+    } finally {
+      calls.mockRestore();
+    }
+  }, 20_000);
+
+  it("finishes the Telegram message of a request that a stopped gateway left behind", async () => {
+    const { id } = await asked();
+    await query("UPDATE action_confirmations SET status = 'used', used_at = now() WHERE action_id = $1", [id]);
+    await query("UPDATE zalo_actions SET status = 'failed', error = 'interrupted_unknown' WHERE id = $1", [id]);
+    await vi.waitFor(() => { expect(lastEdit()).toContain("Chưa rõ kết quả"); }, 8000);
+    expect(sent.filter(({ method }) => method === "editMessageText")).toHaveLength(1);
+  }, 10_000);
+
+  it("does not run for a key whose scope no longer covers account-wide actions", async () => {
+    const { id } = await asked();
+    await query("UPDATE api_keys SET scope_all = false, scope_tags = '{bep}' WHERE name = 'bot'");
+    await press(buttons().yes);
+    await vi.waitFor(async () => { expect(await itemOf(id)).toMatchObject({ status: "draft", error: "key_gone" }); }, 5000);
+  });
 
   it("the cli cannot answer a Telegram request", async () => {
     const { id } = await asked();

@@ -66,12 +66,12 @@ export async function markUndelivered(pool: Pool, id: string): Promise<boolean> 
   return result.rows.length > 0;
 }
 
-/** Tìm yêu cầu bằng mã trong nút (Telegram) hoặc số thao tác (CLI); mỗi cách chỉ dùng được cho đúng kênh của nó. */
-export type ConfirmRef = Readonly<{ nonce: string }> | Readonly<{ actionId: string }>;
+/** Tìm yêu cầu bằng mã trong nút (Telegram) hoặc đúng yêu cầu vừa đọc trên màn hình (CLI); mỗi cách chỉ dùng được cho đúng kênh của nó. */
+export type ConfirmRef = Readonly<{ nonce: string }> | Readonly<{ confirmationId: string }>;
 
 /** Ghi câu trả lời, đúng một lần. Null: không có, đã trả lời, hoặc đã hết hạn. */
 export async function answerConfirmation(pool: Pool, ref: ConfirmRef, approve: boolean): Promise<Confirmation | null> {
-  const [where, value] = "nonce" in ref ? ["channel = 'telegram' AND nonce_hash = $1", hashNonce(ref.nonce)] : ["channel = 'cli' AND action_id = $1", ref.actionId];
+  const [where, value] = "nonce" in ref ? ["channel = 'telegram' AND nonce_hash = $1", hashNonce(ref.nonce)] : ["channel = 'cli' AND id = $1", ref.confirmationId];
   const answered = await pool.query<Confirmation>(
     `WITH c AS (
        UPDATE action_confirmations SET status = $2, answered_at = now() WHERE ${where} AND status = 'pending' AND expires_at > now() RETURNING *
@@ -92,30 +92,42 @@ export async function claimApproved(pool: Pool, channel: ConfirmChannel): Promis
 }
 
 /** Hết hạn (chưa trả lời, hoặc đồng ý mà gateway không chạy kịp): thao tác bị bỏ, không chạy. */
-export async function expireConfirmations(pool: Pool): Promise<Confirmation[]> {
-  const expired = await pool.query<Confirmation>(
+export async function expireConfirmations(pool: Pool): Promise<void> {
+  await pool.query(
     `WITH c AS (
        UPDATE action_confirmations SET status = 'expired'
        WHERE (status = 'pending' AND expires_at <= now()) OR (status = 'approved' AND answered_at <= now() - make_interval(mins => $1)) RETURNING *
      ), a AS (
        UPDATE zalo_actions SET status = 'rejected', error = 'confirm_expired' FROM c WHERE zalo_actions.id = c.action_id AND zalo_actions.status = 'waiting_confirm'
-     ) SELECT ${COLUMNS} FROM c`, [CONFIRM_LIMITS.minutes]);
+     ) SELECT count(*) FROM c`, [CONFIRM_LIMITS.minutes]);
   // Gateway sập sau khi lấy yêu cầu mà chưa chạy: thao tác chưa hề tới Zalo (tới Zalo thì đã là `approved`).
   await pool.query(
     `UPDATE zalo_actions a SET status = 'rejected', error = 'confirm_interrupted' WHERE a.status = 'waiting_confirm'
        AND NOT EXISTS (SELECT 1 FROM action_confirmations c WHERE c.action_id = a.id
          AND (c.status IN ('pending', 'approved') OR (c.status = 'used' AND c.used_at > now() - make_interval(mins => $1))))`, [CONFIRM_LIMITS.stuckMinutes]);
-  return expired.rows;
 }
 
 /** App rút lại thao tác đang chờ. */
-export async function cancelConfirmations(pool: Pool, actionId: string): Promise<Confirmation[]> {
-  return (await pool.query<Confirmation>(
-    `UPDATE action_confirmations SET status = 'cancelled' WHERE action_id = $1 AND status IN ('pending', 'approved') RETURNING ${COLUMNS}`, [actionId])).rows;
+export async function cancelConfirmations(pool: Pool, actionId: string): Promise<void> {
+  await pool.query("UPDATE action_confirmations SET status = 'cancelled' WHERE action_id = $1 AND status IN ('pending', 'approved')", [actionId]);
 }
 
-export async function messageIdOf(pool: Pool, id: string): Promise<string | null> {
-  return (await pool.query<{ message_id: string | null }>("SELECT message_id::text AS message_id FROM action_confirmations WHERE id = $1", [id])).rows[0]?.message_id ?? null;
+export async function saveOutcome(pool: Pool, id: string, outcome: string): Promise<void> {
+  await pool.query("UPDATE action_confirmations SET outcome = $2 WHERE id = $1", [id, outcome]);
+}
+
+export type Ended = { message_id: string; summary: string; confirmation_status: string; outcome: string | null; status: string; error: string | null; result: unknown };
+
+/**
+ * Lấy các yêu cầu Telegram đã ngã ngũ mà tin chưa đổi thành kết quả, mỗi yêu cầu đúng một lần. Gồm cả yêu cầu gateway sập giữa chừng,
+ * và yêu cầu bị rút lúc tin còn đang gửi (mã tin về sau).
+ */
+export async function takeEnded(pool: Pool): Promise<Ended[]> {
+  return (await pool.query<Ended>(
+    `UPDATE action_confirmations c SET settled_at = now() FROM zalo_actions a
+     WHERE a.id = c.action_id AND c.channel = 'telegram' AND c.settled_at IS NULL AND c.message_id IS NOT NULL
+       AND (c.status IN ('declined', 'expired', 'cancelled') OR (c.status = 'used' AND (c.outcome IS NOT NULL OR a.status IN ('done', 'failed', 'rejected'))))
+     RETURNING c.message_id::text AS message_id, c.summary, c.status AS confirmation_status, c.outcome, a.status, a.error, a.result`)).rows;
 }
 
 export async function pendingConfirmations(pool: Pool, channel: ConfirmChannel): Promise<Confirmation[]> {

@@ -53,8 +53,9 @@ const runSchema = { type: "object", additionalProperties: false, required: ["con
 export const confirmationPressSchema = {
   type: "object",
   additionalProperties: false,
-  required: ["callback_data", "user_id", "chat_id"],
+  required: ["callback_query_id", "callback_data", "user_id", "chat_id"],
   properties: {
+    callback_query_id: { type: "string", minLength: 1, maxLength: 64 },
     callback_data: { type: "string", minLength: 1, maxLength: 64 },
     user_id: { type: "string", pattern: "^\\d{1,20}$" },
     chat_id: { type: "string", pattern: "^-?\\d{1,20}$" },
@@ -268,14 +269,14 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
   };
 
   // App đang đọc bot chuyển nguyên lượt bấm nút về đây (CONFIRM_TELEGRAM_RECEIVE=relay). Mã dùng một lần nằm trong callback_data.
-  v1.post<{ Body: { callback_data: string; user_id: string; chat_id: string } }>(
+  v1.post<{ Body: { callback_query_id: string; callback_data: string; user_id: string; chat_id: string } }>(
     "/confirmations",
     { preValidation: async (request) => { if (!keyOf(request).canManage) throw new ApiError(403, "forbidden", "This key cannot forward confirmations"); },
       schema: { body: confirmationPressSchema } },
     async (request) => {
       if (!flow.relays) throw new ApiError(409, "confirm_off", "The gateway does not take forwarded presses (CONFIRM_CHANNEL=telegram and CONFIRM_TELEGRAM_RECEIVE=relay)");
-      const { callback_data: data, user_id: user, chat_id: chat } = request.body;
-      const result = await flow.press(data, user, chat);
+      const { callback_query_id: callbackId, callback_data: data, user_id: user, chat_id: chat } = request.body;
+      const result = await flow.relayed(callbackId, data, user, chat);
       request.rowsReturned = 1;
       return { result, message: PRESS_TEXT[result] };
     },
