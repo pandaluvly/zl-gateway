@@ -245,4 +245,53 @@ Luật chạy:
 - Hết 20 giây hay đứt mạng giữa chừng: 502 `result_unknown`. Zalo có thể đã làm rồi, nên phải mở Zalo xem trước khi tạo lại.
 - Nhãn: Zalo chỉ cho ghi đè cả bộ nhãn. Gateway lưu bản cũ 30 ngày, đổi đúng một chỗ, rồi đọc lại để so. Lệch thì báo 502 `result_unknown`, không tự ghi lần nữa. Lần đổi trước còn treo ở Zalo thì báo 503 `labels_busy`, đợi rồi chạy lại. Đừng sửa nhãn trên điện thoại đúng lúc đang chạy.
 
+## Việc nặng: chủ tài khoản phải đồng ý
+
+Việc nặng là việc khó sửa lại hoặc ảnh hưởng nhiều người. App chỉ xin được, còn chủ tài khoản đồng ý ở một chỗ riêng mà app không giả được. Hiện có một việc để thử: `confirm.test`, không đổi gì trên Zalo.
+
+Chọn cách đồng ý bằng `CONFIRM_CHANNEL`:
+
+| Giá trị | Cách đồng ý |
+|---|---|
+| `off` (mặc định) | không có, mọi việc nặng bị từ chối |
+| `cli` | gõ `node dist/cli.js confirm` trong container để xem việc đang chờ, rồi `node dist/cli.js confirm <số việc>` để trả lời |
+| `telegram` | bấm **Đồng ý** hoặc **Bỏ** trên tin của bot (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) |
+
+Chat với bot là nhóm thì phải đặt thêm `TELEGRAM_OWNER_ID` là mã Telegram của bạn. Người khác trong nhóm bấm thì không có gì xảy ra.
+
+Thử một lượt, với key có `--manage` và gateway đặt `SEND_MODE=approve`:
+
+```bash
+curl -s -H "Authorization: Bearer $ZG_KEY" -H 'content-type: application/json' -d '{"action": "confirm.test"}' http://zl-gateway:8790/v1/actions
+curl -s -H "Authorization: Bearer $ZG_KEY" -H 'content-type: application/json' -d '{"confirm": true}' http://zl-gateway:8790/v1/actions/<id>/run
+# Trả 202, status là waiting_confirm. Đồng ý xong thì xem kết quả:
+curl -s -H "Authorization: Bearer $ZG_KEY" http://zl-gateway:8790/v1/actions/<id>
+```
+
+Luật chạy:
+- Yêu cầu hết hạn sau 10 phút. Tối đa 10 yêu cầu mỗi 24 giờ.
+- Đồng ý xong, gateway kiểm lại key, phạm vi, nội dung và kết nối Zalo rồi chạy đúng một lần. Kiểm không qua thì thao tác quay về nháp, trường `error` ghi lý do.
+- Bấm Bỏ, hết hạn, hoặc app rút lại bằng `reject` thì thao tác thành `rejected`.
+- Nội dung quá dài để hiện hết trong một tin thì báo 409 `too_long_to_confirm`, vì bạn phải đọc được hết thứ mình đồng ý.
+- Telegram không nhận được yêu cầu thì báo 503 `confirm_unavailable`. Gateway không tự chuyển sang cách khác.
+
+### Bot đang có app khác đọc
+
+Telegram chỉ cho một nơi đọc nút bấm của mỗi bot. Mặc định gateway tự đọc (`CONFIRM_TELEGRAM_RECEIVE=poll`). Bot đã có app khác đọc thì đặt `CONFIRM_TELEGRAM_RECEIVE=relay`. Gateway vẫn tự gửi tin có nút, còn app đó chuyển lượt bấm về:
+
+1. Nhận `callback_query` có `data` bắt đầu bằng `zg:`.
+2. Gọi `POST /v1/confirmations` bằng key có `--manage`:
+
+```json
+{"callback_query_id": "<callback_query.id>", "callback_data": "<callback_query.data>", "user_id": "<callback_query.from.id>", "chat_id": "<callback_query.message.chat.id>"}
+```
+
+3. Không gọi `answerCallbackQuery` cho nút này. Gateway tự gọi để kiểm lượt bấm có thật, rồi tự sửa tin thành kết quả.
+
+App phải chuyển đúng mã người bấm mà Telegram đưa, không tự điền: gateway tin app ở chỗ này. Ai chiếm được cả app đang đọc bot lẫn key có `--manage` thì đồng ý thay bạn được. Đừng ghi `callback_data` của nút `zg:` hay mã lượt bấm (`callback_query.id`) của **bất kỳ** nút nào trên bot này vào log, và đừng đưa cho mô hình AI đọc.
+
+Đừng để `poll` khi bot đã có app khác đọc: hai bên giành nhau, app kia có thể mất tin. Chế độ `poll` cũng làm bot chỉ còn nhận lượt bấm nút, app nào đọc sau phải tự khai lại `allowed_updates`.
+
+## Câu trả lời tự động
+
 Chưa mở: tạo, sửa câu trả lời tự động (Zalo tự nhắn khách mà không qua duyệt từng tin). Xem danh sách đang có ở `GET /v1/auto-replies`.

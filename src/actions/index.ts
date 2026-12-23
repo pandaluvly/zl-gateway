@@ -7,11 +7,13 @@ import { logger } from "../logger.js";
 import { resolvePoll } from "../api/messageFile.js";
 import type { ZaloActionCall, ZaloClient, ZaloThreadKind } from "../zalo/client.js";
 import { hasRecentIncoming } from "../recentIncoming.js";
+import { PARAMS_HASH_SQL } from "../confirm/store.js";
 import { isLabelAction, isOutward, MUTE_DURATIONS, REACTION_ICONS, REMINDER_REPEAT, type ActionName } from "./catalog.js";
+import { isHeavy } from "./heavy.js";
 import { parseLabels, sameLabels, type LabelSet } from "./labels.js";
 import { lookUpTarget, needsLookup, sameTarget, type LookupResult, type StoredTarget, type ZaloLookup } from "./lookup.js";
 
-export type ActionStatus = "draft" | "approved" | "done" | "failed" | "rejected";
+export type ActionStatus = "draft" | "waiting_confirm" | "approved" | "done" | "failed" | "rejected";
 export type ActionItem = {
   id: string; thread_id: string | null; action: ActionName; params: Record<string, unknown>; status: ActionStatus;
   created_by: string | null; approved_by: string | null; approved_at: Date | null; done_at: Date | null;
@@ -58,6 +60,13 @@ class LabelCheckError extends Error {
   override readonly name = "LabelCheckError";
   constructor(readonly check: "labels_mismatch" | "labels_unverified") { super(check); }
 }
+/** Việc nặng mà gọi chạy thẳng, không qua xác nhận của chủ tài khoản. */
+export class ActionNeedsConfirmError extends Error {
+  override readonly name = "ActionNeedsConfirmError";
+  constructor() { super("This action runs only after the account owner confirms it"); }
+}
+/** Chủ tài khoản đã đồng ý đúng nội dung có băm này. Chỉ src/actions/confirm.ts tạo. */
+export type Confirmed = Readonly<{ paramsHash: string }>;
 export class ActionTooManyDraftsError extends Error {
   override readonly name = "ActionTooManyDraftsError";
   constructor() { super(`This key already has ${ACTION_LIMITS.openDrafts} draft actions; run or reject some first`); }
@@ -97,6 +106,12 @@ function storedResult(results: readonly unknown[]): string {
   } catch {
     return JSON.stringify({ unreadable: true });
   }
+}
+
+/** Đã có lệnh chạy xong rồi mới lỗi: phải để lại dấu, kể cả khi Zalo trả rỗng, để không ai hiểu nhầm là chưa làm gì. */
+function partialResult(results: readonly unknown[]): string {
+  const stored = storedResult(results);
+  return stored === "null" ? JSON.stringify({ completed_calls: results.length }) : stored;
 }
 
 const ms = (value: unknown): number => Date.parse(String(value));
@@ -140,13 +155,13 @@ export class ActionService {
    * Đọc lại từ Zalo thứ thao tác trỏ tới. Ở NGOÀI khoá vì hàng đợi đọc chậm (≥ 3 giây mỗi lần); tham số nháp không sửa được
    * nên kết quả vẫn đúng với dòng sẽ khoá sau đó.
    */
-  private async lookUpAgain(id: string, read: ZaloLookup): Promise<LookupResult | null> {
+  private async lookUpAgain(id: string, read: ZaloLookup, from: ActionStatus): Promise<LookupResult | null> {
     const found = await this.database.query<{ action: ActionName; params: Record<string, unknown>; target: unknown; thread_id: string | null; thread_type: ZaloThreadKind | null;
       msg_id: string | null; type: string | null; attachment: unknown; recalled_at: Date | null }>(
       `SELECT a.action, a.params, a.target, a.thread_id, t.type AS thread_type, m.msg_id, m.msg_type AS type, m.attachment, m.recalled_at
        FROM zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id
        LEFT JOIN messages m ON m.msg_id = a.params->>'poll_msg_id' AND m.thread_id = a.thread_id
-       WHERE a.id = $1 AND a.status = 'draft'`, [id]);
+       WHERE a.id = $1 AND a.status = $2`, [id, from]);
     const row = found.rows[0];
     if (!row) throw new ActionStateError(id, "run");
     if (!needsLookup(row.action)) return null;
@@ -160,7 +175,7 @@ export class ActionService {
   }
 
   async reject(id: string): Promise<ActionItem> {
-    const result = await this.database.query<ActionItem>(`UPDATE zalo_actions SET status='rejected' WHERE id=$1 AND status='draft' RETURNING ${RETURNING}`, [id]);
+    const result = await this.database.query<ActionItem>(`UPDATE zalo_actions SET status='rejected' WHERE id=$1 AND status IN ('draft', 'waiting_confirm') RETURNING ${RETURNING}`, [id]);
     if (!result.rows[0]) throw new ActionStateError(id, "reject");
     return result.rows[0];
   }
@@ -169,32 +184,36 @@ export class ActionService {
    * Chạy một thao tác, đúng một lần. Thứ tự: SEND_MODE → đọc lại từ Zalo (nhắc hẹn, ghi chú, poll) → khoá → còn `draft` → đọc lại thứ nó trỏ tới (trong khoá)
    * → có người nhắn trong 30 ngày (thao tác người khác thấy) → trần 30/10 phút và 200/ngày → có phiên Zalo → `approved` → gọi Zalo → `done` hoặc `failed`.
    */
-  async run(id: string, approvedBy: string, read: ZaloLookup): Promise<ActionItem> {
+  async run(id: string, approvedBy: string, read: ZaloLookup, confirmed: Confirmed | null = null): Promise<ActionItem> {
     const found = await this.database.query<{ action: ActionName }>("SELECT action FROM zalo_actions WHERE id = $1", [id]);
-    if (!found.rows[0] || !isLabelAction(found.rows[0].action)) return this.runNow(id, approvedBy, read);
+    if (found.rows[0] && isHeavy(found.rows[0].action) && !confirmed) throw new ActionNeedsConfirmError();
+    if (!found.rows[0] || !isLabelAction(found.rows[0].action)) return this.runNow(id, approvedBy, read, confirmed);
     const turn = this.labelQueue.then(() => {
       if (this.labelWrite) throw new ActionLabelsBusyError();
-      return this.runNow(id, approvedBy, read);
+      return this.runNow(id, approvedBy, read, confirmed);
     });
     this.labelQueue = turn.catch(() => undefined);
     return turn;
   }
 
-  private async runNow(id: string, approvedBy: string, read: ZaloLookup): Promise<ActionItem> {
+  private async runNow(id: string, approvedBy: string, read: ZaloLookup, confirmed: Confirmed | null): Promise<ActionItem> {
     if (readSendMode(this.environment) !== "approve") {
       logger.info("zalo action refused", { id, mode: readSendMode(this.environment) });
       throw new ActionDisabledError();
     }
-    const looked = await this.lookUpAgain(id, read);
+    const from: ActionStatus = confirmed ? "waiting_confirm" : "draft";
+    const looked = await this.lookUpAgain(id, read, from);
     const { item, client, calls } = await this.inTransaction(async (db) => {
       await db.query("SELECT pg_advisory_xact_lock(hashtext($1))", [RUN_LOCK]);
-      const found = await db.query<ActionItem & { thread_type: ZaloThreadKind | null; owner_uid: string | null }>(
-        `SELECT a.id::text AS id, a.thread_id, a.action, a.params, a.status, t.type AS thread_type, c.zalo_uid AS owner_uid
+      const found = await db.query<ActionItem & { thread_type: ZaloThreadKind | null; owner_uid: string | null; params_hash: string }>(
+        `SELECT a.id::text AS id, a.thread_id, a.action, a.params, a.status, t.type AS thread_type, c.zalo_uid AS owner_uid, ${PARAMS_HASH_SQL} AS params_hash
          FROM zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id LEFT JOIN accounts c ON c.id = t.account_id WHERE a.id = $1 FOR UPDATE OF a`,
         [id],
       );
       const row = found.rows[0];
-      if (!row || row.status !== "draft") throw new ActionStateError(id, "run");
+      if (!row || row.status !== from) throw new ActionStateError(id, "run");
+      if (isHeavy(row.action) && !confirmed) throw new ActionNeedsConfirmError();
+      if (confirmed && confirmed.paramsHash !== row.params_hash) throw new ActionTargetError("The action changed after the account owner was asked");
       const target = row.thread_id && row.thread_type ? { id: row.thread_id, type: row.thread_type } : null;
       const calls = await this.calls(db, row.action, row.params, target, looked);
       const client = this.client();
@@ -214,8 +233,8 @@ export class ActionService {
 
       if (!client) throw new ActionUnavailableError();
       const approved = await db.query<ActionItem>(
-        `UPDATE zalo_actions SET status='approved', approved_by=$2, approved_at=now() WHERE id=$1 AND status='draft' RETURNING ${RETURNING}`,
-        [id, approvedBy],
+        `UPDATE zalo_actions SET status='approved', approved_by=$2, approved_at=now() WHERE id=$1 AND status=$3 RETURNING ${RETURNING}`,
+        [id, approvedBy, from],
       );
       if (!approved.rows[0]) throw new ActionStateError(id, "run");
       if (looked?.labels?.after) {
@@ -258,7 +277,7 @@ export class ActionService {
       logger.warn("zalo action failed", { id, action: item.action, code, done_calls: results.length });
       const failed = await this.database.query<ActionItem>(
         `UPDATE zalo_actions SET status='failed', error=$2, result=$3, done_at=now() WHERE id=$1 RETURNING ${RETURNING}`,
-        [id, code, results.length > 0 ? storedResult(results) : null],
+        [id, code, results.length > 0 ? partialResult(results) : null],
       );
       throw new ActionFailedError(failed.rows[0] ?? { ...item, status: "failed", error: code });
     }
@@ -399,6 +418,7 @@ export class ActionService {
       case "quick_message.add": return [{ name: "addQuickMessage", keyword: str("keyword"), title: str("text") }];
       case "quick_message.update": return [{ name: "updateQuickMessage", itemId: int("item_id"), keyword: str("keyword"), title: str("text") }];
       case "quick_message.remove": return [{ name: "removeQuickMessage", itemId: int("item_id") }];
+      case "confirm.test": return [];
     }
   }
 

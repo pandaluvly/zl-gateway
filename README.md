@@ -25,6 +25,7 @@ Gateway chỉ có tin từ lúc bắt đầu chạy, nên hãy nhờ ai đó nh�
 | Xem gateway có ổn không | `curl http://127.0.0.1:8790/healthz`, `docker compose logs -f gateway` |
 | Đăng nhập lại khi mất phiên | `docker compose stop gateway`, chạy lại bước 2 rồi bước 3 |
 | Cho phép gửi tin | đổi `SEND_MODE=approve` trong `.env`, chạy `docker compose up -d`, tạo key có `--outbox` |
+| Cho phép việc nặng, có bạn đồng ý từng việc | đặt `SEND_MODE=approve` và `CONFIRM_CHANNEL=telegram` (hoặc `cli`) trong `.env`, chạy `docker compose up -d`, tạo key có `--manage`; xem [cách xác nhận](docs/tich-hop-su-kien.md#việc-nặng-chủ-tài-khoản-phải-đồng-ý) |
 | Cập nhật bản mới | `git pull && docker compose up -d --build` |
 | Thêm Telegram sau này | ghi `TELEGRAM_BOT_TOKEN` và `TELEGRAM_CHAT_ID` vào `.env`, chạy `docker compose up -d` |
 | Sao lưu | `docker compose exec -T db pg_dump -U zalo_gateway zalo_gateway > sao-luu.sql`; file này chứa toàn bộ tin, cất như mật khẩu. Giữ kèm một bản `.env` |
@@ -68,7 +69,7 @@ Tạo key trong container. Key chỉ hiện một lần, database chỉ giữ m�
 node dist/cli.js key:create --name bao-cao --tags khach-hang,noi-bo
 ```
 
-Quyền thêm khi tạo key: `--tasks` (đọc và ghi việc), `--tasks-read` (chỉ đọc việc), `--outbox` (nháp tin, bấm Gửi). Nút Gửi chỉ gửi thật khi gateway đặt `SEND_MODE=approve`; mặc định `off` thì trả 409 `send_disabled` (ADR-001 mục 6). `--events` (phát sự kiện), `--events-read` (đọc sự kiện, đăng ký webhook sự kiện); `--all` không tự bật hai quyền này. Key đang dùng cần thêm quyền thì `key:grant --name <app> --events` (không đổi giá trị key, không tắt quyền nào).
+Quyền thêm khi tạo key: `--tasks` (đọc và ghi việc), `--tasks-read` (chỉ đọc việc), `--outbox` (nháp tin, bấm Gửi). Nút Gửi chỉ gửi thật khi gateway đặt `SEND_MODE=approve`; mặc định `off` thì trả 409 `send_disabled` (ADR-001 mục 6). `--events` (phát sự kiện), `--events-read` (đọc sự kiện, đăng ký webhook sự kiện), `--manage` (xin chạy việc nặng, kèm luôn `--outbox`); `--all` không tự bật ba quyền này. Key đang dùng cần thêm quyền thì `key:grant --name <app> --events` (không đổi giá trị key, không tắt quyền nào).
 
 Các lệnh còn lại: `key:list`, `key:grant`, `key:revoke`, `tag:list`, `tag:add`, `tag:remove`, `tag:rule:add`, `tag:apply-rules`, `alias:add`. Gõ `node dist/cli.js` để xem tham số.
 
@@ -91,7 +92,8 @@ Chi tiết từng route, tham số và mã lỗi ở [`openapi.yaml`](openapi.ya
 | `POST /v1/outbox/{id}/reject` | `--outbox` | bỏ nháp |
 | `POST /v1/outbox/{id}/send` | `--outbox` | gửi thật, chỉ khi `SEND_MODE=approve`, body `{"confirm": true}`, luôn do người bấm |
 | `GET`, `POST /v1/actions`; `GET /v1/actions/{id}`; `POST /v1/actions/{id}/reject` | `--outbox` | nháp thao tác Zalo: bình chọn, nhắc hẹn, ghi chú nhóm, cảm xúc, thu hồi tin gateway gửi, ghim, tắt báo, lưu trữ, nhãn, tin nhắn nhanh |
-| `POST /v1/actions/{id}/run` | `--outbox` | chạy thật, chỉ khi `SEND_MODE=approve`, body `{"confirm": true}`; gateway không tự chạy, app phải để người bấm |
+| `POST /v1/actions/{id}/run` | `--outbox` | chạy thật, chỉ khi `SEND_MODE=approve`, body `{"confirm": true}`; gateway không tự chạy, app phải để người bấm. Việc nặng trả 202 và chờ chủ tài khoản đồng ý |
+| `POST /v1/confirmations` | `--manage` | app đang đọc bot Telegram chuyển lượt bấm nút xác nhận về gateway |
 | `POST /v1/events` | `--events` | job phát sự kiện |
 | `GET /v1/events`, `GET /v1/events/{id}` | `--events-read` | đọc sự kiện |
 

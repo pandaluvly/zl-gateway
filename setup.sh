@@ -27,7 +27,8 @@ if [ "${1:-}" != "--no-telegram" ]; then
     read -r -p "3. Mở bot vừa tạo, bấm Start hoặc nhắn một câu, rồi quay lại đây bấm Enter. "
     # URL có token: đưa qua stdin để không hiện trong danh sách tiến trình.
     telegram() { printf 'url = "https://api.telegram.org/bot%s/%s"\n' "$token" "$1" | curl -sS --max-time 20 -K - "${@:2}"; }
-    updates=$(telegram getUpdates) || die "Không gọi được Telegram. Kiểm tra mạng rồi chạy lại."
+    # Khai allowed_updates: gateway ở chế độ xác nhận poll từng đặt bot chỉ nhận lượt bấm nút.
+    updates=$(telegram getUpdates --data-urlencode 'allowed_updates=["message"]') || die "Không gọi được Telegram. Kiểm tra mạng rồi chạy lại."
     [[ "$updates" == *'"ok":true'* ]] || die "Telegram không nhận token này. Chạy lại ./setup.sh."
     # Chỉ nhận chat riêng (mã dương). Ai cũng nhắn được cho bot, nên phải gửi mã thử để chắc đây là chat của bạn.
     chat_id=$(printf '%s' "$updates" | grep -oE '"chat":\{"id":[0-9]+' | tail -1 | grep -oE '[0-9]+$' || true)
@@ -52,6 +53,8 @@ trap 'rm -f "$draft"' EXIT
   echo "SESSION_ENC_KEY=$session_key"
   echo "# off: không bao giờ gửi tin. approve: gửi khi có người bấm Gửi trên nháp."
   echo "SEND_MODE=off"
+  echo "# Cách bạn đồng ý việc nặng. off: từ chối hết. cli: gõ lệnh trong container. telegram: bấm nút trên tin của bot."
+  echo "CONFIRM_CHANNEL=off"
   if [ -n "$token" ]; then
     echo "TELEGRAM_BOT_TOKEN=$token"
     echo "TELEGRAM_CHAT_ID=$chat_id"

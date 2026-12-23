@@ -24,10 +24,12 @@ export type NewKey = Readonly<{
   canEmitEvents?: boolean;
   /** Đọc sự kiện và đăng ký webhook sự kiện. `--all` không tự bật. */
   canReadEvents?: boolean;
+  /** Xin chạy việc nặng; kéo theo quyền nháp. `--all` không tự bật. */
+  canManage?: boolean;
 }>;
 
 export async function createKey(pool: Pool, {
-  name, all, tags, threadIds, canWriteTasks = false, canReadTasks = false, canDraft = false, canEmitEvents = false, canReadEvents = false,
+  name, all, tags, threadIds, canWriteTasks = false, canReadTasks = false, canDraft = false, canEmitEvents = false, canReadEvents = false, canManage = false,
 }: NewKey): Promise<{ key: string; warnings: string[] }> {
   if (all && (tags.length > 0 || threadIds.length > 0)) throw new AdminError("Đã dùng --all thì không kèm --tags hay --threads.");
   if (!all && tags.length === 0 && threadIds.length === 0) throw new AdminError("Chọn phạm vi: --all, --tags hoặc --threads.");
@@ -43,9 +45,9 @@ export async function createKey(pool: Pool, {
   const key = generateKey();
   try {
     await pool.query(
-      `INSERT INTO api_keys (name,key_hash,scope_all,scope_tags,scope_thread_ids,can_write_tasks,can_read_tasks,can_draft,can_emit_events,can_read_events)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
-      [name, hashKey(key), all, tags, threadIds, canWriteTasks, canWriteTasks || canReadTasks, canDraft, canEmitEvents, canReadEvents],
+      `INSERT INTO api_keys (name,key_hash,scope_all,scope_tags,scope_thread_ids,can_write_tasks,can_read_tasks,can_draft,can_emit_events,can_read_events,can_manage)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+      [name, hashKey(key), all, tags, threadIds, canWriteTasks, canWriteTasks || canReadTasks, canDraft || canManage, canEmitEvents, canReadEvents, canManage],
     );
   } catch (error) {
     if (errorCode(error) === "23505") throw new AdminError(`Tên "${name}" đã có key (kể cả key đã thu hồi). Chọn tên khác.`);
@@ -57,28 +59,28 @@ export async function createKey(pool: Pool, {
 export async function listKeys(pool: Pool) {
   const result = await pool.query<{
     name: string; scope_all: boolean; scope_tags: string[]; scope_thread_ids: string[]; can_read_tasks: boolean; can_write_tasks: boolean; can_draft: boolean;
-    can_emit_events: boolean; can_read_events: boolean; created_at: Date; last_used_at: Date | null; revoked_at: Date | null;
+    can_emit_events: boolean; can_read_events: boolean; can_manage: boolean; created_at: Date; last_used_at: Date | null; revoked_at: Date | null;
   }>(
-    "SELECT name,scope_all,scope_tags,scope_thread_ids,can_read_tasks,can_write_tasks,can_draft,can_emit_events,can_read_events,created_at,last_used_at,revoked_at FROM api_keys ORDER BY id",
+    "SELECT name,scope_all,scope_tags,scope_thread_ids,can_read_tasks,can_write_tasks,can_draft,can_emit_events,can_read_events,can_manage,created_at,last_used_at,revoked_at FROM api_keys ORDER BY id",
   );
   return result.rows;
 }
 
-export type Grant = Readonly<{ canWriteTasks?: boolean; canReadTasks?: boolean; canDraft?: boolean; canEmitEvents?: boolean; canReadEvents?: boolean }>;
+export type Grant = Readonly<{ canWriteTasks?: boolean; canReadTasks?: boolean; canDraft?: boolean; canEmitEvents?: boolean; canReadEvents?: boolean; canManage?: boolean }>;
 
 /**
  * Bật thêm quyền cho key đang dùng: không đổi giá trị key, không tắt quyền nào.
- * `canWriteTasks` kéo theo quyền đọc việc, như key:create.
+ * `canWriteTasks` kéo theo quyền đọc việc, như key:create; `canManage` kéo theo quyền nháp.
  */
-export async function grantKey(pool: Pool, name: string, { canWriteTasks = false, canReadTasks = false, canDraft = false, canEmitEvents = false, canReadEvents = false }: Grant): Promise<void> {
-  if (![canWriteTasks, canReadTasks, canDraft, canEmitEvents, canReadEvents].some(Boolean)) {
-    throw new AdminError("Chọn ít nhất một quyền: --events, --events-read, --tasks, --tasks-read, --outbox.");
+export async function grantKey(pool: Pool, name: string, { canWriteTasks = false, canReadTasks = false, canDraft = false, canEmitEvents = false, canReadEvents = false, canManage = false }: Grant): Promise<void> {
+  if (![canWriteTasks, canReadTasks, canDraft, canEmitEvents, canReadEvents, canManage].some(Boolean)) {
+    throw new AdminError("Chọn ít nhất một quyền: --events, --events-read, --tasks, --tasks-read, --outbox, --manage.");
   }
   const result = await pool.query(
     `UPDATE api_keys SET can_write_tasks = can_write_tasks OR $2, can_read_tasks = can_read_tasks OR $2 OR $3,
-       can_draft = can_draft OR $4, can_emit_events = can_emit_events OR $5, can_read_events = can_read_events OR $6
+       can_draft = can_draft OR $4 OR $7, can_emit_events = can_emit_events OR $5, can_read_events = can_read_events OR $6, can_manage = can_manage OR $7
      WHERE name = $1 AND revoked_at IS NULL RETURNING id`,
-    [name, canWriteTasks, canReadTasks, canDraft, canEmitEvents, canReadEvents],
+    [name, canWriteTasks, canReadTasks, canDraft, canEmitEvents, canReadEvents, canManage],
   );
   if (result.rows.length > 0) return;
   const revoked = await pool.query("SELECT 1 FROM api_keys WHERE name = $1", [name]);

@@ -53,7 +53,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 actions", () => {
   });
 
   beforeEach(async () => {
-    await query("TRUNCATE label_backups, zalo_actions, outbox, outbox_files, api_events, messages RESTART IDENTITY");
+    await query("TRUNCATE action_confirmations, label_backups, zalo_actions, outbox, outbox_files, api_events, messages RESTART IDENTITY");
     await query(`INSERT INTO messages (msg_id,cli_msg_id,thread_id,sender_uid,ts,msg_type,text,attachment,raw) VALUES
       ('m-1','c-1','g-bep','u-an',now(),'webchat','Mai họp nhé',NULL,'{}'),
       ('m-poll','c-p','g-bep','u-an',now(),'group.poll',NULL,'{"action":"msginfo.actionlist","params":"{\\"pollId\\":4242,\\"question\\":\\"Ăn gì?\\"}"}','{}'),

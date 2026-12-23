@@ -175,6 +175,16 @@ describe("read-only Zalo boundary", () => {
     expect([...actions.matchAll(SEND_CALL)].length + [...actions.matchAll(SPECIAL_CALL)].length).toBe(0);
   });
 
+  // Việc nặng (spec 2026-12-23): câu trả lời của chủ tài khoản chỉ được ghi từ lượt bấm nút và lệnh CLI.
+  it("lets only the confirmation flow and the CLI record the owner's answer", async () => {
+    const paths = (await files(join(process.cwd(), "src"))).map((path) => relative(process.cwd(), path)).filter((path) => path.endsWith(".ts") && !path.endsWith(".test.ts"));
+    const sources = await Promise.all(paths.map(async (path) => ({ path, text: await readFile(path, "utf8") })));
+    const using = (pattern: RegExp) => sources.filter(({ text }) => pattern.test(text)).map(({ path }) => path).sort();
+    expect(using(/\banswerConfirmation\b/)).toEqual(["src/actions/confirm.ts", "src/confirm/cli.ts", "src/confirm/store.ts"]);
+    expect(using(/\bclaimApproved\b/)).toEqual(["src/actions/confirm.ts", "src/confirm/store.ts"]);
+    expect(using(/\bparamsHash\b/)).toEqual(["src/actions/confirm.ts", "src/actions/index.ts"]);
+  });
+
   it("allows action members only inside RealZaloClient.act", () => {
     expect(violations(CLIENT, "class RealZaloClient { async act() { return this.api.createPoll(a, b); } }")).toEqual([]);
     expect(violations(CLIENT, "class RealZaloClient { async read() { return this.api.undo(a, b, c); } }")).not.toEqual([]);

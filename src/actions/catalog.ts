@@ -60,6 +60,8 @@ export const ACTIONS = {
   "quick_message.add": { scope: "account", params: z.strictObject(quick) },
   "quick_message.update": { scope: "account", params: z.strictObject({ item_id: z.int().min(1).max(2 ** 40), ...quick }) },
   "quick_message.remove": { scope: "account", params: z.strictObject({ item_id: z.int().min(1).max(2 ** 40) }) },
+  // Việc nặng (src/actions/heavy.ts). `confirm.test` không đổi gì trên Zalo: để người cài thử kênh xác nhận.
+  "confirm.test": { scope: "account", params: none },
 } as const satisfies Record<string, Definition>;
 
 export type ActionName = keyof typeof ACTIONS;

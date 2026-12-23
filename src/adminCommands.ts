@@ -18,10 +18,10 @@ const list = (value: Values[string]): string[] =>
 
 const time = (value: Date | null): string => value ? value.toISOString() : "-";
 
-const permissionOptions = { tasks: "boolean", "tasks-read": "boolean", outbox: "boolean", events: "boolean", "events-read": "boolean" } as const;
+const permissionOptions = { tasks: "boolean", "tasks-read": "boolean", outbox: "boolean", events: "boolean", "events-read": "boolean", manage: "boolean" } as const;
 const permissions = (values: Values) => ({
   canWriteTasks: values.tasks === true, canReadTasks: values["tasks-read"] === true, canDraft: values.outbox === true,
-  canEmitEvents: values.events === true, canReadEvents: values["events-read"] === true,
+  canEmitEvents: values.events === true, canReadEvents: values["events-read"] === true, canManage: values.manage === true,
 });
 
 const eventsLabel = (emit: boolean, read: boolean): string => emit && read ? "both" : emit ? "emit" : read ? "read" : "no";
@@ -31,7 +31,7 @@ const groupAndDmTag = { "group-tag": "string", "dm-tag": "string" } as const;
 
 export const adminCommands: Record<string, Command> = {
   "key:create": {
-    usage: "key:create --name <app> (--all | --tags a,b | --threads id1,id2) [--tasks | --tasks-read] [--outbox] [--events] [--events-read]",
+    usage: "key:create --name <app> (--all | --tags a,b | --threads id1,id2) [--tasks | --tasks-read] [--outbox] [--events] [--events-read] [--manage]",
     options: { name: "string", all: "boolean", tags: "string", threads: "string", ...permissionOptions },
     run: async (pool, values) => {
       const name = required(values, "name");
@@ -52,12 +52,12 @@ export const adminCommands: Record<string, Command> = {
           key.scope_tags.length ? `tags=${key.scope_tags.join(",")}` : "",
           key.scope_thread_ids.length ? `threads=${key.scope_thread_ids.join(",")}` : "",
         ].filter(Boolean).join(" ");
-        console.log([key.name, scope, `tasks=${key.can_write_tasks ? "write" : key.can_read_tasks ? "read" : "no"}`, `outbox=${key.can_draft ? "yes" : "no"}`, `events=${eventsLabel(key.can_emit_events, key.can_read_events)}`, `created=${time(key.created_at)}`, `used=${time(key.last_used_at)}`, `revoked=${time(key.revoked_at)}`].join("\t"));
+        console.log([key.name, scope, `tasks=${key.can_write_tasks ? "write" : key.can_read_tasks ? "read" : "no"}`, `outbox=${key.can_draft ? "yes" : "no"}`, `events=${eventsLabel(key.can_emit_events, key.can_read_events)}`, `manage=${key.can_manage ? "yes" : "no"}`, `created=${time(key.created_at)}`, `used=${time(key.last_used_at)}`, `revoked=${time(key.revoked_at)}`].join("\t"));
       }
     },
   },
   "key:grant": {
-    usage: "key:grant --name <app> [--events] [--events-read] [--tasks] [--tasks-read] [--outbox]",
+    usage: "key:grant --name <app> [--events] [--events-read] [--tasks] [--tasks-read] [--outbox] [--manage]",
     options: { name: "string", ...permissionOptions },
     run: async (pool, values) => {
       const name = required(values, "name");

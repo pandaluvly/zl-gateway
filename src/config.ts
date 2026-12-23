@@ -26,11 +26,25 @@ const environmentSchema = z.object({
   ZALO_CREDENTIALS_FILE: z.string().min(1).optional(),
   TELEGRAM_BOT_TOKEN: z.string().min(1).optional(),
   TELEGRAM_CHAT_ID: z.string().min(1).optional(),
+  /** Cách chủ tài khoản đồng ý việc nặng. off: việc nặng bị từ chối. */
+  CONFIRM_CHANNEL: z.enum(["off", "cli", "telegram"]).default("off"),
+  /** poll: gateway tự đọc nút bấm. relay: app đang đọc bot chuyển lượt bấm về POST /v1/confirmations. */
+  CONFIRM_TELEGRAM_RECEIVE: z.enum(["poll", "relay"]).default("poll"),
+  /** Bot riêng cho xác nhận; không đặt thì dùng TELEGRAM_BOT_TOKEN. */
+  CONFIRM_TELEGRAM_BOT_TOKEN: z.string().min(1).optional(),
+  /** Mã Telegram của chủ tài khoản. Bắt buộc khi TELEGRAM_CHAT_ID là nhóm. */
+  TELEGRAM_OWNER_ID: z.string().regex(/^[1-9]\d*$/).optional(),
   LOG_LEVEL: z.string().default("info"),
   /** Trần tải hộ file khách gửi, byte. Mặc định 2 GB (src/api/messageFile.ts). */
   MAX_DOWNLOAD_BYTES: z.coerce.number().int().min(1024 * 1024).max(8 * 1024 * 1024 * 1024).optional(),
   /** Thư mục (đường dẫn tuyệt đối, trên volume) cất byte tệp kèm của nháp. Không đặt ⇒ byte nằm trong Postgres, trần 20/25 MB như cũ. */
   OUTBOX_FILES_DIR: z.string().regex(/^\//, "must be an absolute path").optional()
+}).superRefine((value, context) => {
+  if (value.CONFIRM_CHANNEL !== "telegram") return;
+  const missing = (name: string, message: string) => context.addIssue({ code: "custom", path: [name], message });
+  if (!value.CONFIRM_TELEGRAM_BOT_TOKEN && !value.TELEGRAM_BOT_TOKEN) missing("TELEGRAM_BOT_TOKEN", "is required when CONFIRM_CHANNEL=telegram");
+  if (!/^-?[1-9]\d*$/.test(value.TELEGRAM_CHAT_ID ?? "")) missing("TELEGRAM_CHAT_ID", "must be a numeric chat id when CONFIRM_CHANNEL=telegram");
+  else if (value.TELEGRAM_CHAT_ID?.startsWith("-") && !value.TELEGRAM_OWNER_ID) missing("TELEGRAM_OWNER_ID", "is required when the confirmation chat is a group");
 });
 
 export type Config = z.infer<typeof environmentSchema>;
