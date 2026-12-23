@@ -32,18 +32,21 @@ const noQuery = query({});
 
 type Cached = { at: number; value: unknown };
 
-export function registerZaloReadRoutes(v1: FastifyInstance, pool: Pool, keyOf: (request: FastifyRequest) => ApiKey, reader: ZaloReaderSource, now: () => number = Date.now): void {
+/** Một lần đọc Zalo thay cho một key. `fresh`: bỏ qua đệm (hàng chờ thao tác đọc lại ngay trước khi chạy). */
+export type ZaloReads = (key: ApiKey, call: ZaloReadCall, options?: { fresh?: boolean }) => Promise<unknown>;
+
+/** Gọi Zalo qua hàng đợi, có đệm, gộp request trùng, có trần. Lỗi đổi sang lỗi API, không lộ message của zca-js. */
+export function createZaloReads(reader: ZaloReaderSource, now: () => number = Date.now): ZaloReads {
   const cache = new Map<string, Cached>();
   /** Lần đọc đang chạy theo khoá: request giống hệt nhau đến cùng lúc dùng chung một lần gọi Zalo. */
   const inflight = new Map<string, Promise<unknown>>();
   /** Mốc thời gian các lần gọi Zalo của mỗi key trong phút gần nhất. */
   const recent = new Map<string, number[]>();
 
-  /** Gọi Zalo qua hàng đợi, có đệm, gộp request trùng, có trần. Lỗi đổi sang lỗi API, không lộ message của zca-js. */
-  const read = async (key: ApiKey, call: ZaloReadCall): Promise<unknown> => {
+  return async (key, call, { fresh = false } = {}) => {
     const cacheKey = JSON.stringify(call);
     const hit = cache.get(cacheKey);
-    if (hit && now() - hit.at < READ_CACHE_MS) return hit.value;
+    if (!fresh && hit && now() - hit.at < READ_CACHE_MS) return hit.value;
     const running = inflight.get(cacheKey);
     if (running) return running;
     const run = reader();
@@ -71,7 +74,9 @@ export function registerZaloReadRoutes(v1: FastifyInstance, pool: Pool, keyOf: (
     inflight.set(cacheKey, work);
     return work;
   };
+}
 
+export function registerZaloReadRoutes(v1: FastifyInstance, pool: Pool, keyOf: (request: FastifyRequest) => ApiKey, read: ZaloReads): void {
   /** Cuộc chat trong phạm vi key; không có hay ngoài phạm vi thì 404. */
   const visibleThread = async (key: ApiKey, id: string): Promise<{ id: string; type: ZaloThreadKind }> => {
     if (!THREAD_ID.test(id)) throw notFound();

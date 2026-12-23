@@ -204,3 +204,43 @@ Tạo nháp vẫn qua `POST /v1/outbox`, thêm hai trường `kind` và `options
 Sửa nháp (`PATCH`) không gửi `options` thì gateway giữ tham số cũ và kiểm lại theo chữ mới. Ví dụ chữ ngắn đi làm @tên lệch ra ngoài thì báo 400 `invalid_options`. Sai tham số luôn là 400 `invalid_options` kèm lý do. File chỉ thêm được vào nháp chữ.
 
 Gửi xong, nháp có `zalo_msg_ids`: mã tin Zalo trả về, dùng sau này để thu hồi tin gateway đã gửi.
+
+## Thao tác thường trên Zalo: poll, nhắc hẹn, ghi chú, cảm xúc, thu hồi (từ 22/12/2026)
+
+Những việc có đổi gì đó trên Zalo nhưng không phải gửi tin đi qua một hàng chờ riêng, giống outbox: app tạo nháp thao tác, **người** bấm chạy, gateway mới gọi Zalo. Cần key có `--outbox`. Gateway chỉ thấy key chứ không biết ai bấm, nên app phải tự bảo đảm lệnh `run` đi từ một lần bấm của người.
+
+```bash
+# 1. Tạo nháp: chưa có gì xảy ra trên Zalo.
+curl -s -H "Authorization: Bearer $ZG_KEY" -H 'content-type: application/json' \
+  -d '{"action": "poll.create", "thread_id": "<id nhóm>", "params": {"question": "Trưa nay ăn gì?", "options": ["Cơm", "Phở"]}}' \
+  http://zl-gateway:8790/v1/actions
+# 2. Người bấm chạy.
+curl -s -H "Authorization: Bearer $ZG_KEY" -H 'content-type: application/json' \
+  -d '{"confirm": true}' http://zl-gateway:8790/v1/actions/<id>/run
+```
+
+Các loại:
+- **Bình chọn** (chỉ nhóm): `poll.create`, `poll.vote`, `poll.lock`, `poll.add_options`, `poll.share`. Ngoài `poll.create`, cần `poll_msg_id` là tin bình chọn trong nhóm đó.
+- **Nhắc hẹn**: `reminder.create`, `reminder.edit`, `reminder.remove`. Mã nhắc hẹn lấy từ `GET /v1/threads/<id>/reminders`.
+- **Ghi chú nhóm**: `note.create`, `note.edit` (chỉ nhóm).
+- **Cảm xúc**: `reaction.add` với `icon` là heart, like, haha, wow, cry, angry, hoặc `none` để gỡ.
+- **Thu hồi**: `message.undo` với `outbox_id` là nháp gateway đã gửi trong chính cuộc chat. Chỉ thu hồi được tin do gateway gửi. Vừa gửi xong mà báo 409 `target_gone` thì đợi vài giây cho tin quay về gateway rồi chạy lại.
+- **Xoá ở phía mình**: `message.delete_for_me`. Người khác vẫn thấy tin.
+- **Cuộc chat**: ghim, bỏ ghim, tắt thông báo (`duration`: 1h, 4h, until_8am, forever), bật lại, lưu trữ, bỏ lưu trữ, đánh dấu chưa đọc, đã đọc.
+- **Tin nhắn nhanh** của cả tài khoản: `quick_message.add`, `quick_message.update`, `quick_message.remove`. Không kèm `thread_id`, chỉ key phạm vi “tất cả”.
+
+Tham số đủ của từng loại ở `openapi.yaml`, mục `ActionCreate`.
+
+Mỗi thao tác trả về có trường `target`: chữ của tin, câu hỏi bình chọn, tên nhắc hẹn hay ghi chú sẽ bị đụng tới, do gateway tự tra. Hãy hiện trường này cho người bấm xem trước khi chạy. Riêng `quick_message.update` và `quick_message.remove` chưa tra được, `target` để trống.
+
+Luật chạy:
+- Gateway phải đặt `SEND_MODE=approve`. Mỗi thao tác chạy đúng một lần, không tự thử lại.
+- Tối đa 30 thao tác mỗi 10 phút và 200 mỗi ngày, tính riêng với trần gửi tin.
+- Thao tác mà người khác thấy (bình chọn, tạo hay sửa nhắc hẹn, ghi chú, cảm xúc) chỉ chạy khi cuộc chat có người khác nhắn trong 30 ngày, giống gửi tin. Không có thì báo 409 `no_recent_incoming`. Khoá bình chọn, xoá nhắc hẹn và thu hồi không cần điều kiện này.
+- Mỗi key giữ tối đa 100 nháp thao tác, quá thì báo 429 `too_many_drafts`.
+- Sửa, xoá nhắc hẹn, sửa ghi chú, bỏ phiếu và thêm lựa chọn: gateway hỏi Zalo lúc tạo và hỏi lại lúc chạy, nên mỗi lần có thể mất vài giây. Mã phải nằm trong 50 mục đầu của chính cuộc chat. Mục đã đổi trên Zalo thì phải tạo nháp mới.
+- Lúc chạy, gateway đọc lại thứ thao tác trỏ tới. Tin đã bị thu hồi chẳng hạn thì báo 409 `target_gone` và giữ nguyên nháp.
+- Zalo từ chối: 502 `action_failed`, thao tác thành `failed`, cột `error` là mã ngắn.
+- Hết 20 giây hay đứt mạng giữa chừng: 502 `result_unknown`. Zalo có thể đã làm rồi, nên phải mở Zalo xem trước khi tạo lại.
+
+Chưa mở: trả lời tự động (Zalo tự nhắn khách mà không qua duyệt từng tin) và sửa nhãn hội thoại (phải ghi đè cả bộ nhãn). Hai việc này để sau.

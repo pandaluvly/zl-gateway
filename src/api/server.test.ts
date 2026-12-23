@@ -239,8 +239,14 @@ describe.skipIf(!testDatabaseUrl)("API v1", () => {
     await get(`/v1/threads/${"a".repeat(200)}?q=tuyetmat`);
     await get("/v1/threads/%00?q=tuyetmat");
     await get("/healthz");
-    await vi.waitFor(async () => expect((await query("SELECT 1 FROM access_log")).rows).toHaveLength(7));
-    const rows = await query<{ path: string; row: string }>("SELECT path, row_to_json(access_log)::text AS row FROM access_log");
+    // Chờ đúng các dòng của test này: dòng ghi trễ của test trước có thể lọt vào sau TRUNCATE nên không đếm tổng.
+    const expected = ["/v1/search", "/v1/search", "/v1/nothing", "/%761/threads", "/v1/threads/%zz", `/v1/threads/${"a".repeat(200)}`.slice(0, 200), "/v1/threads/%00"].sort();
+    const rows = await vi.waitFor(async () => {
+      const result = await query<{ path: string; row: string }>("SELECT path, row_to_json(access_log)::text AS row FROM access_log");
+      expect(result.rows.map((row) => row.path).filter((path) => expected.includes(path)).sort()).toEqual(expected);
+      return result;
+    });
+    expect(rows.rows.map((row) => row.path)).not.toContain("/healthz");
     expect(rows.rows.filter((row) => /tuyetmat|\?/.test(row.row))).toEqual([]);
     const [search] = await logged("/v1/search", 2);
     expect(search).toMatchObject({ status: 200, rows_returned: 0 });
