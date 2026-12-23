@@ -257,7 +257,9 @@ Chọn cách đồng ý bằng `CONFIRM_CHANNEL`:
 | `cli` | gõ `node dist/cli.js confirm` trong container để xem việc đang chờ, rồi `node dist/cli.js confirm <số việc>` để trả lời |
 | `telegram` | bấm **Đồng ý** hoặc **Bỏ** trên tin của bot (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) |
 
-Chat với bot là nhóm thì phải đặt thêm `TELEGRAM_OWNER_ID` là mã Telegram của bạn. Người khác trong nhóm bấm thì không có gì xảy ra.
+Tin xác nhận có tên nhóm Zalo và việc sắp làm. `TELEGRAM_CHAT_ID` đang là nhóm nhiều người thì đặt `CONFIRM_TELEGRAM_CHAT_ID` là chat riêng của bạn với bot, báo động vẫn vào nhóm như cũ.
+
+Muốn nhận xác nhận trong nhóm thì phải đặt thêm `TELEGRAM_OWNER_ID` là mã Telegram của bạn. Người khác trong nhóm bấm thì không có gì xảy ra.
 
 Thử một lượt, với key có `--manage` và gateway đặt `SEND_MODE=approve`:
 

@@ -9,14 +9,14 @@ export type ConfirmSettings =
 
 export const CONFIRM_OFF: ConfirmSettings = Object.freeze({ channel: "off" });
 
-type Input = Pick<Partial<Config>, "CONFIRM_CHANNEL" | "CONFIRM_TELEGRAM_RECEIVE" | "CONFIRM_TELEGRAM_BOT_TOKEN" | "TELEGRAM_BOT_TOKEN" | "TELEGRAM_CHAT_ID" | "TELEGRAM_OWNER_ID">;
+type Input = Pick<Partial<Config>, "CONFIRM_CHANNEL" | "CONFIRM_TELEGRAM_RECEIVE" | "CONFIRM_TELEGRAM_BOT_TOKEN" | "CONFIRM_TELEGRAM_CHAT_ID" | "TELEGRAM_BOT_TOKEN" | "TELEGRAM_CHAT_ID" | "TELEGRAM_OWNER_ID">;
 
 /** loadConfig đã báo lỗi khi thiếu; ở đây thiếu gì thì đóng (off), không mở. */
 export function confirmSettings(config: Input): ConfirmSettings {
   if (config.CONFIRM_CHANNEL === "cli") return { channel: "cli" };
   if (config.CONFIRM_CHANNEL !== "telegram") return CONFIRM_OFF;
   const botToken = config.CONFIRM_TELEGRAM_BOT_TOKEN ?? config.TELEGRAM_BOT_TOKEN;
-  const chatId = config.TELEGRAM_CHAT_ID;
+  const chatId = config.CONFIRM_TELEGRAM_CHAT_ID ?? config.TELEGRAM_CHAT_ID;
   // Chat riêng với bot: mã chat chính là mã người.
   const ownerId = config.TELEGRAM_OWNER_ID ?? (chatId && /^[1-9]\d*$/.test(chatId) ? chatId : undefined);
   if (!botToken || !chatId || !ownerId) return CONFIRM_OFF;

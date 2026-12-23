@@ -32,7 +32,9 @@ const environmentSchema = z.object({
   CONFIRM_TELEGRAM_RECEIVE: z.enum(["poll", "relay"]).default("poll"),
   /** Bot riêng cho xác nhận; không đặt thì dùng TELEGRAM_BOT_TOKEN. */
   CONFIRM_TELEGRAM_BOT_TOKEN: z.string().min(1).optional(),
-  /** Mã Telegram của chủ tài khoản. Bắt buộc khi TELEGRAM_CHAT_ID là nhóm. */
+  /** Chat nhận tin xác nhận; không đặt thì dùng TELEGRAM_CHAT_ID. Tách ra khi báo động đang gửi vào nhóm nhiều người. */
+  CONFIRM_TELEGRAM_CHAT_ID: z.string().min(1).optional(),
+  /** Mã Telegram của chủ tài khoản. Bắt buộc khi chat nhận tin xác nhận là nhóm. */
   TELEGRAM_OWNER_ID: z.string().regex(/^[1-9]\d*$/).optional(),
   LOG_LEVEL: z.string().default("info"),
   /** Trần tải hộ file khách gửi, byte. Mặc định 2 GB (src/api/messageFile.ts). */
@@ -43,8 +45,9 @@ const environmentSchema = z.object({
   if (value.CONFIRM_CHANNEL !== "telegram") return;
   const missing = (name: string, message: string) => context.addIssue({ code: "custom", path: [name], message });
   if (!value.CONFIRM_TELEGRAM_BOT_TOKEN && !value.TELEGRAM_BOT_TOKEN) missing("TELEGRAM_BOT_TOKEN", "is required when CONFIRM_CHANNEL=telegram");
-  if (!/^-?[1-9]\d*$/.test(value.TELEGRAM_CHAT_ID ?? "")) missing("TELEGRAM_CHAT_ID", "must be a numeric chat id when CONFIRM_CHANNEL=telegram");
-  else if (value.TELEGRAM_CHAT_ID?.startsWith("-") && !value.TELEGRAM_OWNER_ID) missing("TELEGRAM_OWNER_ID", "is required when the confirmation chat is a group");
+  const chatId = value.CONFIRM_TELEGRAM_CHAT_ID ?? value.TELEGRAM_CHAT_ID ?? "";
+  if (!/^-?[1-9]\d*$/.test(chatId)) missing(value.CONFIRM_TELEGRAM_CHAT_ID ? "CONFIRM_TELEGRAM_CHAT_ID" : "TELEGRAM_CHAT_ID", "must be a numeric chat id when CONFIRM_CHANNEL=telegram");
+  else if (chatId.startsWith("-") && !value.TELEGRAM_OWNER_ID) missing("TELEGRAM_OWNER_ID", "is required when the confirmation chat is a group");
 });
 
 export type Config = z.infer<typeof environmentSchema>;

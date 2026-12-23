@@ -40,6 +40,10 @@ describe("loadConfig", () => {
     // Chat là nhóm: ai trong nhóm cũng thấy nút, nên phải khai ai là chủ.
     expect(load({ ...telegram, TELEGRAM_CHAT_ID: "-100" })).toThrow("TELEGRAM_OWNER_ID");
     expect(load({ ...telegram, TELEGRAM_CHAT_ID: "-100", TELEGRAM_OWNER_ID: "-5" })).toThrow("TELEGRAM_OWNER_ID");
+    // Báo động vào nhóm, xác nhận vào chat riêng: người bấm là chủ chat riêng đó.
+    expect(confirmSettings(load({ ...telegram, TELEGRAM_CHAT_ID: "-100", CONFIRM_TELEGRAM_CHAT_ID: "42" })())).toMatchObject({ telegram: { chatId: "42", ownerId: "42" } });
+    expect(load({ ...telegram, TELEGRAM_CHAT_ID: "42", CONFIRM_TELEGRAM_CHAT_ID: "-100" })).toThrow("TELEGRAM_OWNER_ID");
+    expect(load({ ...telegram, TELEGRAM_CHAT_ID: "42", CONFIRM_TELEGRAM_CHAT_ID: "@nhom" })).toThrow("CONFIRM_TELEGRAM_CHAT_ID");
     expect(load({ CONFIRM_CHANNEL: "slack" })).toThrow("CONFIRM_CHANNEL");
     expect(confirmSettings(load({ ...telegram, TELEGRAM_CHAT_ID: "42" })())).toEqual({ channel: "telegram", telegram: { botToken: "1:x", chatId: "42", ownerId: "42", receive: "poll" } });
     expect(confirmSettings(load({ ...telegram, TELEGRAM_CHAT_ID: "-100", TELEGRAM_OWNER_ID: "7", CONFIRM_TELEGRAM_RECEIVE: "relay", CONFIRM_TELEGRAM_BOT_TOKEN: "2:y" })()))
