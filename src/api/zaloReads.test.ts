@@ -149,6 +149,7 @@ describe.skipIf(!testDatabaseUrl)("B1 reads", () => {
     expect(hidden.json()).toEqual({ data: { threads: [{ is_group: 0, thread_id: "u-x" }] } });
     expect(hidden.body).not.toContain("hashed-pin");
     expect((await get("/v1/conversations/labels", keys.bep)).statusCode).toBe(403);
+    expect((await get("/v1/auto-replies", keys.bep)).statusCode).toBe(403);
   });
 
   it("searches stickers with any key and validates sticker ids", async () => {

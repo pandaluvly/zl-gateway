@@ -54,6 +54,9 @@ export const ACTIONS = {
   "conversation.unarchive": { scope: "thread", params: none },
   "conversation.mark_unread": { scope: "thread", params: none },
   "conversation.mark_read": { scope: "thread", params: none },
+  // Nhãn: bộ nhãn chứa mã của mọi cuộc chat, nên chỉ key phạm vi tất cả.
+  "label.add": { scope: "group", params: z.strictObject({ label_id: z.int().min(0).max(2 ** 40), replace: z.boolean().default(false) }) },
+  "label.remove": { scope: "group", params: z.strictObject({ label_id: z.int().min(0).max(2 ** 40) }) },
   "quick_message.add": { scope: "account", params: z.strictObject(quick) },
   "quick_message.update": { scope: "account", params: z.strictObject({ item_id: z.int().min(1).max(2 ** 40), ...quick }) },
   "quick_message.remove": { scope: "account", params: z.strictObject({ item_id: z.int().min(1).max(2 ** 40) }) },
@@ -84,5 +87,7 @@ export function parseParams(action: ActionName, params: unknown, now = Date.now(
 const OUTWARD: ReadonlySet<ActionName> = new Set<ActionName>(["poll.create", "poll.vote", "poll.add_options", "poll.share",
   "reminder.create", "reminder.edit", "note.create", "note.edit", "reaction.add"]);
 export const isOutward = (action: ActionName): boolean => OUTWARD.has(action);
+
+export const isLabelAction = (action: ActionName): action is "label.add" | "label.remove" => action === "label.add" || action === "label.remove";
 
 export const scopeOf = (action: ActionName): Scope => ACTIONS[action].scope;

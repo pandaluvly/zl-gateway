@@ -233,7 +233,7 @@ export type ActionName =
   | "reminder.create" | "reminder.edit" | "reminder.remove" | "note.create" | "note.edit"
   | "reaction.add" | "message.undo" | "message.delete_for_me"
   | "conversation.pin" | "conversation.unpin" | "conversation.mute" | "conversation.unmute" | "conversation.archive" | "conversation.unarchive"
-  | "conversation.mark_unread" | "conversation.mark_read"
+  | "conversation.mark_unread" | "conversation.mark_read" | "label.add" | "label.remove"
   | "quick_message.add" | "quick_message.update" | "quick_message.remove";
 export type ActionStatus = "draft" | "approved" | "done" | "failed" | "rejected";
 export type Action = {

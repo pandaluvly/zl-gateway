@@ -167,15 +167,15 @@ describe("downloadFile (fetch giả)", () => {
     };
     expect(await downloadFile(CDN, { fetch: hangingFetch, idleMs: 30 })).toEqual({ ok: false, reason: "timeout" });
 
-    // 10 mảnh, mỗi mảnh cách 15 ms: tổng 150 ms > idleMs 40 nhưng chưa lần nào đứng quá 40 ms.
+    // 10 mảnh, mỗi mảnh cách 40 ms: tổng 400 ms > idleMs 300 nhưng chưa lần nào đứng quá 300 ms (biên rộng để máy bận không làm hụt).
     let count = 0;
     const slow = new ReadableStream<Uint8Array>({
       async pull(controller) {
-        await new Promise((resolve) => setTimeout(resolve, 15));
+        await new Promise((resolve) => setTimeout(resolve, 40));
         if (count++ >= 10) controller.close(); else controller.enqueue(new Uint8Array(10));
       },
     });
-    const result = await downloadFile(CDN, { fetch: fakeFetch(new Response(slow)).fetch, idleMs: 40 });
+    const result = await downloadFile(CDN, { fetch: fakeFetch(new Response(slow)).fetch, idleMs: 300 });
     expect(result.ok ? result.bytes.length : -1).toBe(100);
   });
 

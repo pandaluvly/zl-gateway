@@ -8,7 +8,7 @@ const ALLOWED_API_MEMBERS = new Set(["login", "loginQR", "listener", "getOwnId",
   // Đọc thêm (spec 2026-12-22 Phần B, B1): chỉ đọc, qua RealZaloClient.read.
   "getPollDetail", "getListReminder", "getReminderResponses", "getListBoard", "getPendingGroupMembers", "getGroupBlockedMember",
   "getGroupLinkDetail", "getAllFriends", "getAliasList", "getSentFriendRequest", "getLabels", "getPinConversations", "getMute",
-  "getArchivedChatList", "getHiddenConversations", "searchSticker", "getStickersDetail"]);
+  "getArchivedChatList", "getHiddenConversations", "searchSticker", "getStickersDetail", "getAutoReplyList"]);
 const CLIENT = "src/zalo/client.ts";
 const TYPES = "src/zalo/zcaTypes.ts";
 // Gửi tin (ADR-001 mục 6): client.ts gọi `this.api.sendMessage` ở đúng method RealZaloClient.sendMessage;
@@ -23,7 +23,7 @@ const SPECIAL_CALL = /\.sendSpecial\s*\(/g;
 // module actions chỉ được nạp ở ACTIONS_API.
 const ACTION_MEMBERS = new Set(["createPoll", "votePoll", "lockPoll", "addPollOptions", "sharePoll", "createReminder", "editReminder", "removeReminder",
   "createNote", "editNote", "addReaction", "undo", "deleteMessage", "setPinnedConversations", "setMute", "updateArchivedChatList", "addUnreadMark",
-  "removeUnreadMark", "addQuickMessage", "updateQuickMessage", "removeQuickMessage"]);
+  "removeUnreadMark", "addQuickMessage", "updateQuickMessage", "removeQuickMessage", "updateLabels"]);
 const ACTIONS = "src/actions/index.ts";
 const ACTIONS_API = "src/api/actions.ts";
 const ACT_CALL = /\.act\s*\(/g;
