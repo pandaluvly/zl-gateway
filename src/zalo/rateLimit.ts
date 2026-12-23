@@ -1,4 +1,4 @@
-import type { ZaloClient, ZaloGroupInfo } from "./client.js";
+import type { ZaloClient, ZaloGroupInfo, ZaloReadCall } from "./client.js";
 import type { ProfileInfo } from "./zcaTypes.js";
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -69,6 +69,17 @@ export class ZaloRateLimit {
   }
 
   getAllGroups(): Promise<Record<string, unknown>> { return this.enqueue(() => this.client.getAllGroups()); }
+
+  /**
+   * Đọc thêm cho API (B1): xếp cùng hàng, cách nhau ≥ 3 giây như mọi lệnh khác, cắt ở 20 giây.
+   * Chỉ thử MỘT lần (người gọi API đang chờ): lỗi thì báo ngay, không thử lại sau 5 giây.
+   */
+  read(call: ZaloReadCall): Promise<unknown> {
+    const run = () => this.runAttempt(() => this.client.read(call));
+    const result = this.tail.then(run, run);
+    this.tail = result.then(() => undefined, () => undefined);
+    return result;
+  }
 
   async getGroupInfo(ids: string[]): Promise<Record<string, ZaloGroupInfo>> {
     const result: Record<string, ZaloGroupInfo> = {};

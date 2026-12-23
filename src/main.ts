@@ -30,7 +30,7 @@ const sessionStore = new DbSessionProvider(database, encryptionKey);
 // Client sau khi quét QR luôn đọc phiên từ DB, kể cả khi lúc khởi động dùng file.
 const qrLogin = new QrLogin(() => new RealZaloClient(sessionStore), sessionStore, notifier);
 // `status` dùng cho healthz khi chưa có listener (đang khởi động, hoặc need_qr ngay từ đầu).
-const running: { listener?: ListenerSupervisor; client?: RealZaloClient; server?: FastifyInstance; status: ListenerStatus } = { status: "reconnecting" };
+const running: { listener?: ListenerSupervisor; client?: RealZaloClient; rateLimit?: ZaloRateLimit; server?: FastifyInstance; status: ListenerStatus } = { status: "reconnecting" };
 let directorySync: Promise<unknown> = Promise.resolve();
 let stopping = false;
 let membershipRunning = false;
@@ -121,6 +121,7 @@ async function startListener(client: RealZaloClient): Promise<void> {
   const listener = new ListenerSupervisor(client, store, database, accountId, notifier, config.KUMA_PUSH_URL);
   running.listener = listener;
   running.client = client;
+  running.rateLimit = rateLimit;
   running.status = "reconnecting";
   await listener.start(true);
   if (stopping) return;
@@ -162,6 +163,7 @@ async function loginByQr(): Promise<void> {
   await running.listener?.stop();
   running.listener = undefined;
   running.client = undefined;
+  running.rateLimit = undefined;
   await startListener(result.client);
 }
 
@@ -189,6 +191,11 @@ void retry("API listen", async () => {
       // Outbox dùng lại phiên của listener; listener chưa "connected" thì không gửi (503). Không đăng nhập mới.
       zaloClient: () => running.listener?.status === "connected" ? running.client ?? null : null,
       publishEvent: (id) => webhooks.publishEvent(id),
+      // Đọc thêm từ Zalo dùng chung hàng đợi chậm của listener (cách nhau ≥ 3 giây với mọi lệnh khác).
+      zaloReader: () => {
+        const limiter = running.rateLimit;
+        return running.listener?.status === "connected" && limiter ? (call) => limiter.read(call) : null;
+      },
       ...(config.MAX_DOWNLOAD_BYTES !== undefined ? { maxDownloadBytes: config.MAX_DOWNLOAD_BYTES } : {}),
       ...(config.OUTBOX_FILES_DIR !== undefined ? { outboxFilesDir: config.OUTBOX_FILES_DIR } : {}),
     },

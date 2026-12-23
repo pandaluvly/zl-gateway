@@ -147,6 +147,42 @@ export function resolveFile(message: MessageRow): Resolved | null {
   }
 }
 
+export type MessageLocation = Readonly<{ latitude: number; longitude: number; title: string | null }>;
+export type MessagePoll = Readonly<{ poll_id: string; action: string | null; question: string | null }>;
+
+const finiteNumber = (value: unknown): number | null => {
+  const number = typeof value === "number" ? value : typeof value === "string" && value.trim() !== "" ? Number(value) : NaN;
+  return Number.isFinite(number) ? number : null;
+};
+
+/** Toạ độ của tin vị trí (`chat.location.new`); null với loại khác hay toạ độ hỏng. */
+export function resolveLocation(message: MessageRow): MessageLocation | null {
+  if (message.type !== "chat.location.new" || message.recalled_at) return null;
+  const attachment = asRecord(message.attachment);
+  const params = attachmentParams(attachment);
+  const latitude = finiteNumber(params.latitude), longitude = finiteNumber(params.longitude);
+  if (latitude === null || longitude === null || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return null;
+  const title = typeof attachment.title === "string" && attachment.title.trim() !== "" ? attachment.title.trim() : null;
+  return { latitude, longitude, title };
+}
+
+/** Bình chọn của tin `group.poll` (tạo, bỏ phiếu, đóng…): mã poll để xem chi tiết qua `GET /v1/messages/{id}/poll`. */
+export function resolvePoll(message: MessageRow): MessagePoll | null {
+  if (message.type !== "group.poll") return null;
+  const attachment = asRecord(message.attachment);
+  const params = attachmentParams(attachment);
+  const pollId = params.pollId;
+  if ((typeof pollId !== "number" && typeof pollId !== "string") || !/^\d{1,15}$/.test(String(pollId))) return null;
+  const action = typeof attachment.action === "string" && attachment.action !== "" ? attachment.action : null;
+  const question = typeof params.question === "string" && params.question !== "" ? params.question : null;
+  return { poll_id: String(pollId), action, question };
+}
+
+/** Gắn `file`, `location`, `poll` vào một tin trả ra ngoài (danh sách tin, tìm kiếm, webhook). */
+export function withMessageExtras<Row extends MessageRow>(row: Row): Row & { file: MessageFile | null; location: MessageLocation | null; poll: MessagePoll | null } {
+  return { ...withFile(row), location: resolveLocation(row), poll: resolvePoll(row) };
+}
+
 /** Gắn trường `file` vào một tin trả ra ngoài (danh sách tin, tìm kiếm, webhook). */
 export function withFile<Row extends MessageRow>(row: Row): Row & { file: MessageFile | null } {
   const resolved = resolveFile(row);

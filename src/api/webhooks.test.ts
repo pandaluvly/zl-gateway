@@ -72,7 +72,7 @@ describe.skipIf(!testDatabaseUrl)("WebhookDispatcher", () => {
     expect(JSON.parse(body ?? "")).toEqual({
       event_type: "message.created",
       event: "message.created",
-      message: { msg_id: "d1", thread_id: "g-bep", sender_uid: "u1", sender_name: "Đức", ts: "2025-12-06T05:46:40.000Z", type: "text", text: "Công việc", attachment: null, recalled_at: null },
+      message: { msg_id: "d1", thread_id: "g-bep", sender_uid: "u1", sender_name: "Đức", ts: "2025-12-06T05:46:40.000Z", type: "text", text: "Công việc", attachment: null, recalled_at: null, quote: null, mentions: [], reactions: [] },
     });
     expect(headers?.["x-zg-signature"]).toBe(`sha256=${createHmac("sha256", webhook.secret).update(body ?? "").digest("hex")}`);
     expect(headers?.["x-zg-timestamp"]).toMatch(/^\d{10}$/);

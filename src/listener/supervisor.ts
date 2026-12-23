@@ -4,14 +4,15 @@ import { logger } from "../logger.js";
 import type { AlertKind, Notifier } from "../notify/index.js";
 import type { ZaloClient } from "../zalo/client.js";
 import { isLoginRejected } from "../zalo/loginError.js";
-import { CloseReason, type GroupEvent, type Message, type Undo } from "../zalo/zcaTypes.js";
+import { CloseReason, type GroupEvent, type Message, type Reaction, type Undo } from "../zalo/zcaTypes.js";
 import type { MessageStore } from "./store.js";
 
 export type ListenerStatus = "connected" | "reconnecting" | "need_qr" | "db_down" | "stopped";
 type BufferedEvent =
   | { event: "message"; data: Message }
   | { event: "undo"; data: Undo }
-  | { event: "group_event"; data: GroupEvent };
+  | { event: "group_event"; data: GroupEvent }
+  | { event: "reaction"; data: Reaction };
 
 // Mã đóng khi phiên khác đá mình; mọi mã còn lại coi là mạng / máy chủ.
 const KICK_CODES = new Set<number>([CloseReason.DuplicateConnection, CloseReason.KickConnection]);
@@ -67,6 +68,7 @@ export class ListenerSupervisor {
     this.client.on("message", (data) => void this.persist({ event: "message", data: data as Message }));
     this.client.on("undo", (data) => void this.persist({ event: "undo", data: data as Undo }));
     this.client.on("group_event", (data) => void this.persist({ event: "group_event", data: data as GroupEvent }));
+    this.client.on("reaction", (data) => void this.persist({ event: "reaction", data: data as Reaction }));
     this.client.on("closed", (code) => void this.closed(Number(code)));
     // "error" không có nghĩa là mất kết nối; đứt thật thì zca-js phát thêm "closed".
     this.client.on("error", (error) => logger.warn("Zalo listener error", errorSummary(error)));
@@ -203,6 +205,7 @@ export class ListenerSupervisor {
   private async save(item: BufferedEvent): Promise<void> {
     if (item.event === "message") await this.store.saveMessage(item.data);
     else if (item.event === "undo") await this.store.saveUndo(item.data);
+    else if (item.event === "reaction") await this.store.saveReaction(item.data);
     else await this.store.saveGroupEvent(item.data);
   }
 

@@ -4,7 +4,11 @@ import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 // Danh sách cho phép: gateway chỉ đọc. Thêm tên vào đây là mở thêm quyền trên tài khoản Zalo thật.
-const ALLOWED_API_MEMBERS = new Set(["login", "loginQR", "listener", "getOwnId", "getAllGroups", "getGroupInfo", "getUserInfo", "getContext"]);
+const ALLOWED_API_MEMBERS = new Set(["login", "loginQR", "listener", "getOwnId", "getAllGroups", "getGroupInfo", "getUserInfo", "getContext",
+  // Đọc thêm (spec 2026-12-22 Phần B, B1): chỉ đọc, qua RealZaloClient.read.
+  "getPollDetail", "getListReminder", "getReminderResponses", "getListBoard", "getPendingGroupMembers", "getGroupBlockedMember",
+  "getGroupLinkDetail", "getAllFriends", "getAliasList", "getSentFriendRequest", "getLabels", "getPinConversations", "getMute",
+  "getArchivedChatList", "getHiddenConversations", "searchSticker", "getStickersDetail"]);
 const CLIENT = "src/zalo/client.ts";
 const TYPES = "src/zalo/zcaTypes.ts";
 // Gửi tin (ADR-001 mục 6): client.ts gọi `this.api.sendMessage` ở đúng method RealZaloClient.sendMessage;

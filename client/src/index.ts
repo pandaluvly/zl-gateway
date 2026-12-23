@@ -42,6 +42,16 @@ export type Message = {
   recalled_at: string | null;
   /** File tải được của tin (ảnh, file, video, tin thoại, gif), null nếu không có. Tải bằng `downloadFile(msg_id)`. Gateway cũ (trước 18/12/2026) không trả trường này. */
   file?: MessageFile | null;
+  /** Tin này trả lời tin nào (gateway từ 22/12/2026). */
+  quote?: { msg_id: string | null; sender_uid: string | null; sender_name: string | null; text: string | null; ts: string | null } | null;
+  /** Người được nhắc tên @: vị trí, độ dài đoạn tên trong `text`. */
+  mentions?: { uid: string | null; pos: number; len: number }[];
+  /** Cảm xúc thả vào tin, mỗi người một cảm xúc; `icon` là mã của Zalo (vd `/-heart`). */
+  reactions?: { uid: string; icon: string; ts: string }[];
+  /** Toạ độ của tin vị trí. */
+  location?: { latitude: number; longitude: number; title: string | null } | null;
+  /** Bình chọn của tin `group.poll`; chi tiết bằng `poll(msg_id)`. */
+  poll?: { poll_id: string; action: string | null; question: string | null } | null;
   /** Chỉ có khi key phạm vi "tất cả" và gửi `include: "raw"`. */
   raw?: Record<string, unknown>;
 };
@@ -393,6 +403,27 @@ export function createClient(options: ClientOptions) {
      * Lỗi: 404 `no_file`/`not_found`, 413 `file_too_large` (> 25 MB), 502 `file_unavailable` (link hết hạn…), 504 `file_timeout`.
      */
     downloadFile: (msgId: string): Promise<DownloadedFile> => download(`/v1/messages/${segment(msgId)}/file`),
+
+    // Đọc thẳng từ Zalo (gateway từ 22/12/2026). Kết quả là dạng zca-js trả, có thể đổi theo Zalo.
+    // 503 `zalo_unavailable` khi listener chưa kết nối, 502 `zalo_error`, 504 `zalo_timeout`.
+    poll: (msgId: string): Promise<{ data: unknown }> => request("GET", `/v1/messages/${segment(msgId)}/poll`),
+    reminders: (threadId: string, params: { page?: number; count?: number } = {}): Promise<{ data: unknown }> =>
+      request("GET", `/v1/threads/${segment(threadId)}/reminders`, params),
+    reminderResponses: (threadId: string, reminderId: string): Promise<{ data: unknown }> =>
+      request("GET", `/v1/threads/${segment(threadId)}/reminders/${segment(reminderId)}/responses`),
+    board: (groupId: string, params: { page?: number; count?: number } = {}): Promise<{ data: unknown }> =>
+      request("GET", `/v1/threads/${segment(groupId)}/board`, params),
+    pendingMembers: (groupId: string): Promise<{ data: unknown }> => request("GET", `/v1/threads/${segment(groupId)}/members/pending`),
+    blockedMembers: (groupId: string, params: { page?: number; count?: number } = {}): Promise<{ data: unknown }> =>
+      request("GET", `/v1/threads/${segment(groupId)}/members/blocked`, params),
+    groupLink: (groupId: string): Promise<{ data: unknown }> => request("GET", `/v1/threads/${segment(groupId)}/link`),
+    /** Ba route dưới và `conversations` chỉ cho key phạm vi "tất cả". */
+    friends: (params: { page?: number; count?: number } = {}): Promise<{ data: unknown }> => request("GET", "/v1/friends", params),
+    friendAliases: (params: { page?: number; count?: number } = {}): Promise<{ data: unknown }> => request("GET", "/v1/friends/aliases", params),
+    sentFriendRequests: (): Promise<{ data: unknown }> => request("GET", "/v1/friends/sent-requests"),
+    conversations: (kind: "labels" | "pinned" | "muted" | "archived" | "hidden"): Promise<{ data: unknown }> => request("GET", `/v1/conversations/${kind}`),
+    stickers: (q: string, limit?: number): Promise<{ data: unknown }> => request("GET", "/v1/stickers", limit === undefined ? { q } : { q, limit }),
+    stickersDetail: (ids: number[]): Promise<{ data: unknown }> => request("GET", "/v1/stickers/detail", { ids: ids.join(",") }),
 
     people: (params: PeopleParams = {}): Promise<PersonPage> => request("GET", "/v1/people", params),
     person: (uid: string): Promise<Person> => request("GET", `/v1/people/${segment(uid)}`),

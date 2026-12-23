@@ -7,7 +7,7 @@ import { SessionStoreError, SessionUnavailableError } from "./loginError.js";
 import { processLoginThrottle, type LoginThrottle } from "./loginThrottle.js";
 import { ThreadType, type GroupInfo, type LoginQRCallback, type ProfileInfo } from "./zcaTypes.js";
 
-export type ListenerEvent = "connected" | "message" | "undo" | "group_event" | "closed" | "error";
+export type ListenerEvent = "connected" | "message" | "undo" | "group_event" | "reaction" | "closed" | "error";
 export type ListenerHandler = (...args: unknown[]) => void;
 export type ZaloGroupInfo = GroupInfo;
 export type ZaloThreadKind = "user" | "group";
@@ -33,6 +33,30 @@ export function fileRulesFromContext(context: unknown): ZaloFileRules | null {
   return { restrictedExts, maxFileBytes: Number.isFinite(maxMb) && maxMb > 0 ? maxMb * 1024 * 1024 : null };
 }
 
+/**
+ * Một lần ĐỌC thêm từ Zalo (spec 2026-12-22 Phần B, B1). Danh sách đóng: mỗi loại một API zca-js chỉ đọc.
+ * Kết quả trả nguyên dạng zca-js (Zalo có thể đổi), API gateway chỉ chuyển tiếp.
+ */
+export type ZaloReadCall =
+  | Readonly<{ name: "getPollDetail"; pollId: number }>
+  | Readonly<{ name: "getListReminder"; threadId: string; kind: ZaloThreadKind; page: number; count: number }>
+  | Readonly<{ name: "getReminderResponses"; reminderId: string }>
+  | Readonly<{ name: "getListBoard"; groupId: string; page: number; count: number }>
+  | Readonly<{ name: "getPendingGroupMembers"; groupId: string }>
+  | Readonly<{ name: "getGroupBlockedMember"; groupId: string; page: number; count: number }>
+  | Readonly<{ name: "getGroupLinkDetail"; groupId: string }>
+  | Readonly<{ name: "getAllFriends"; page: number; count: number }>
+  | Readonly<{ name: "getAliasList"; page: number; count: number }>
+  | Readonly<{ name: "getSentFriendRequest" }>
+  | Readonly<{ name: "getLabels" }>
+  | Readonly<{ name: "getPinConversations" }>
+  | Readonly<{ name: "getMute" }>
+  | Readonly<{ name: "getArchivedChatList" }>
+  | Readonly<{ name: "getHiddenConversations" }>
+  | Readonly<{ name: "searchSticker"; keyword: string; limit: number }>
+  | Readonly<{ name: "getStickersDetail"; stickerIds: number[] }>;
+export type ZaloReadName = ZaloReadCall["name"];
+
 export interface ZaloClient {
   login(): Promise<void>;
   /** Đăng nhập bằng QR; xong thì client đã đăng nhập, gọi thẳng start() được. */
@@ -41,6 +65,8 @@ export interface ZaloClient {
   /** Luật file Zalo của phiên đang chạy; null khi chưa đăng nhập hay không đọc được. */
   fileRules(): ZaloFileRules | null;
   getAllGroups(): Promise<Record<string, unknown>>;
+  /** Đọc thêm một thứ từ Zalo (danh sách đóng ZaloReadCall). Không đổi gì trên Zalo. */
+  read(call: ZaloReadCall): Promise<unknown>;
   getGroupInfo(ids: string[]): Promise<{ gridInfoMap?: Record<string, ZaloGroupInfo> }>;
   getUserInfo(ids: string[]): Promise<{ changed_profiles?: Record<string, ProfileInfo> }>;
   /**
@@ -132,6 +158,29 @@ export class RealZaloClient implements ZaloClient {
       : { max_file_mb: null, restricted_exts: null });
   }
   getAllGroups(): Promise<Record<string, unknown>> { return this.api.getAllGroups(); }
+
+  read(call: ZaloReadCall): Promise<unknown> {
+    const type = (kind: ZaloThreadKind) => kind === "group" ? ThreadType.Group : ThreadType.User;
+    switch (call.name) {
+      case "getPollDetail": return this.api.getPollDetail(call.pollId);
+      case "getListReminder": return this.api.getListReminder({ page: call.page, count: call.count }, call.threadId, type(call.kind));
+      case "getReminderResponses": return this.api.getReminderResponses(call.reminderId);
+      case "getListBoard": return this.api.getListBoard({ page: call.page, count: call.count }, call.groupId);
+      case "getPendingGroupMembers": return this.api.getPendingGroupMembers(call.groupId);
+      case "getGroupBlockedMember": return this.api.getGroupBlockedMember({ page: call.page, count: call.count }, call.groupId);
+      case "getGroupLinkDetail": return this.api.getGroupLinkDetail(call.groupId);
+      case "getAllFriends": return this.api.getAllFriends(call.count, call.page);
+      case "getAliasList": return this.api.getAliasList(call.count, call.page);
+      case "getSentFriendRequest": return this.api.getSentFriendRequest();
+      case "getLabels": return this.api.getLabels();
+      case "getPinConversations": return this.api.getPinConversations();
+      case "getMute": return this.api.getMute();
+      case "getArchivedChatList": return this.api.getArchivedChatList();
+      case "getHiddenConversations": return this.api.getHiddenConversations();
+      case "searchSticker": return this.api.searchSticker(call.keyword, call.limit);
+      case "getStickersDetail": return this.api.getStickersDetail(call.stickerIds);
+    }
+  }
   getGroupInfo(ids: string[]): Promise<{ gridInfoMap?: Record<string, ZaloGroupInfo> }> { return this.api.getGroupInfo(ids); }
   getUserInfo(ids: string[]): Promise<{ changed_profiles?: Record<string, ProfileInfo> }> { return this.api.getUserInfo(ids); }
 
@@ -197,6 +246,15 @@ export class FakeZaloClient implements ZaloClient {
   async loginQR(callback: LoginQRCallback): Promise<void> { this.calls.push("loginQR"); await this.qrScript(callback); }
   getOwnId(): string { return this.ownId; }
   async getAllGroups(): Promise<Record<string, unknown>> { this.calls.push("getAllGroups"); return this.groups; }
+  /** Kết quả giả cho read(), theo tên; không có thì ném lỗi như Zalo từ chối. */
+  readResults: Partial<Record<ZaloReadName, unknown>> = {};
+  readonly reads: ZaloReadCall[] = [];
+  async read(call: ZaloReadCall): Promise<unknown> {
+    this.calls.push(`read:${call.name}`);
+    this.reads.push(call);
+    if (!(call.name in this.readResults)) throw Object.assign(new Error("fake zalo read refused"), { code: -1 });
+    return this.readResults[call.name];
+  }
   async getGroupInfo(ids: string[]): Promise<{ gridInfoMap?: Record<string, ZaloGroupInfo> }> {
     this.calls.push(`getGroupInfo:${ids.join(",")}`);
     return { gridInfoMap: Object.fromEntries(ids.filter((id) => this.groupInfo[id]).map((id) => [id, this.groupInfo[id]!])) };

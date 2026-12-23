@@ -5,10 +5,11 @@ import { ApiError, notFound } from "./errors.js";
 import { MESSAGE_CREATED, registerEventRoutes, WEBHOOK_EVENT_TYPES } from "./events.js";
 import { authenticate, type ApiKey } from "./keys.js";
 import { messageColumns } from "./messageColumns.js";
-import { registerMessageFileRoute, withFile, type FetchFn } from "./messageFile.js";
+import { registerMessageFileRoute, withMessageExtras, type FetchFn } from "./messageFile.js";
 import { registerOutboxRoutes, type ZaloClientSource } from "./outbox.js";
 import { inScope, tagScope } from "./scope.js";
 import { registerTaskRoutes } from "./tasks.js";
+import { registerZaloReadRoutes, type ZaloReaderSource } from "./zaloReads.js";
 import { checkWebhookUrl, WebhookUrlError, type Resolver } from "./ssrf.js";
 import { createWebhookSecret, type ThreadFilter } from "./webhooks.js";
 
@@ -35,6 +36,8 @@ export type RouteDependencies = Readonly<{
   maxDownloadBytes?: number;
   /** Thư mục cất byte tệp kèm của nháp (biến OUTBOX_FILES_DIR). Không đặt thì byte nằm trong Postgres, trần nhỏ như cũ. */
   outboxFilesDir?: string;
+  /** Đọc thêm từ Zalo qua hàng đợi chậm của listener (B1). Không đặt thì các route đó trả 503. */
+  zaloReader?: ZaloReaderSource;
 }>;
 
 type MessageRow = { msg_id: string; type: string | null; attachment: unknown; recalled_at: unknown };
@@ -89,7 +92,7 @@ async function messagePage(pool: Pool, key: ApiKey, query: MessageQuery, threadI
      FROM messages m WHERE ${where.join(" AND ")} ORDER BY m.ts, m.id LIMIT $${params.push(query.limit + 1)}`,
     params,
   );
-  return toPage(result.rows.map(withFile), query.limit, query.cursor ?? null);
+  return toPage(result.rows.map(withMessageExtras), query.limit, query.cursor ?? null);
 }
 
 async function visibleThread(pool: Pool, key: ApiKey, id: string) {
@@ -114,7 +117,7 @@ function peopleQuery(key: ApiKey, params: unknown[]): string {
     FROM people p JOIN visible v ON v.uid = p.uid`;
 }
 
-export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => null, publishEvent = () => undefined, now = Date.now, fetchMedia = fetch, maxDownloadBytes, outboxFilesDir }: RouteDependencies): FastifyPluginAsync => async (v1) => {
+export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => null, publishEvent = () => undefined, now = Date.now, fetchMedia = fetch, maxDownloadBytes, outboxFilesDir, zaloReader = () => null }: RouteDependencies): FastifyPluginAsync => async (v1) => {
   // Hook gắn vào route của plugin, không so chuỗi URL: /%761/… vẫn khớp route /v1.
   v1.addHook("onRequest", async (request) => {
     request.apiKey = await authenticate(pool, request.headers.authorization);
@@ -196,7 +199,7 @@ export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => 
         params,
       );
       request.rowsReturned = result.rows.length;
-      return { data: result.rows.map(withFile) };
+      return { data: result.rows.map(withMessageExtras) };
     },
   );
 
@@ -290,6 +293,7 @@ export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => 
 
   registerMessageFileRoute(v1, pool, keyOf, fetchMedia, maxDownloadBytes === undefined ? {} : { maxBytes: maxDownloadBytes });
   registerTaskRoutes(v1, pool, keyOf);
+  registerZaloReadRoutes(v1, pool, keyOf, zaloReader, now);
   registerOutboxRoutes(v1, pool, keyOf, zaloClient, outboxFilesDir === undefined ? {} : { filesDir: outboxFilesDir });
   registerEventRoutes(v1, pool, keyOf, { publishEvent, now });
 };

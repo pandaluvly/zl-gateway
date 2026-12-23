@@ -9,6 +9,7 @@ export type { GroupEvent, TGroupEventBase } from "../../node_modules/zca-js/dist
 export { GroupEventType } from "../../node_modules/zca-js/dist/models/GroupEvent.js";
 export type { GroupMessage, Message, TAttachmentContent, TGroupMessage, TMessage, UserMessage } from "../../node_modules/zca-js/dist/models/Message.js";
 export type { Undo, TUndo } from "../../node_modules/zca-js/dist/models/Undo.js";
+export type { Reaction, TReaction } from "../../node_modules/zca-js/dist/models/Reaction.js";
 export type { GetAllGroupsResponse } from "../../node_modules/zca-js/dist/apis/getAllGroups.js";
 export type { GroupInfoResponse } from "../../node_modules/zca-js/dist/apis/getGroupInfo.js";
 export type { ProfileInfo } from "../../node_modules/zca-js/dist/apis/getUserInfo.js";
