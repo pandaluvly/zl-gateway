@@ -580,7 +580,9 @@ paths:
       tags: [outbox]
       operationId: updateDraft
       summary: Sửa chữ của nháp
-      description: Chỉ khi nháp còn `draft`, không thì 409 `invalid_state`. Luật `text` như khi tạo.
+      description: |
+        Chỉ khi nháp còn `draft`, không thì 409 `invalid_state`; nháp `forward` không sửa được (409). Luật `text` như khi tạo.
+        Không gửi `options` thì giữ tham số cũ và kiểm lại theo chữ mới (vị trí @tên, định dạng).
       parameters:
         - $ref: "#/components/parameters/DraftId"
       requestBody:
@@ -1390,7 +1392,7 @@ components:
       description: |
         Trạng thái không cho phép: `invalid_state` (nháp không còn ở trạng thái cần), `send_disabled` (gửi đang tắt),
         `no_recent_incoming` (thread không có tin của người khác trong 30 ngày), `too_many_files` (nháp đã có 5 file),
-        `file_expired` (byte file của nháp quá 30 ngày đã bị dọn, tạo nháp mới).
+        `file_expired` (byte file của nháp quá 30 ngày đã bị dọn, tạo nháp mới), `quote_gone` (tin được trích dẫn đã bị thu hồi).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -1446,7 +1448,7 @@ components:
             code:
               type: string
               description: Mã máy đọc được.
-              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, no_poll, not_a_group, zalo_error, zalo_timeout, zalo_busy, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete, upload_timeout, upload_busy, storage_full]
+              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, no_poll, not_a_group, zalo_error, zalo_timeout, zalo_busy, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete, upload_timeout, upload_busy, storage_full, invalid_options, quote_gone]
             message:
               type: string
     Health:
@@ -1793,12 +1795,66 @@ components:
         thread_id: { $ref: "#/components/schemas/Text" }
         text: { $ref: "#/components/schemas/DraftText" }
         source: { type: string, enum: [llm, manual] }
+        kind:
+          type: string
+          enum: [message, sticker, card, link, forward]
+          default: message
+          description: |
+            `message` chữ (và file như cũ). `sticker` (chữ rỗng, `sticker_id` và `cate_id` lấy từ `GET /v1/stickers`).
+            `card` danh thiếp (chữ rỗng, `user_id` là người key thấy được ở `GET /v1/people`, không nhận số điện thoại). `link` (chữ là lời kèm).
+            `forward` chuyển tiếp chữ (tối đa 2000 ký tự) của một tin key đọc được vào chính thread của nháp; chữ lấy từ tin gốc, không sửa được.
+            Tin đi như chữ của chủ tài khoản, không kèm dấu chuyển tiếp từ ai.
+        options: { $ref: "#/components/schemas/DraftOptions" }
+    DraftOptions:
+      type: object
+      additionalProperties: false
+      description: |
+        Mỗi loại chỉ nhận trường của nó, thừa thì 400 `invalid_options`. Loại `message`: `quote_msg_id` (tin cùng thread, chưa thu hồi;
+        bị thu hồi trước lúc gửi thì 409 `quote_gone`), `mentions` (chỉ nhóm; `uid` là thành viên hiện tại hoặc `-1` cho cả nhóm;
+        vị trí tính theo UTF-16, phải nằm trong chữ và không chồng nhau), `styles`, `urgency` (0 thường, 1 quan trọng, 2 khẩn).
+        Bốn trường này cần chữ không rỗng. Không trích dẫn được tin bình chọn. Lúc gửi, tham số đã lưu sai dạng thì 409 `invalid_options`.
+      properties:
+        quote_msg_id: { type: string, minLength: 1, maxLength: 200 }
+        mentions:
+          type: array
+          maxItems: 50
+          items:
+            type: object
+            additionalProperties: false
+            required: [uid, pos, len]
+            properties:
+              uid: { type: string, minLength: 1, maxLength: 50 }
+              pos: { type: integer, minimum: 0, maximum: 2000 }
+              len: { type: integer, minimum: 1, maximum: 2000 }
+        styles:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            additionalProperties: false
+            required: [start, len, st]
+            properties:
+              start: { type: integer, minimum: 0, maximum: 2000 }
+              len: { type: integer, minimum: 1, maximum: 2000 }
+              st:
+                type: string
+                enum: [b, i, u, s, c_db342e, c_f27806, c_f7b503, c_15a85f, f_13, f_18, lst_1, lst_2]
+                description: Đậm, nghiêng, gạch dưới, gạch ngang, bốn màu, chữ nhỏ, chữ lớn, danh sách chấm, danh sách số.
+        urgency: { type: integer, enum: [0, 1, 2] }
+        sticker_id: { type: integer, minimum: 1, maximum: 999999999 }
+        cate_id: { type: integer, minimum: 1, maximum: 999999999 }
+        type: { type: integer, minimum: 1, maximum: 99, description: Loại sticker, mặc định 1. }
+        user_id: { type: string, minLength: 1, maxLength: 50, pattern: "^\\d{1,30}$" }
+        url: { type: string, minLength: 8, maxLength: 2000, description: http hoặc https, không có tên đăng nhập hay mật khẩu. }
+        msg_id: { type: string, minLength: 1, maxLength: 200 }
     DraftPatch:
       type: object
       additionalProperties: false
       required: [text]
       properties:
         text: { $ref: "#/components/schemas/DraftText" }
+        options:
+          $ref: "#/components/schemas/DraftOptions"
     DraftSend:
       type: object
       additionalProperties: false
@@ -1807,12 +1863,18 @@ components:
         confirm: { type: boolean, enum: [true] }
     Draft:
       type: object
-      required: [id, thread_id, thread_name, thread_type, text, source, status, created_by, approved_by, approved_at, sent_at, error, created_at, files]
+      required: [id, thread_id, thread_name, thread_type, kind, options, text, source, status, zalo_msg_ids, created_by, approved_by, approved_at, sent_at, error, created_at, files]
       properties:
         id: { type: string }
         thread_id: { type: string }
         thread_name: { type: [string, "null"] }
         thread_type: { type: string, enum: [group, user] }
+        kind: { type: string, enum: [message, sticker, card, link, forward] }
+        options: { $ref: "#/components/schemas/DraftOptions" }
+        zalo_msg_ids:
+          type: array
+          items: { type: string }
+          description: Mã tin Zalo trả về khi đã gửi; rỗng khi chưa gửi.
         text: { type: string }
         source: { type: string, enum: [llm, manual, auto_rule] }
         status: { type: string, enum: [draft, approved, sent, rejected, failed] }

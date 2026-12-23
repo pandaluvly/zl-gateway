@@ -16,16 +16,20 @@ const TYPES = "src/zalo/zcaTypes.ts";
 const OUTBOX = "src/outbox/index.ts";
 const OUTBOX_API = "src/api/outbox.ts";
 const SEND_CALL = /\.sendMessage\s*\(/g;
+// Gửi dạng khác (spec 2026-12-22 B2): các lệnh này chỉ được gọi trong RealZaloClient.sendSpecial; `.sendSpecial(` chỉ ở OUTBOX.
+const SPECIAL_SEND_MEMBERS = new Set(["sendSticker", "sendCard", "sendLink", "forwardMessage"]);
+const SPECIAL_CALL = /\.sendSpecial\s*\(/g;
 
-/** `this.api.sendMessage` nằm thẳng trong method `sendMessage` của class RealZaloClient. */
-const isAllowedSend = (path: string, node: ts.Node): boolean => {
+/** `this.api.<member>` nằm thẳng trong method `method` của class RealZaloClient. */
+const isInsideClientMethod = (path: string, node: ts.Node, method: string): boolean => {
   if (path !== CLIENT) return false;
   let current: ts.Node | undefined = node.parent;
   while (current && !ts.isMethodDeclaration(current) && !ts.isFunctionLike(current)) current = current.parent;
-  if (!current || !ts.isMethodDeclaration(current) || current.name.getText() !== "sendMessage") return false;
+  if (!current || !ts.isMethodDeclaration(current) || current.name.getText() !== method) return false;
   const owner = current.parent;
   return ts.isClassDeclaration(owner) && owner.name?.text === "RealZaloClient";
 };
+const isAllowedSend = (path: string, node: ts.Node): boolean => isInsideClientMethod(path, node, "sendMessage");
 
 const isApiReference = (node: ts.Node): boolean => {
   if (ts.isPropertyAccessExpression(node)) return node.name.text === "api";
@@ -98,6 +102,7 @@ export function violations(path: string, text: string): string[] {
       const member = memberOf(value);
       if (member !== undefined) {
         if (member === "sendMessage" && isAllowedSend(path, value)) { /* chỗ gửi duy nhất */ }
+        else if (member !== null && SPECIAL_SEND_MEMBERS.has(member) && isInsideClientMethod(path, value, "sendSpecial")) { /* gửi dạng khác */ }
         else if (member === null || !ALLOWED_API_MEMBERS.has(member)) report(value, "member not in the allow list");
       } else if (!isAssignmentTarget(value) && !isTruthinessCheck(value)) {
         report(value, "API object escapes (alias, argument, return, …)");
@@ -139,8 +144,19 @@ describe("read-only Zalo boundary", () => {
     expect(sources.filter(({ path, text }) => path !== OUTBOX && path !== CLIENT && calls(text) > 0).map(({ path }) => path)).toEqual([]);
     expect(calls(sources.find(({ path }) => path === OUTBOX)?.text ?? "")).toBe(1);
     expect(calls(sources.find(({ path }) => path === CLIENT)?.text ?? "")).toBe(1);
+    // `.sendSpecial(` (gửi sticker, danh thiếp, link, chuyển tiếp) chỉ được gọi ở OUTBOX, đúng một chỗ.
+    const specialCalls = (text: string) => [...text.matchAll(SPECIAL_CALL)].length;
+    expect(sources.filter(({ path, text }) => path !== OUTBOX && specialCalls(text) > 0).map(({ path }) => path)).toEqual([]);
+    expect(specialCalls(sources.find(({ path }) => path === OUTBOX)?.text ?? "")).toBe(1);
     // Module outbox chỉ được nạp ở file route outbox.
     expect(others.filter(({ path, text }) => path !== OUTBOX_API && /["'][./]*\/outbox(\/[^"']*)?["']/.test(text)).map(({ path }) => path)).toEqual([]);
+  });
+
+  it("allows special sends only inside RealZaloClient.sendSpecial", () => {
+    expect(violations(CLIENT, "class RealZaloClient { async sendSpecial() { return this.api.sendSticker(a, b, c); } }")).toEqual([]);
+    expect(violations(CLIENT, "class RealZaloClient { async sendMessage() { return this.api.sendSticker(a, b, c); } }")).not.toEqual([]);
+    expect(violations(CLIENT, "class RealZaloClient { async read() { return this.api.forwardMessage(a, b, c); } }")).not.toEqual([]);
+    expect(violations("src/api/x.ts", "class RealZaloClient { async sendSpecial() { return this.api.sendCard(a, b, c); } }")).not.toEqual([]);
   });
 
   it("allows this.api.sendMessage only inside RealZaloClient.sendMessage", () => {

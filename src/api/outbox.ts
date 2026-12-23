@@ -11,10 +11,11 @@ import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
 import {
   FILE_LIMITS, type FileLimits, type NewOutboxFile, OutboxDisabledError, OutboxStorageFullError, OutboxEmptyError, OutboxFileExpiredError, OutboxFileLimitError, OutboxFileNotFoundError,
-  OutboxNoRecentIncomingError, OutboxRateLimitError, OutboxSendFailedError, OutboxService, OutboxStateError, OutboxUnavailableError,
-  type OutboxSource, type OutboxStatus,
+  OutboxInvalidOptionsError, OutboxNoRecentIncomingError, OutboxQuoteGoneError, OutboxRateLimitError, OutboxSendFailedError, OutboxService, OutboxStateError, OutboxUnavailableError,
+  type OutboxKind, type OutboxOptions, type OutboxSource, type OutboxStatus,
 } from "../outbox/index.js";
 import type { ZaloClient } from "../zalo/client.js";
+import { checkDraftOptions, DRAFT_KINDS, optionsSchema } from "./draftOptions.js";
 import { ApiError, notFound } from "./errors.js";
 import { checkUpload, FileTypeError, MAX_FILENAME, needsWholeFile, validFilename, type ZaloFileRules } from "./fileTypes.js";
 import type { ApiKey } from "./keys.js";
@@ -38,7 +39,11 @@ export const createBodySchema = {
   type: "object",
   additionalProperties: false,
   required: ["thread_id", "text", "source"],
-  properties: { thread_id: threadId, text: draftText, source: { type: "string", enum: [...SOURCES] } },
+  properties: {
+    thread_id: threadId, text: draftText, source: { type: "string", enum: [...SOURCES] },
+    kind: { type: "string", enum: [...DRAFT_KINDS], default: "message" },
+    options: optionsSchema,
+  },
 } as const;
 
 export const listQuerySchema = {
@@ -56,7 +61,7 @@ export const patchBodySchema = {
   type: "object",
   additionalProperties: false,
   required: ["text"],
-  properties: { text: draftText },
+  properties: { text: draftText, options: optionsSchema },
 } as const;
 
 export const fileBodySchema = {
@@ -79,8 +84,8 @@ export const sendBodySchema = {
 } as const;
 
 // `files`: metadata tệp kèm, không bao giờ có `data`.
-const ITEM_COLUMNS = `o.id::text AS id, o.thread_id, t.name AS thread_name, t.type AS thread_type, o.text, o.source, o.status,
-  o.created_by, o.approved_by, o.approved_at, o.sent_at, o.error, o.created_at,
+const ITEM_COLUMNS = `o.id::text AS id, o.thread_id, t.name AS thread_name, t.type AS thread_type, o.kind, o.options, o.text, o.source, o.status,
+  o.zalo_msg_ids, o.created_by, o.approved_by, o.approved_at, o.sent_at, o.error, o.created_at,
   coalesce((SELECT json_agg(json_build_object('id', f.id::text, 'kind', f.kind, 'filename', f.filename, 'media_type', f.media_type,
     'size', f.size, 'width', f.width, 'height', f.height) ORDER BY f.id) FROM outbox_files f WHERE f.outbox_id = o.id), '[]'::json) AS files`;
 
@@ -219,17 +224,19 @@ export function registerOutboxRoutes(
     return item;
   };
 
-  v1.post<{ Body: { thread_id: string; text: string; source: Exclude<OutboxSource, "auto_rule"> } }>(
+  v1.post<{ Body: { thread_id: string; text: string; source: Exclude<OutboxSource, "auto_rule">; kind: OutboxKind; options?: OutboxOptions } }>(
     "/outbox",
     { preValidation, schema: { body: createBodySchema } },
     async (request, reply) => {
       const key = keyOf(request);
-      const { thread_id: thread, source } = request.body;
-      const text = cleanText(request.body.text);
+      const { thread_id: thread, source, kind } = request.body;
       const params: unknown[] = [thread];
-      const visible = await pool.query(`SELECT t.id FROM threads t WHERE t.id = $1 AND ${inScope(key.scope, "t.id", params)}`, params);
-      if (visible.rows.length === 0) throw notFound();
-      const created = await service.createDraft(thread, text, source, key.name);
+      const visible = await pool.query<{ id: string; type: "group" | "user" }>(
+        `SELECT t.id, t.type FROM threads t WHERE t.id = $1 AND ${inScope(key.scope, "t.id", params)}`, params);
+      const row = visible.rows[0];
+      if (!row) throw notFound();
+      const checked = await checkDraftOptions(pool, key, row, kind, cleanText(request.body.text), request.body.options ?? {});
+      const created = await service.createDraft(thread, checked.text, source, key.name, kind, checked.options);
       request.rowsReturned = 1;
       return reply.code(201).send(await visibleItem(key, created.id));
     },
@@ -260,16 +267,20 @@ export function registerOutboxRoutes(
     return item;
   });
 
-  v1.patch<{ Params: { id: string }; Body: { text: string } }>(
+  v1.patch<{ Params: { id: string }; Body: { text: string; options?: OutboxOptions } }>(
     "/outbox/:id",
     { preValidation, schema: { body: patchBodySchema } },
     async (request) => {
       const key = keyOf(request);
       const { id } = request.params;
-      await visibleItem(key, id);
-      const text = cleanText(request.body.text);
+      const item = await visibleItem(key, id);
+      const kind = item.kind as OutboxKind;
+      if (kind === "forward") throw new ApiError(409, "invalid_state", "A forward draft carries the original text and cannot be edited; reject it and make a new one");
+      // Chữ đổi thì vị trí @tên và định dạng cũ phải kiểm lại theo chữ mới.
+      const checked = await checkDraftOptions(pool, key, { id: item.thread_id as string, type: item.thread_type as "group" | "user" }, kind,
+        cleanText(request.body.text), request.body.options ?? (item.options as OutboxOptions));
       try {
-        await service.updateText(id, text);
+        await service.updateText(id, checked.text, checked.options);
       } catch (error) {
         if (error instanceof OutboxStateError) throw new ApiError(409, "invalid_state", "Only a draft can be edited");
         throw error;
@@ -307,6 +318,8 @@ export function registerOutboxRoutes(
         if (error instanceof OutboxStateError) throw new ApiError(409, "invalid_state", "Only a draft can be sent");
         if (error instanceof OutboxEmptyError) throw new ApiError(400, "empty_message", "The draft has no text and no file; it is unchanged");
         if (error instanceof OutboxFileExpiredError) throw new ApiError(409, "file_expired", error.message);
+        if (error instanceof OutboxQuoteGoneError) throw new ApiError(409, "quote_gone", error.message);
+        if (error instanceof OutboxInvalidOptionsError) throw new ApiError(409, "invalid_options", error.message);
         if (error instanceof OutboxNoRecentIncomingError) throw new ApiError(409, "no_recent_incoming", error.message);
         if (error instanceof OutboxRateLimitError) throw new ApiError(429, "rate_limited", error.message);
         if (error instanceof OutboxUnavailableError) throw new ApiError(503, "zalo_unavailable", error.message);

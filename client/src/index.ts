@@ -172,9 +172,13 @@ export type Draft = {
   thread_id: string;
   thread_name: string | null;
   thread_type: "group" | "user";
+  kind: DraftKind;
+  options: DraftOptions;
   text: string;
   source: "llm" | "manual" | "auto_rule";
   status: DraftStatus;
+  /** Mã tin Zalo trả về khi đã gửi. */
+  zalo_msg_ids: string[];
   /** Tên key đã tạo nháp / đã bấm gửi. */
   created_by: string | null;
   approved_by: string | null;
@@ -201,7 +205,24 @@ export type DraftFile = {
  */
 export type NewDraftFile = { filename: string; mediaType: string; bytes: Uint8Array };
 /** `text` được rỗng khi nháp sẽ có file. */
-export type NewDraft = { thread_id: string; text: string; source: "llm" | "manual" };
+export type NewDraft = { thread_id: string; text: string; source: "llm" | "manual"; kind?: DraftKind; options?: DraftOptions };
+/** `sticker`, `card`: chữ rỗng. `forward`: chữ lấy từ tin gốc, không sửa được. */
+export type DraftKind = "message" | "sticker" | "card" | "link" | "forward";
+export type DraftTextStyle = "b" | "i" | "u" | "s" | "c_db342e" | "c_f27806" | "c_f7b503" | "c_15a85f" | "f_13" | "f_18" | "lst_1" | "lst_2";
+/** Mỗi loại chỉ nhận trường của nó. Vị trí @tên và định dạng tính theo UTF-16 (`String.length`). */
+export type DraftOptions = {
+  quote_msg_id?: string;
+  /** Chỉ nhóm; `uid` "-1" là cả nhóm. */
+  mentions?: { uid: string; pos: number; len: number }[];
+  styles?: { start: number; len: number; st: DraftTextStyle }[];
+  urgency?: 0 | 1 | 2;
+  sticker_id?: number;
+  cate_id?: number;
+  type?: number;
+  user_id?: string;
+  url?: string;
+  msg_id?: string;
+};
 export type DraftsParams = { status?: DraftStatus; thread_id?: string; limit?: number };
 /** `send_disabled`: gateway đang tắt gửi (SEND_MODE khác approve), nháp giữ nguyên. */
 export type SendDraftResult = { status: "sent"; draft: Draft } | { status: "send_disabled" };
@@ -453,7 +474,8 @@ export function createClient(options: ClientOptions) {
     listDrafts: (params: DraftsParams = {}): Promise<{ data: Draft[] }> => request("GET", "/v1/outbox", params),
     getDraft: (id: string): Promise<Draft> => request("GET", `/v1/outbox/${segment(id)}`),
     /** Chỉ khi còn `draft`; không thì 409 `invalid_state`. */
-    updateDraft: (id: string, text: string): Promise<Draft> => request("PATCH", `/v1/outbox/${segment(id)}`, {}, { text }),
+    updateDraft: (id: string, text: string, options?: DraftOptions): Promise<Draft> =>
+      request("PATCH", `/v1/outbox/${segment(id)}`, {}, options === undefined ? { text } : { text, options }),
     rejectDraft: (id: string): Promise<Draft> => request("POST", `/v1/outbox/${segment(id)}/reject`),
     /**
      * Thêm hình/file vào nháp còn `draft`. Không gửi gì lên Zalo. Lỗi: 409 `invalid_state`/`too_many_files`,

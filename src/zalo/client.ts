@@ -11,8 +11,27 @@ export type ListenerEvent = "connected" | "message" | "undo" | "group_event" | "
 export type ListenerHandler = (...args: unknown[]) => void;
 export type ZaloGroupInfo = GroupInfo;
 export type ZaloThreadKind = "user" | "group";
-/** msgId Zalo trả về (null nếu Zalo không trả). Có file: msgId của tin chữ nếu có, không thì của tệp đầu. */
-export type ZaloSendResult = Readonly<{ msgId: string | null }>;
+/**
+ * msgId Zalo trả về (null nếu Zalo không trả). Có file: msgId của tin chữ nếu có, không thì của tệp đầu.
+ * `msgIds`: mọi msgId của lần gửi (chữ và từng tệp), để thu hồi sau này.
+ */
+export type ZaloSendResult = Readonly<{ msgId: string | null; msgIds?: readonly string[] }>;
+
+/** Trích dẫn tin gốc: dữ liệu thô của tin đã lưu (zca-js cần đủ các trường này). */
+export type ZaloQuote = Readonly<{ content: unknown; msgType: string; propertyExt: unknown; uidFrom: string; msgId: string; cliMsgId: string; ts: string; ttl: number }>;
+/** Phần thêm của một tin chữ (spec 2026-12-22 B2): trả lời trích dẫn, nhắc tên @, định dạng chữ, mức khẩn. */
+export type ZaloMessageExtras = Readonly<{
+  quote?: ZaloQuote;
+  mentions?: readonly Readonly<{ uid: string; pos: number; len: number }>[];
+  styles?: readonly Readonly<{ start: number; len: number; st: string; indentSize?: number }>[];
+  urgency?: 0 | 1 | 2;
+}>;
+/** Gửi dạng khác chữ (B2). Danh sách đóng; mỗi loại một API gửi của zca-js. */
+export type ZaloSpecialSend =
+  | Readonly<{ name: "sendSticker"; sticker: Readonly<{ id: number; cateId: number; type: number }> }>
+  | Readonly<{ name: "sendCard"; userId: string }>
+  | Readonly<{ name: "sendLink"; link: string; msg: string }>
+  | Readonly<{ name: "forwardMessage"; message: string }>;
 /**
  * Một tệp kèm để gửi. `filename` phải có đuôi đúng loại: zca-js chọn cách tải lên theo đuôi
  * (jpg/jpeg/png/webp là ảnh, gif là gif, còn lại là file). Ảnh và gif cần `width`, `height`.
@@ -73,7 +92,9 @@ export interface ZaloClient {
    * Gửi MỘT nháp: chữ, kèm tệp nếu có. Chỉ `src/outbox/index.ts` được gọi (test/read-only-source.test.ts chặn chỗ khác),
    * và chỉ khi SEND_MODE=approve. Không thử lại.
    */
-  sendMessage(text: string, threadId: string, kind: ZaloThreadKind, attachments?: readonly ZaloAttachment[]): Promise<ZaloSendResult>;
+  sendMessage(text: string, threadId: string, kind: ZaloThreadKind, attachments?: readonly ZaloAttachment[], extras?: ZaloMessageExtras): Promise<ZaloSendResult>;
+  /** Gửi sticker, danh thiếp, link, chuyển tiếp (B2). Cùng luật như sendMessage: chỉ outbox gọi, chỉ khi SEND_MODE=approve. */
+  sendSpecial(send: ZaloSpecialSend, threadId: string, kind: ZaloThreadKind): Promise<ZaloSendResult>;
   on(event: ListenerEvent, handler: ListenerHandler): void;
   start(): void;
   stop(): void;
@@ -196,21 +217,50 @@ export class RealZaloClient implements ZaloClient {
   //   phải đang chạy. Không có báo thì zca-js chờ mãi: outbox cắt ở 120 giây (`timeout_unknown`).
   // - zca-js tự kiểm số tệp tối đa, cỡ tối đa và đuôi bị cấm theo cấu hình tài khoản (settings.features.sharefile), ném lỗi trước khi gửi.
   // - `msg` phải là chuỗi (kể cả rỗng): zca-js đọc `msg.length`.
-  async sendMessage(text: string, threadId: string, kind: ZaloThreadKind, attachments: readonly ZaloAttachment[] = []): Promise<ZaloSendResult> {
+  async sendMessage(text: string, threadId: string, kind: ZaloThreadKind, attachments: readonly ZaloAttachment[] = [], extras: ZaloMessageExtras = {}): Promise<ZaloSendResult> {
     // Chốt thứ hai sau OutboxService: SEND_MODE khác approve thì không bao giờ tới Zalo.
     if (readSendMode() !== "approve") throw new Error("send disabled");
-    const message = attachments.length === 0 ? text : {
+    const hasExtras = extras.quote !== undefined || (extras.mentions?.length ?? 0) > 0 || (extras.styles?.length ?? 0) > 0 || (extras.urgency ?? 0) !== 0;
+    const message = attachments.length === 0 && !hasExtras ? text : {
       msg: text,
-      attachments: attachments.map((file) => ({
-        data: file.data,
-        filename: file.filename,
-        metadata: { totalSize: file.totalSize, ...(file.width !== undefined && file.height !== undefined ? { width: file.width, height: file.height } : {}) },
-      })),
+      ...(extras.quote ? { quote: extras.quote } : {}),
+      ...(extras.mentions?.length ? { mentions: extras.mentions } : {}),
+      ...(extras.styles?.length ? { styles: extras.styles } : {}),
+      ...(extras.urgency ? { urgency: extras.urgency } : {}),
+      ...(attachments.length ? {
+        attachments: attachments.map((file) => ({
+          data: file.data,
+          filename: file.filename,
+          metadata: { totalSize: file.totalSize, ...(file.width !== undefined && file.height !== undefined ? { width: file.width, height: file.height } : {}) },
+        })),
+      } : {}),
     };
     const response = await this.api.sendMessage(message, threadId, kind === "group" ? ThreadType.Group : ThreadType.User) as
       { message?: { msgId?: unknown } | null; attachment?: { msgId?: unknown }[] } | undefined;
-    const msgId = response?.message?.msgId ?? response?.attachment?.[0]?.msgId;
-    return { msgId: msgId === undefined || msgId === null ? null : String(msgId) };
+    const ids = [response?.message?.msgId, ...(response?.attachment ?? []).map((item) => item?.msgId)]
+      .filter((id) => id !== undefined && id !== null && String(id) !== "").map(String);
+    return { msgId: ids[0] ?? null, msgIds: ids };
+  }
+
+  // Chỗ DUY NHẤT gọi các lệnh gửi dạng khác của zca-js (sendSticker, sendCard, sendLink, forwardMessage). Test nguồn chặn chỗ khác.
+  async sendSpecial(send: ZaloSpecialSend, threadId: string, kind: ZaloThreadKind): Promise<ZaloSendResult> {
+    if (readSendMode() !== "approve") throw new Error("send disabled");
+    const type = kind === "group" ? ThreadType.Group : ThreadType.User;
+    let response: unknown;
+    switch (send.name) {
+      case "sendSticker": response = await this.api.sendSticker(send.sticker, threadId, type); break;
+      case "sendCard": response = await this.api.sendCard({ userId: send.userId }, threadId, type); break;
+      case "sendLink": response = await this.api.sendLink({ link: send.link, ...(send.msg ? { msg: send.msg } : {}) }, threadId, type); break;
+      case "forwardMessage": {
+        const result = await this.api.forwardMessage({ message: send.message }, [threadId], type) as { success?: { msgId?: unknown }[]; fail?: unknown[] } | undefined;
+        if ((result?.fail?.length ?? 0) > 0 || (result?.success?.length ?? 0) === 0) throw Object.assign(new Error("forward failed"), { code: "forward_failed" });
+        response = { msgId: result?.success?.[0]?.msgId };
+        break;
+      }
+    }
+    const msgId = (response as { msgId?: unknown } | undefined)?.msgId;
+    const id = msgId === undefined || msgId === null || String(msgId) === "" ? null : String(msgId);
+    return { msgId: id, msgIds: id ? [id] : [] };
   }
 
   on(event: ListenerEvent, handler: ListenerHandler): void {
@@ -264,12 +314,17 @@ export class FakeZaloClient implements ZaloClient {
     return { changed_profiles: Object.fromEntries(ids.filter((id) => this.userInfo[id]).map((id) => [id, this.userInfo[id]!])) };
   }
   /** Tin "đã gửi" của fake: không đi đâu cả. `sendScript` ném lỗi để giả Zalo từ chối. */
-  readonly sent: { text: string; threadId: string; kind: ZaloThreadKind; attachments?: readonly ZaloAttachment[] }[] = [];
+  readonly sent: { text: string; threadId: string; kind: ZaloThreadKind; attachments?: readonly ZaloAttachment[]; extras?: ZaloMessageExtras; special?: ZaloSpecialSend }[] = [];
   sendScript: () => Promise<ZaloSendResult> = async () => ({ msgId: "fake-msg" });
-  async sendMessage(text: string, threadId: string, kind: ZaloThreadKind, attachments: readonly ZaloAttachment[] = []): Promise<ZaloSendResult> {
+  async sendMessage(text: string, threadId: string, kind: ZaloThreadKind, attachments: readonly ZaloAttachment[] = [], extras: ZaloMessageExtras = {}): Promise<ZaloSendResult> {
     this.calls.push(`sendMessage:${threadId}:${kind}`);
-    // Không có tệp thì ghi đúng hình dạng cũ, để test chỉ-chữ không phải đổi.
-    this.sent.push({ text, threadId, kind, ...(attachments.length > 0 ? { attachments } : {}) });
+    // Không có tệp hay phần thêm thì ghi đúng hình dạng cũ, để test chỉ-chữ không phải đổi.
+    this.sent.push({ text, threadId, kind, ...(attachments.length > 0 ? { attachments } : {}), ...(Object.keys(extras).length > 0 ? { extras } : {}) });
+    return this.sendScript();
+  }
+  async sendSpecial(send: ZaloSpecialSend, threadId: string, kind: ZaloThreadKind): Promise<ZaloSendResult> {
+    this.calls.push(`sendSpecial:${send.name}:${threadId}:${kind}`);
+    this.sent.push({ text: "", threadId, kind, special: send });
     return this.sendScript();
   }
   on(event: ListenerEvent, handler: ListenerHandler): void { this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler]); }
