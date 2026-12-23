@@ -227,6 +227,7 @@ Các loại:
 - **Thu hồi**: `message.undo` với `outbox_id` là nháp gateway đã gửi trong chính cuộc chat. Chỉ thu hồi được tin do gateway gửi. Vừa gửi xong mà báo 409 `target_gone` thì đợi vài giây cho tin quay về gateway rồi chạy lại.
 - **Xoá ở phía mình**: `message.delete_for_me`. Người khác vẫn thấy tin.
 - **Cuộc chat**: ghim, bỏ ghim, tắt thông báo (`duration`: 1h, 4h, until_8am, forever), bật lại, lưu trữ, bỏ lưu trữ, đánh dấu chưa đọc, đã đọc.
+- **Nhãn** của nhóm: `label.add`, `label.remove` với `label_id` lấy từ `GET /v1/conversations/labels`. Chỉ key phạm vi “tất cả”, chưa hỗ trợ chat riêng, không tạo hay xoá nhãn. Nhóm đang ở nhãn khác thì báo 409 `has_other_label`; thêm `"replace": true` để chuyển sang nhãn mới.
 - **Tin nhắn nhanh** của cả tài khoản: `quick_message.add`, `quick_message.update`, `quick_message.remove`. Không kèm `thread_id`, chỉ key phạm vi “tất cả”.
 
 Tham số đủ của từng loại ở `openapi.yaml`, mục `ActionCreate`.
@@ -242,5 +243,6 @@ Luật chạy:
 - Lúc chạy, gateway đọc lại thứ thao tác trỏ tới. Tin đã bị thu hồi chẳng hạn thì báo 409 `target_gone` và giữ nguyên nháp.
 - Zalo từ chối: 502 `action_failed`, thao tác thành `failed`, cột `error` là mã ngắn.
 - Hết 20 giây hay đứt mạng giữa chừng: 502 `result_unknown`. Zalo có thể đã làm rồi, nên phải mở Zalo xem trước khi tạo lại.
+- Nhãn: Zalo chỉ cho ghi đè cả bộ nhãn. Gateway lưu bản cũ 30 ngày, đổi đúng một chỗ, rồi đọc lại để so. Lệch thì báo 502 `result_unknown`, không tự ghi lần nữa. Lần đổi trước còn treo ở Zalo thì báo 503 `labels_busy`, đợi rồi chạy lại. Đừng sửa nhãn trên điện thoại đúng lúc đang chạy.
 
-Chưa mở: trả lời tự động (Zalo tự nhắn khách mà không qua duyệt từng tin) và sửa nhãn hội thoại (phải ghi đè cả bộ nhãn). Hai việc này để sau.
+Chưa mở: tạo, sửa câu trả lời tự động (Zalo tự nhắn khách mà không qua duyệt từng tin). Xem danh sách đang có ở `GET /v1/auto-replies`.

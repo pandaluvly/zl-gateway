@@ -3,10 +3,10 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import {
-  ActionDisabledError, ActionFailedError, ActionNoRecentIncomingError, ActionRateLimitError, ActionTooManyDraftsError, ActionService, ActionStateError, ActionTargetError, ActionUnavailableError,
+  ActionDisabledError, ActionFailedError, ActionLabelsBusyError, ActionNoRecentIncomingError, ActionOtherLabelError, ActionRateLimitError, ActionTooManyDraftsError, ActionService, ActionStateError, ActionTargetError, ActionUnavailableError,
   type ActionStatus,
 } from "../actions/index.js";
-import { ACTION_NAMES, isActionName, parseParams, scopeOf } from "../actions/catalog.js";
+import { ACTION_NAMES, isActionName, isLabelAction, parseParams, scopeOf } from "../actions/catalog.js";
 import { lookUpTarget, needsLookup } from "../actions/lookup.js";
 import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
@@ -77,9 +77,9 @@ function present(row: Row): Record<string, unknown> {
   return { ...item, target };
 }
 
-/** Thao tác cả tài khoản (thread rỗng) chỉ hiện cho key phạm vi tất cả; thao tác của cuộc chat theo phạm vi key. */
+/** Thao tác cả tài khoản (thread rỗng) và thao tác nhãn chỉ hiện cho key phạm vi tất cả; thao tác của cuộc chat theo phạm vi key. */
 const visible = (key: ApiKey, params: unknown[]): string =>
-  key.scope.all ? "true" : `(a.thread_id IS NOT NULL AND ${inScope(key.scope, "a.thread_id", params)})`;
+  key.scope.all ? "true" : `(a.thread_id IS NOT NULL AND a.action NOT LIKE 'label.%' AND ${inScope(key.scope, "a.thread_id", params)})`;
 
 export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (request: FastifyRequest) => ApiKey, zaloClient: () => ZaloClient | null, reads: ZaloReads): void {
   const service = new ActionService(pool, zaloClient);
@@ -88,6 +88,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
   const sweep = async (): Promise<void> => {
     try {
       const closed = await service.closeInterrupted();
+      await service.clearLabelBackups();
       if (closed) logger.warn("interrupted zalo actions closed", { closed });
     } catch (error) {
       logger.warn("could not close interrupted zalo actions", { code: errorCode(error) ?? null });
@@ -141,6 +142,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
         if (!key.scope.all) throw new ApiError(403, "forbidden", "Only a key that sees every chat can change account settings");
       } else {
         if (thread === undefined) throw new ApiError(400, "invalid_params", `${action} needs thread_id`);
+        if (isLabelAction(action) && !key.scope.all) throw new ApiError(403, "forbidden", "Only a key that sees every chat can change labels");
         const params: unknown[] = [thread];
         const found = await pool.query<{ type: "group" | "user" }>(`SELECT t.type FROM threads t WHERE t.id = $1 AND ${inScope(key.scope, "t.id", params)}`, params);
         const row = found.rows[0];
@@ -169,7 +171,8 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
           : null;
         const poll = found?.rows[0] ? resolvePoll(found.rows[0]) : null;
         const looked = await lookUpTarget(action, p, chat, poll ? Number(poll.poll_id) : null, (call) => reads(key, call));
-        if (!looked) throw new ApiError(400, "invalid_params", "Zalo does not list this reminder, note or poll option in this chat (only the first 50 are checked)");
+        if (!looked) throw new ApiError(400, "invalid_params", "Zalo does not list this reminder, note, poll option or label (reminders and notes: only the first 50 of this chat are checked)");
+        if (looked.labels?.otherLabel && p.replace !== true) throw new ApiError(409, "has_other_label", "This chat already has another label; use replace: true to move it");
         target = looked.target;
       }
       let created;
@@ -237,6 +240,8 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
         if (error instanceof ActionStateError) throw new ApiError(409, "invalid_state", "Only a draft action can run");
         if (error instanceof ActionTargetError) throw new ApiError(409, "target_gone", error.message);
         if (error instanceof ActionNoRecentIncomingError) throw new ApiError(409, "no_recent_incoming", error.message);
+        if (error instanceof ActionLabelsBusyError) throw new ApiError(503, "labels_busy", error.message);
+        if (error instanceof ActionOtherLabelError) throw new ApiError(409, "has_other_label", error.message);
         if (error instanceof ActionRateLimitError) throw new ApiError(429, "rate_limited", error.message);
         if (error instanceof ActionUnavailableError) throw new ApiError(503, "zalo_unavailable", error.message);
         if (error instanceof ActionFailedError) {

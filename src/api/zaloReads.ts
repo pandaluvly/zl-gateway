@@ -44,10 +44,12 @@ export function createZaloReads(reader: ZaloReaderSource, now: () => number = Da
   const recent = new Map<string, number[]>();
 
   return async (key, call, { fresh = false } = {}) => {
+    // `fresh` không ghép vào lần đọc thường đang chạy: lần đó có thể bắt đầu trước một thao tác ghi, trả bản cũ.
     const cacheKey = JSON.stringify(call);
+    const flightKey = fresh ? `fresh:${cacheKey}` : cacheKey;
     const hit = cache.get(cacheKey);
     if (!fresh && hit && now() - hit.at < READ_CACHE_MS) return hit.value;
-    const running = inflight.get(cacheKey);
+    const running = inflight.get(flightKey);
     if (running) return running;
     const run = reader();
     if (!run) throw new ApiError(503, "zalo_unavailable", "Zalo session is not ready");
@@ -68,10 +70,10 @@ export function createZaloReads(reader: ZaloReaderSource, now: () => number = Da
         if (timedOut) throw new ApiError(504, "zalo_timeout", "Zalo did not answer in time");
         throw new ApiError(502, "zalo_error", "Zalo refused or failed the request");
       } finally {
-        inflight.delete(cacheKey);
+        inflight.delete(flightKey);
       }
     })();
-    inflight.set(cacheKey, work);
+    inflight.set(flightKey, work);
     return work;
   };
 }
@@ -202,6 +204,12 @@ export function registerZaloReadRoutes(v1: FastifyInstance, pool: Pool, keyOf: (
       return reply(request, value);
     });
   }
+
+  // Câu trả lời tự động đang đặt trên Zalo. zca-js ghi là dành cho tài khoản kinh doanh: tài khoản thường có thể nhận 502.
+  v1.get("/auto-replies", { schema: noQuery }, async (request) => {
+    requireAll(keyOf(request));
+    return reply(request, await read(keyOf(request), { name: "getAutoReplyList" }));
+  });
 
   // Sticker: không phải dữ liệu riêng, key nào cũng đọc được. Tìm theo từ khoá, kèm chi tiết để gửi sau này.
   v1.get<{ Querystring: { q: string; limit: number } }>(

@@ -68,6 +68,7 @@ export type ZaloReadCall =
   | Readonly<{ name: "getAliasList"; page: number; count: number }>
   | Readonly<{ name: "getSentFriendRequest" }>
   | Readonly<{ name: "getLabels" }>
+  | Readonly<{ name: "getAutoReplyList" }>
   | Readonly<{ name: "getPinConversations" }>
   | Readonly<{ name: "getMute" }>
   | Readonly<{ name: "getArchivedChatList" }>
@@ -100,6 +101,8 @@ export type ZaloActionCall =
   | Readonly<{ name: "updateArchivedChatList"; threadId: string; kind: ZaloThreadKind; archived: boolean }>
   | Readonly<{ name: "addUnreadMark"; threadId: string; kind: ZaloThreadKind }>
   | Readonly<{ name: "removeUnreadMark"; threadId: string; kind: ZaloThreadKind }>
+  /** Ghi đè CẢ bộ nhãn: chỉ gọi với bản vừa đọc đã đổi đúng một chỗ (src/actions/labels.ts). */
+  | Readonly<{ name: "updateLabels"; labelData: readonly Record<string, unknown>[]; version: number }>
   | Readonly<{ name: "addQuickMessage"; keyword: string; title: string }>
   | Readonly<{ name: "updateQuickMessage"; itemId: number; keyword: string; title: string }>
   | Readonly<{ name: "removeQuickMessage"; itemId: number }>;
@@ -225,6 +228,7 @@ export class RealZaloClient implements ZaloClient {
       case "getAliasList": return this.api.getAliasList(call.count, call.page);
       case "getSentFriendRequest": return this.api.getSentFriendRequest();
       case "getLabels": return this.api.getLabels();
+      case "getAutoReplyList": return this.api.getAutoReplyList();
       case "getPinConversations": return this.api.getPinConversations();
       case "getMute": return this.api.getMute();
       case "getArchivedChatList": return this.api.getArchivedChatList();
@@ -331,6 +335,7 @@ export class RealZaloClient implements ZaloClient {
       case "updateArchivedChatList": return this.api.updateArchivedChatList(call.archived, { id: call.threadId, type: type(call.kind) });
       case "addUnreadMark": return this.api.addUnreadMark(call.threadId, type(call.kind));
       case "removeUnreadMark": return this.api.removeUnreadMark(call.threadId, type(call.kind));
+      case "updateLabels": return this.api.updateLabels({ labelData: call.labelData as never, version: call.version });
       case "addQuickMessage": return this.api.addQuickMessage({ keyword: call.keyword, title: call.title });
       case "updateQuickMessage": return this.api.updateQuickMessage({ keyword: call.keyword, title: call.title }, call.itemId);
       case "removeQuickMessage": return this.api.removeQuickMessage(call.itemId);

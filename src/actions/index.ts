@@ -7,7 +7,8 @@ import { logger } from "../logger.js";
 import { resolvePoll } from "../api/messageFile.js";
 import type { ZaloActionCall, ZaloClient, ZaloThreadKind } from "../zalo/client.js";
 import { hasRecentIncoming } from "../recentIncoming.js";
-import { isOutward, MUTE_DURATIONS, REACTION_ICONS, REMINDER_REPEAT, type ActionName } from "./catalog.js";
+import { isLabelAction, isOutward, MUTE_DURATIONS, REACTION_ICONS, REMINDER_REPEAT, type ActionName } from "./catalog.js";
+import { parseLabels, sameLabels, type LabelSet } from "./labels.js";
 import { lookUpTarget, needsLookup, sameTarget, type LookupResult, type StoredTarget, type ZaloLookup } from "./lookup.js";
 
 export type ActionStatus = "draft" | "approved" | "done" | "failed" | "rejected";
@@ -42,6 +43,21 @@ export class ActionNoRecentIncomingError extends Error {
   override readonly name = "ActionNoRecentIncomingError";
   constructor() { super("This chat has no message from anyone else in the last 30 days"); }
 }
+/** Nhóm đang ở nhãn khác mà không có `replace: true`. Giữ nháp. */
+export class ActionOtherLabelError extends Error {
+  override readonly name = "ActionOtherLabelError";
+  constructor() { super("This chat already has another label; use replace: true to move it"); }
+}
+/** Một lần ghi nhãn trước đó hết giờ mà chưa ngã ngũ: đọc lúc này có thể ra bản cũ rồi ghi đè mất thay đổi. Giữ nháp. */
+export class ActionLabelsBusyError extends Error {
+  override readonly name = "ActionLabelsBusyError";
+  constructor() { super("An earlier label change has not finished on Zalo yet; try again later"); }
+}
+/** Đã gửi bộ nhãn lên nhưng đọc lại không khớp, hoặc không đọc lại được. */
+class LabelCheckError extends Error {
+  override readonly name = "LabelCheckError";
+  constructor(readonly check: "labels_mismatch" | "labels_unverified") { super(check); }
+}
 export class ActionTooManyDraftsError extends Error {
   override readonly name = "ActionTooManyDraftsError";
   constructor() { super(`This key already has ${ACTION_LIMITS.openDrafts} draft actions; run or reject some first`); }
@@ -58,12 +74,13 @@ export class ActionFailedError extends Error {
   override readonly name = "ActionFailedError";
   constructor(readonly item: ActionItem) { super(`action ${item.id} failed: ${item.error}`); }
   /** Hết giờ hay đứt mạng: Zalo có thể đã nhận. Người bấm phải xem trên Zalo trước khi tạo lại. */
-  get unknown(): boolean { return this.item.error === "timeout_unknown" || this.item.error === "network"; }
+  get unknown(): boolean { return ["timeout_unknown", "network", "labels_mismatch", "labels_unverified"].includes(this.item.error ?? ""); }
 }
 
 /** Mã lỗi ngắn cho cột `error`: không chép message của Zalo. */
 function actionErrorCode(error: unknown): string {
   if (error instanceof Error && error.message === "zalo_action_timeout") return "timeout_unknown";
+  if (error instanceof LabelCheckError) return error.check;
   if (isNetworkError(error)) return "network";
   const code = errorCode(error);
   if (code !== undefined && /^-?\d{1,6}$/.test(code)) return `zalo_${code}`;
@@ -88,6 +105,11 @@ type Target = Readonly<{ id: string; type: ZaloThreadKind }>;
 type MessageRow = { msg_id: string; cli_msg_id: string | null; sender_uid: string | null; type: string | null; attachment: unknown; recalled_at: Date | null };
 
 export class ActionService {
+  /** Thao tác nhãn chạy lần lượt: đọc cả bộ, sửa, ghi đè. Hàng đợi trong tiến trình là đủ vì chỉ một tiến trình giữ phiên Zalo. */
+  private labelQueue: Promise<unknown> = Promise.resolve();
+  /** Lần ghi nhãn chưa ngã ngũ. Hết 20 giây thì thao tác kết thúc nhưng zca-js không huỷ được request, nó vẫn có thể tới Zalo. */
+  private labelWrite: Promise<unknown> | null = null;
+
   constructor(private readonly database: Pool, private readonly client: () => ZaloClient | null, private readonly environment: NodeJS.ProcessEnv = process.env,
     private readonly timeoutMs: number = ACTION_LIMITS.timeoutMs) {}
 
@@ -107,6 +129,11 @@ export class ActionService {
       "UPDATE zalo_actions SET status='failed', error='interrupted_unknown', done_at=now() WHERE status='approved' AND approved_at < now() - make_interval(mins => $1)",
       [ACTION_LIMITS.stuckMinutes]);
     return result.rowCount ?? 0;
+  }
+
+  /** Bản lưu bộ nhãn quá 30 ngày. */
+  async clearLabelBackups(): Promise<number> {
+    return (await this.database.query("DELETE FROM label_backups WHERE created_at < now() - interval '30 days'")).rowCount ?? 0;
   }
 
   /**
@@ -143,6 +170,17 @@ export class ActionService {
    * → có người nhắn trong 30 ngày (thao tác người khác thấy) → trần 30/10 phút và 200/ngày → có phiên Zalo → `approved` → gọi Zalo → `done` hoặc `failed`.
    */
   async run(id: string, approvedBy: string, read: ZaloLookup): Promise<ActionItem> {
+    const found = await this.database.query<{ action: ActionName }>("SELECT action FROM zalo_actions WHERE id = $1", [id]);
+    if (!found.rows[0] || !isLabelAction(found.rows[0].action)) return this.runNow(id, approvedBy, read);
+    const turn = this.labelQueue.then(() => {
+      if (this.labelWrite) throw new ActionLabelsBusyError();
+      return this.runNow(id, approvedBy, read);
+    });
+    this.labelQueue = turn.catch(() => undefined);
+    return turn;
+  }
+
+  private async runNow(id: string, approvedBy: string, read: ZaloLookup): Promise<ActionItem> {
     if (readSendMode(this.environment) !== "approve") {
       logger.info("zalo action refused", { id, mode: readSendMode(this.environment) });
       throw new ActionDisabledError();
@@ -180,6 +218,10 @@ export class ActionService {
         [id, approvedBy],
       );
       if (!approved.rows[0]) throw new ActionStateError(id, "run");
+      if (looked?.labels?.after) {
+        await db.query("INSERT INTO label_backups (action_id, label_data, version) VALUES ($1, $2, $3)",
+          [id, JSON.stringify(looked.labels.before.labelData), looked.labels.before.version]);
+      }
       return { item: approved.rows[0], client, calls };
     });
 
@@ -189,13 +231,27 @@ export class ActionService {
       for (const call of calls) {
         let timer: NodeJS.Timeout | undefined;
         try {
+          const acting = client.act(call);
+          if (call.name === "updateLabels") {
+            const write: Promise<unknown> = acting.then(() => undefined, () => undefined).then(() => { if (this.labelWrite === write) this.labelWrite = null; });
+            this.labelWrite = write;
+          }
           results.push(await Promise.race([
-            client.act(call),
+            acting,
             new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("zalo_action_timeout")), this.timeoutMs); }),
           ]));
+        } catch (error) {
+          // zca-js đọc phần trả lời SAU khi Zalo đã nhận: lỗi không có mã Zalo thì chưa chắc là bị từ chối. Đọc lại bên dưới mới biết.
+          if (call.name !== "updateLabels" || actionErrorCode(error) !== "action_failed") throw error;
         } finally {
           if (timer) clearTimeout(timer);
         }
+      }
+      if (looked?.labels) {
+        // Zalo trả cả bộ nhãn, chứa mã của mọi cuộc chat: không lưu vào kết quả.
+        results.length = 0;
+        if (looked.labels.after) await this.checkLabels(looked.labels.after, read);
+        results.push({ changed: looked.labels.after !== null });
       }
     } catch (error) {
       const code = actionErrorCode(error);
@@ -212,6 +268,14 @@ export class ActionService {
     );
     logger.info("zalo action done", { id, action: item.action });
     return done.rows[0]!;
+  }
+
+  /** Đọc lại sau khi ghi. Lệch thì chỉ báo, không ghi đè lần nữa: có thể chủ tài khoản vừa sửa nhãn trên điện thoại. */
+  private async checkLabels(sent: LabelSet, read: ZaloLookup): Promise<void> {
+    let now: LabelSet | null;
+    try { now = parseLabels(await read({ name: "getLabels" })); } catch { throw new LabelCheckError("labels_unverified"); }
+    if (!now) throw new LabelCheckError("labels_unverified");
+    if (!sameLabels(sent, now)) throw new LabelCheckError("labels_mismatch");
   }
 
   /** Dựng lệnh Zalo từ tham số đã kiểm; thứ nó trỏ tới đọc lại trong khoá. Hình dạng sai (sửa ngoài API) thì không chạy. */
@@ -324,6 +388,14 @@ export class ActionService {
       case "conversation.unarchive": return [{ name: "updateArchivedChatList", ...chat(), archived: false }];
       case "conversation.mark_unread": return [{ name: "addUnreadMark", ...chat() }];
       case "conversation.mark_read": return [{ name: "removeUnreadMark", ...chat() }];
+      case "label.add":
+      case "label.remove": {
+        group();
+        if (!looked?.labels) throw new ActionTargetError("The labels were not read");
+        if (looked.labels.otherLabel && !bool("replace")) throw new ActionOtherLabelError();
+        const after = looked.labels.after;
+        return after ? [{ name: "updateLabels", labelData: after.labelData, version: after.version }] : [];
+      }
       case "quick_message.add": return [{ name: "addQuickMessage", keyword: str("keyword"), title: str("text") }];
       case "quick_message.update": return [{ name: "updateQuickMessage", itemId: int("item_id"), keyword: str("keyword"), title: str("text") }];
       case "quick_message.remove": return [{ name: "removeQuickMessage", itemId: int("item_id") }];

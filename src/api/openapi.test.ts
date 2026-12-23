@@ -80,8 +80,8 @@ describe("openapi.yaml", () => {
     const scheme = deref((document.components as Json & { securitySchemes: Record<string, Json> }).securitySchemes.bearerAuth);
     expect(scheme).toMatchObject({ type: "http", scheme: "bearer" });
     expect(document.security).toEqual([{ bearerAuth: [] }]);
-    // Đường gửi duy nhất (chỉ chạy khi SEND_MODE=approve); không có đường tự trả lời.
-    expect([...spec().keys()].filter((key) => /send|reply|auto/i.test(key))).toEqual(["POST /v1/outbox/{id}/send"]);
+    // Đường gửi duy nhất (chỉ chạy khi SEND_MODE=approve); câu trả lời tự động chỉ ĐỌC được.
+    expect([...spec().keys()].filter((key) => /send|reply|replies|auto/i.test(key)).sort()).toEqual(["GET /v1/auto-replies", "POST /v1/outbox/{id}/send"]);
   });
 
   it("has unique operationIds and only resolvable $refs", () => {

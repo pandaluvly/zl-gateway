@@ -53,7 +53,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 actions", () => {
   });
 
   beforeEach(async () => {
-    await query("TRUNCATE zalo_actions, outbox, outbox_files, api_events, messages RESTART IDENTITY");
+    await query("TRUNCATE label_backups, zalo_actions, outbox, outbox_files, api_events, messages RESTART IDENTITY");
     await query(`INSERT INTO messages (msg_id,cli_msg_id,thread_id,sender_uid,ts,msg_type,text,attachment,raw) VALUES
       ('m-1','c-1','g-bep','u-an',now(),'webchat','Mai họp nhé',NULL,'{}'),
       ('m-poll','c-p','g-bep','u-an',now(),'group.poll',NULL,'{"action":"msginfo.actionlist","params":"{\\"pollId\\":4242,\\"question\\":\\"Ăn gì?\\"}"}','{}'),
@@ -287,6 +287,157 @@ describe.skipIf(!testDatabaseUrl)("API v1 actions", () => {
     for (const body of [{ action: "conversation.pin", thread_id: "g-bep" }, { action: "poll.lock", thread_id: "g-bep", params: { poll_msg_id: "m-poll" } }]) {
       expect((await run((await created(body)).id)).statusCode).toBe(200);
     }
+  });
+
+  describe("labels", () => {
+    const labels = () => ({ version: 5, lastUpdateTime: 1, labelData: [
+      { id: 1, text: "Khách", conversations: ["gg-nang", "gxa"], color: "#f00", odd: { keep: [1, 2] } },
+      { id: 2, text: "Việc", conversations: [] as string[], color: "#0f0" },
+    ] });
+    let zalo: ReturnType<typeof labels>;
+    const chatsOf = (id: number) => zalo.labelData.find((label) => label.id === id)?.conversations;
+
+    beforeEach(() => {
+      zalo = labels();
+      client.read = async (call) => { client.reads.push(call); return structuredClone(zalo); };
+      client.actScript = async (call) => {
+        if (call.name !== "updateLabels") throw new Error("unexpected");
+        zalo = { ...zalo, version: zalo.version + 1, labelData: structuredClone(call.labelData) as never };
+        return zalo;
+      };
+    });
+
+    it("adds and removes one group, keeping every other label and unknown field, and saves the old set", async () => {
+      const add = await created({ action: "label.add", thread_id: "g-bep", params: { label_id: 2 } });
+      expect(add).toMatchObject({ target: { kind: "label", label: "Việc", current_label: null } });
+      const done = await run(add.id);
+      expect(done.statusCode, done.body).toBe(200);
+      // Kết quả không chép mã các cuộc chat khác.
+      expect(done.json<Action>().result).toEqual({ changed: true });
+      const expected = labels().labelData;
+      expected[1]!.conversations = ["gg-bep"];
+      expect(zalo.labelData).toEqual(expected);
+      expect(client.acts[0]).toMatchObject({ name: "updateLabels", version: 5 });
+      expect((await query("SELECT label_data, version::int AS version FROM label_backups")).rows).toEqual([{ label_data: labels().labelData, version: 5 }]);
+      const remove = await created({ action: "label.remove", thread_id: "g-bep", params: { label_id: 2 } });
+      expect((await run(remove.id)).statusCode).toBe(200);
+      expect(zalo.labelData).toEqual(labels().labelData);
+    });
+
+    it("writes nothing when the group is already in the wanted state", async () => {
+      const add = await created({ action: "label.add", thread_id: "g-nang", params: { label_id: 1 } });
+      expect((await run(add.id)).json<Action>()).toMatchObject({ status: "done", result: { changed: false } });
+      expect(client.acts).toEqual([]);
+      expect((await query("SELECT 1 FROM label_backups")).rows).toEqual([]);
+    });
+
+    it("moves a group from another label only with replace", async () => {
+      const refused = await create({ action: "label.add", thread_id: "g-nang", params: { label_id: 2 } });
+      expect([refused.statusCode, codeOf(refused)]).toEqual([409, "has_other_label"]);
+      const move = await created({ action: "label.add", thread_id: "g-nang", params: { label_id: 2, replace: true } });
+      expect(move).toMatchObject({ target: { label: "Việc", current_label: "Khách" } });
+      expect((await run(move.id)).statusCode).toBe(200);
+      expect([chatsOf(1), chatsOf(2)]).toEqual([["gxa"], ["gg-nang"]]);
+    });
+
+    it("is only for keys that see every chat, also for a draft made by such a key, and only for groups", async () => {
+      expect((await create({ action: "label.add", thread_id: "g-bep", params: { label_id: 2 } }, keys.bep)).statusCode).toBe(403);
+      expect((await create({ action: "label.add", thread_id: "u-khach", params: { label_id: 2 } })).statusCode).toBe(400);
+      expect((await create({ action: "label.add", thread_id: "g-bep", params: { label_id: 9 } })).statusCode).toBe(400);
+      const add = await created({ action: "label.add", thread_id: "g-bep", params: { label_id: 2 } });
+      expect((await run(add.id, keys.bep)).statusCode).toBe(404);
+      expect((await call("GET", "/v1/actions", undefined, keys.bep)).json()).toEqual({ data: [] });
+      expect(client.acts).toEqual([]);
+    });
+
+    it("does not run after the group's label changed, or when the labels cannot be read or understood", async () => {
+      const add = await created({ action: "label.add", thread_id: "g-bep", params: { label_id: 2 } });
+      zalo.labelData[0]!.conversations.push("gg-bep");
+      expect(codeOf(await run(add.id))).toBe("target_gone");
+      for (const odd of [null, {}, { labelData: "[]", version: 1 }, { labelData: [{ id: 2, text: "x" }], version: 1 }, { labelData: labels().labelData }]) {
+        client.read = async () => odd;
+        expect(codeOf(await run(add.id)), JSON.stringify(odd)).toBe("target_gone");
+      }
+      client.read = async () => { throw new Error("down"); };
+      expect((await run(add.id)).statusCode).toBe(502);
+      expect(await statusOf(add.id)).toBe("draft");
+      expect(client.acts).toEqual([]);
+    });
+
+    it("reports an unclear result, and writes only once, when the set read back is different or unreadable", async () => {
+      const write = client.actScript;
+      const mismatch = await created({ action: "label.add", thread_id: "g-bep", params: { label_id: 2 } });
+      client.actScript = async (call) => { await write(call); zalo.labelData[0]!.conversations = []; return zalo; };
+      const response = await run(mismatch.id);
+      expect([response.statusCode, codeOf(response), response.json<{ item: Action }>().item.error]).toEqual([502, "result_unknown", "labels_mismatch"]);
+      expect(client.acts).toHaveLength(1);
+      zalo = labels();
+      const unread = await created({ action: "label.add", thread_id: "g-bep", params: { label_id: 2 } });
+      client.actScript = async (call) => { await write(call); client.read = async () => { throw new Error("down"); }; return zalo; };
+      expect((await run(unread.id)).json<{ item: Action }>().item.error).toBe("labels_unverified");
+      expect(client.acts).toHaveLength(2);
+    });
+
+    it("runs label actions one after another, so none is lost", async () => {
+      const first = await created({ action: "label.add", thread_id: "g-bep", params: { label_id: 2 } });
+      const second = await created({ action: "label.add", thread_id: "g-nang", params: { label_id: 2, replace: true } });
+      const write = client.actScript;
+      client.actScript = async (call) => { await new Promise((resolve) => setTimeout(resolve, 50)); return write(call); };
+      const responses = await Promise.all([run(first.id), run(second.id)]);
+      expect(responses.map((response) => response.statusCode)).toEqual([200, 200]);
+      expect([...chatsOf(2) ?? []].sort()).toEqual(["gg-bep", "gg-nang"]);
+      expect(chatsOf(1)).toEqual(["gxa"]);
+    });
+
+    it("has the old set saved before Zalo is called", async () => {
+      const add = await created({ action: "label.add", thread_id: "g-bep", params: { label_id: 2 } });
+      const write = client.actScript;
+      let saved = -1;
+      client.actScript = async (call) => { saved = (await query("SELECT 1 FROM label_backups WHERE action_id = $1", [add.id])).rows.length; return write(call); };
+      expect((await run(add.id)).statusCode).toBe(200);
+      expect(saved).toBe(1);
+    });
+
+    it("starts no other label change while a timed-out write is still in flight", async () => {
+      const first = await created({ action: "label.add", thread_id: "g-bep", params: { label_id: 2 } });
+      const second = await created({ action: "label.add", thread_id: "g-nang", params: { label_id: 2, replace: true } });
+      const write = client.actScript;
+      let release = (): void => undefined;
+      client.actScript = async (call) => { await new Promise<void>((resolve) => { release = resolve; }); return write(call); };
+      const service = new ActionService(database.pool, () => client, process.env, 20);
+      const read = (call: ZaloReadCall) => client.read(call);
+      const codes: string[] = [];
+      for (const id of [first.id, second.id]) codes.push(await service.run(id, "bot", read).then(() => "done", (error: Error) => error.name));
+      expect(codes).toEqual(["ActionFailedError", "ActionLabelsBusyError"]);
+      expect([await statusOf(first.id), await statusOf(second.id)]).toEqual(["failed", "draft"]);
+      release();
+      await vi.waitFor(() => expect(chatsOf(2)).toEqual(["gg-bep"]));
+      client.actScript = write;
+      expect((await service.run(second.id, "bot", read)).status).toBe("done");
+      expect([...chatsOf(2) ?? []].sort()).toEqual(["gg-bep", "gg-nang"]);
+    });
+
+    it("reads back when Zalo's answer cannot be parsed, instead of saying Zalo refused", async () => {
+      const write = client.actScript;
+      const applied = await created({ action: "label.add", thread_id: "g-bep", params: { label_id: 2 } });
+      client.actScript = async (call) => { await write(call); throw new SyntaxError("bad json"); };
+      expect((await run(applied.id)).json<Action>()).toMatchObject({ status: "done", result: { changed: true } });
+      const lost = await created({ action: "label.remove", thread_id: "g-bep", params: { label_id: 2 } });
+      client.actScript = async () => { throw new SyntaxError("bad json"); };
+      expect((await run(lost.id)).json<{ item: Action }>().item.error).toBe("labels_mismatch");
+      const refused = await created({ action: "label.remove", thread_id: "g-bep", params: { label_id: 2 } });
+      client.actScript = async () => { throw Object.assign(new Error("no"), { code: 114 }); };
+      const response = await run(refused.id);
+      expect([codeOf(response), response.json<{ item: Action }>().item.error]).toEqual(["action_failed", "zalo_114"]);
+    });
+
+    it("clears saved label sets after 30 days", async () => {
+      const add = await created({ action: "label.add", thread_id: "g-bep", params: { label_id: 2 } });
+      await run(add.id);
+      await query("INSERT INTO label_backups (action_id,label_data,version,created_at) VALUES ($1,'[]',1,now() - interval '31 days')", [add.id]);
+      expect(await new ActionService(database.pool, () => client).clearLabelBackups()).toBe(1);
+      expect((await query("SELECT 1 FROM label_backups")).rows).toHaveLength(1);
+    });
   });
 
   it("calls Zalo once when two runs arrive together", async () => {

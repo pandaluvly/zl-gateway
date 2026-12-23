@@ -2,7 +2,8 @@
 // người bấm thấy sẽ đụng vào gì, và đọc lại lúc chạy. Zalo dùng chung một lệnh xoá cho nhắc hẹn và ghi chú của nhóm
 // (`board/topic/remove`), nên mã phải nằm đúng danh sách của đúng cuộc chat thì mới được chạy.
 import type { ZaloReadCall, ZaloThreadKind } from "../zalo/client.js";
-import type { ActionName } from "./catalog.js";
+import { isLabelAction, type ActionName } from "./catalog.js";
+import { parseLabels, planLabels, type LabelPlan, type LabelTarget } from "./labels.js";
 
 /** Đọc Zalo qua hàng đợi chậm và các trần của B1. */
 export type ZaloLookup = (call: ZaloReadCall) => Promise<unknown>;
@@ -10,8 +11,9 @@ export type ZaloLookup = (call: ZaloReadCall) => Promise<unknown>;
 export type StoredTarget =
   | { kind: "reminder"; title: string | null; start_at: string | null }
   | { kind: "note"; title: string | null }
-  | { kind: "poll_options"; options: { id: number; text: string }[] };
-export type LookupResult = Readonly<{ target: StoredTarget; votedOptionIds?: readonly number[] }>;
+  | { kind: "poll_options"; options: { id: number; text: string }[] }
+  | LabelTarget;
+export type LookupResult = Readonly<{ target: StoredTarget; votedOptionIds?: readonly number[]; labels?: LabelPlan }>;
 
 /** Chỉ xét 50 mục đầu, như route đọc nhắc hẹn. */
 const LOOKUP_COUNT = 50;
@@ -26,7 +28,7 @@ const title = (item: Record<string, unknown>): string | null => {
 };
 
 export const needsLookup = (action: ActionName): boolean =>
-  action === "reminder.edit" || action === "reminder.remove" || action === "note.edit" || action === "poll.vote" || action === "poll.add_options";
+  action === "reminder.edit" || action === "reminder.remove" || action === "note.edit" || action === "poll.vote" || action === "poll.add_options" || isLabelAction(action);
 
 /** null: không thấy trong cuộc chat này. Lỗi đọc Zalo thì ném tiếp, không coi là "không có". */
 export async function lookUpTarget(
@@ -59,6 +61,12 @@ export async function lookUpTarget(
       if (chosen.some((item) => item === undefined)) return null;
       return { target: { kind: "poll_options", options: chosen.map((item) => ({ id: item!.option_id as number, text: item!.content as string })) }, votedOptionIds: voted };
     }
+    case "label.add":
+    case "label.remove": {
+      const labels = parseLabels(await read({ name: "getLabels" }));
+      const plan = labels ? planLabels(labels, action, thread.id, params.label_id as number) : null;
+      return plan ? { target: plan.target, labels: plan } : null;
+    }
     default: return null;
   }
 }
@@ -71,6 +79,7 @@ export function sameTarget(stored: unknown, current: StoredTarget): boolean {
     const options = Array.isArray(old.options) ? old.options.map(record) : [];
     return options.length === current.options.length && current.options.every((option, index) => options[index]?.id === option.id && options[index]?.text === option.text);
   }
+  if (current.kind === "label") return old.label === current.label && old.current_label === current.current_label;
   if (old.title !== current.title) return false;
   return current.kind !== "reminder" || old.start_at === current.start_at;
 }

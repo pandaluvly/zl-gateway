@@ -846,6 +846,7 @@ paths:
       description: |
         Cần quyền `outbox`. Tạo nháp không đổi gì trên Zalo; chỉ `POST /v1/actions/{id}/run` mới gọi Zalo.
         Thao tác của một cuộc chat cần `thread_id` trong phạm vi key (không thì 404); `poll.*` và `note.*` chỉ cho nhóm.
+        `label.*` chỉ cho nhóm và chỉ key phạm vi tất cả (không thì 403). Nhóm đang ở nhãn khác mà không có `replace: true`: 409 `has_other_label`.
         `quick_message.*` là của cả tài khoản: bỏ `thread_id`, và chỉ key phạm vi tất cả (không thì 403).
         Tin được trỏ tới (`poll_msg_id`, `msg_id`) phải nằm trong chính cuộc chat và chưa bị thu hồi.
         `message.undo` chỉ thu hồi tin do gateway gửi: `outbox_id` là nháp đã `sent` của chính cuộc chat.
@@ -868,6 +869,7 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
         "429":
           description: Key đã có 100 nháp thao tác (`too_many_drafts`), hoặc quá trần đọc Zalo (`rate_limited`, `zalo_busy`).
           content:
@@ -980,7 +982,7 @@ paths:
                     properties:
                       item: { $ref: "#/components/schemas/Action" }
         "503":
-          description: DB không kết nối được (`unavailable`), hoặc listener Zalo chưa kết nối (`zalo_unavailable`, thao tác giữ nguyên).
+          description: DB không kết nối được (`unavailable`), hoặc listener Zalo chưa kết nối (`zalo_unavailable`), hoặc một lần đổi nhãn trước còn treo ở Zalo (`labels_busy`). Thao tác giữ nguyên.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1351,6 +1353,28 @@ paths:
         "502": { $ref: "#/components/responses/ZaloError" }
         "503": { $ref: "#/components/responses/ZaloUnavailable" }
         "504": { $ref: "#/components/responses/ZaloError" }
+  /v1/auto-replies:
+    get:
+      tags: [zalo]
+      operationId: listAutoReplies
+      summary: Câu trả lời tự động đang đặt trên Zalo
+      description: |
+        Chỉ key phạm vi “tất cả” (không thì 403). Đọc thẳng từ Zalo qua hàng đợi chậm của gateway (cách nhau ít nhất 3 giây), đệm 60 giây.
+        zca-js ghi lệnh này dành cho tài khoản kinh doanh: tài khoản thường có thể nhận 502 `zalo_error`.
+      responses:
+        "200":
+          description: Kết quả của Zalo, dạng zca-js trả (có thể đổi theo Zalo).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ZaloData" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "429": { $ref: "#/components/responses/ZaloError" }
+        "502": { $ref: "#/components/responses/ZaloError" }
+        "503": { $ref: "#/components/responses/ZaloUnavailable" }
+        "504": { $ref: "#/components/responses/ZaloError" }
   /v1/conversations/labels:
     get:
       tags: [zalo]
@@ -1578,7 +1602,7 @@ components:
       description: |
         Trạng thái không cho phép: `invalid_state` (nháp không còn ở trạng thái cần), `send_disabled` (gửi đang tắt),
         `no_recent_incoming` (thread không có tin của người khác trong 30 ngày), `too_many_files` (nháp đã có 5 file),
-        `file_expired` (byte file của nháp quá 30 ngày đã bị dọn, tạo nháp mới), `quote_gone` (tin được trích dẫn đã bị thu hồi), `target_gone` (thứ thao tác trỏ tới không còn dùng được).
+        `file_expired` (byte file của nháp quá 30 ngày đã bị dọn, tạo nháp mới), `quote_gone` (tin được trích dẫn đã bị thu hồi), `target_gone` (thứ thao tác trỏ tới không còn dùng được), `has_other_label` (nhóm đang ở nhãn khác).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -1634,7 +1658,7 @@ components:
             code:
               type: string
               description: Mã máy đọc được.
-              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, no_poll, not_a_group, zalo_error, zalo_timeout, zalo_busy, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete, upload_timeout, upload_busy, storage_full, invalid_options, quote_gone, invalid_params, target_gone, action_failed, result_unknown, too_many_drafts]
+              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, no_poll, not_a_group, zalo_error, zalo_timeout, zalo_busy, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete, upload_timeout, upload_busy, storage_full, invalid_options, quote_gone, invalid_params, target_gone, action_failed, result_unknown, too_many_drafts, has_other_label, labels_busy]
             message:
               type: string
     Health:
@@ -2110,7 +2134,7 @@ components:
       properties:
         action:
           type: string
-          enum: [poll.create, poll.vote, poll.lock, poll.add_options, poll.share, reminder.create, reminder.edit, reminder.remove, note.create, note.edit, reaction.add, message.undo, message.delete_for_me, conversation.pin, conversation.unpin, conversation.mute, conversation.unmute, conversation.archive, conversation.unarchive, conversation.mark_unread, conversation.mark_read, quick_message.add, quick_message.update, quick_message.remove]
+          enum: [poll.create, poll.vote, poll.lock, poll.add_options, poll.share, reminder.create, reminder.edit, reminder.remove, note.create, note.edit, reaction.add, message.undo, message.delete_for_me, conversation.pin, conversation.unpin, conversation.mute, conversation.unmute, conversation.archive, conversation.unarchive, conversation.mark_unread, conversation.mark_read, label.add, label.remove, quick_message.add, quick_message.update, quick_message.remove]
         thread_id: { $ref: "#/components/schemas/Text" }
         params:
           type: object
@@ -2123,7 +2147,7 @@ components:
             `reminder.remove`: `reminder_id`. `note.create`: `text` (≤ 2000), `pin`. `note.edit`: thêm `note_id`.
             `reaction.add`: `msg_id`, `icon` (heart, like, haha, wow, cry, angry; `none` gỡ cảm xúc của mình).
             `message.undo`: `outbox_id`. `message.delete_for_me`: `msg_id`. `conversation.mute`: `duration` (1h, 4h, until_8am, forever).
-            Các `conversation.*` khác: không có tham số. `quick_message.add`: `keyword` (chữ, số, gạch; ≤ 30), `text` (≤ 1000).
+            Các `conversation.*` khác: không có tham số. `label.add`: `label_id` (từ `GET /v1/conversations/labels`), `replace` (mặc định false). `label.remove`: `label_id`. `quick_message.add`: `keyword` (chữ, số, gạch; ≤ 30), `text` (≤ 1000).
             `quick_message.update`: thêm `item_id`. `quick_message.remove`: `item_id`.
     Action:
       type: object
@@ -2145,9 +2169,9 @@ components:
           type: [object, "null"]
           description: |
             Thứ thao tác sẽ đụng tới, gateway tự tra, để người bấm xem trước. `kind`: `message` (`text` cắt 500 ký tự, `sender_name`, `ts`, `recalled`),
-            `poll` (`question`, `options` được chọn), `draft` (chữ của nháp sẽ thu hồi), `reminder` (`title`, `start_at`), `note` (`title`).
+            `poll` (`question`, `options` được chọn), `draft` (chữ của nháp sẽ thu hồi), `reminder` (`title`, `start_at`), `note` (`title`), `label` (`label` sẽ gắn hay gỡ, `current_label` đang có).
             null khi thao tác không trỏ tới thứ gì, và với `quick_message.update`, `quick_message.remove` (chưa tra được).
-        error: { type: [string, "null"], description: "Mã lỗi ngắn khi failed (vd zalo_114, network, timeout_unknown, interrupted_unknown khi gateway sập giữa chừng, action_failed)." }
+        error: { type: [string, "null"], description: "Mã lỗi ngắn khi failed (vd zalo_114, network, timeout_unknown, interrupted_unknown khi gateway sập giữa chừng, labels_mismatch và labels_unverified khi đọc lại bộ nhãn thấy lệch hay không đọc được, action_failed)." }
         created_at: { type: string, format: date-time }
     ActionList:
       type: object
