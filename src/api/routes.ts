@@ -10,7 +10,7 @@ import { registerActionRoutes } from "./actions.js";
 import { registerOutboxRoutes, type ZaloClientSource } from "./outbox.js";
 import { inScope, tagScope } from "./scope.js";
 import { registerTaskRoutes } from "./tasks.js";
-import { registerZaloReadRoutes, type ZaloReaderSource } from "./zaloReads.js";
+import { createZaloReads, registerZaloReadRoutes, type ZaloReaderSource } from "./zaloReads.js";
 import { checkWebhookUrl, WebhookUrlError, type Resolver } from "./ssrf.js";
 import { createWebhookSecret, type ThreadFilter } from "./webhooks.js";
 
@@ -294,8 +294,9 @@ export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => 
 
   registerMessageFileRoute(v1, pool, keyOf, fetchMedia, maxDownloadBytes === undefined ? {} : { maxBytes: maxDownloadBytes });
   registerTaskRoutes(v1, pool, keyOf);
-  registerZaloReadRoutes(v1, pool, keyOf, zaloReader, now);
+  const zaloReads = createZaloReads(zaloReader, now);
+  registerZaloReadRoutes(v1, pool, keyOf, zaloReads);
   registerOutboxRoutes(v1, pool, keyOf, zaloClient, outboxFilesDir === undefined ? {} : { filesDir: outboxFilesDir });
-  registerActionRoutes(v1, pool, keyOf, zaloClient);
+  registerActionRoutes(v1, pool, keyOf, zaloClient, zaloReads);
   registerEventRoutes(v1, pool, keyOf, { publishEvent, now });
 };

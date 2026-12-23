@@ -8,6 +8,7 @@ import type { Pool, PoolClient } from "pg";
 import { readSendMode } from "../config.js";
 import { errorCode, isNetworkError } from "../errors.js";
 import { logger } from "../logger.js";
+import { hasRecentIncoming, INCOMING_DAYS } from "../recentIncoming.js";
 import { quoteFromRaw } from "../zalo/quote.js";
 import type { ZaloAttachment, ZaloClient, ZaloMessageExtras, ZaloQuote, ZaloSpecialSend, ZaloThreadKind } from "../zalo/client.js";
 
@@ -176,7 +177,7 @@ export class OutboxSendFailedError extends Error {
   constructor(readonly item: OutboxItem) { super("Zalo did not accept the message"); }
 }
 
-export const SEND_LIMITS = Object.freeze({ shortWindowMinutes: 10, perShortWindow: 10, perDay: 50, incomingDays: 30, timeoutMs: 30_000, fileTimeoutMs: 120_000 });
+export const SEND_LIMITS = Object.freeze({ shortWindowMinutes: 10, perShortWindow: 10, perDay: 50, incomingDays: INCOMING_DAYS, timeoutMs: 30_000, fileTimeoutMs: 120_000 });
 
 /** Trần tệp kèm mỗi nháp khi byte nằm trong Postgres (spec 2026-12-18 §3.2): không đặt OUTBOX_FILES_DIR. */
 export const FILE_LIMITS = Object.freeze({ perDraft: 5, maxFileBytes: 20 * 1024 * 1024, maxTotalBytes: 25 * 1024 * 1024 });
@@ -508,15 +509,7 @@ export class OutboxService {
       }
 
       const client = this.client();
-      // uid của chính tài khoản: theo accounts.zalo_uid của thread, và của phiên đang chạy nếu có.
-      // Tin tự gửi được zca-js ghi uidFrom = uid của mình; "0" là giá trị thô trước khi zca-js đổi.
-      const own = [row.owner_uid, client?.getOwnId() ?? null, "0"].filter((uid): uid is string => !!uid);
-      const incoming = await db.query(
-        `SELECT 1 FROM messages m WHERE m.thread_id = $1 AND m.ts > now() - make_interval(days => $2)
-           AND m.sender_uid IS NOT NULL AND m.sender_uid <> ALL($3::text[]) LIMIT 1`,
-        [row.thread_id, SEND_LIMITS.incomingDays, own],
-      );
-      if (incoming.rows.length === 0) throw new OutboxNoRecentIncomingError();
+      if (!await hasRecentIncoming(db, row.thread_id, row.owner_uid, client?.getOwnId() ?? null)) throw new OutboxNoRecentIncomingError();
 
       // Đếm cả tin `approved` đang gửi dở (giữa hai bước), để hai request liền nhau không vượt trần.
       const counts = await db.query<{ short: number; day: number }>(

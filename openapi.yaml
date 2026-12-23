@@ -868,7 +868,22 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "429":
+          description: Key đã có 100 nháp thao tác (`too_many_drafts`), hoặc quá trần đọc Zalo (`rate_limited`, `zalo_busy`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "500": { $ref: "#/components/responses/Internal" }
+        "502":
+          description: Zalo từ chối lần đọc để tra thứ thao tác trỏ tới (`zalo_error`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "504":
+          description: Zalo không trả lời kịp (`zalo_timeout`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
         "503": { $ref: "#/components/responses/Unavailable" }
   /v1/actions/{id}:
     get:
@@ -917,13 +932,16 @@ paths:
       operationId: runAction
       summary: Duyệt và chạy một thao tác trên Zalo
       description: |
-        Không rút lại được: body phải có `{"confirm": true}`, thiếu thì 400. Luôn do người bấm.
+        Không rút lại được: body phải có `{"confirm": true}`, thiếu thì 400. Gateway chỉ biết key, app phải để người bấm.
         Thứ tự kiểm: quyền (403) → body (400) → phạm vi (404) → `SEND_MODE` khác `approve` (409 `send_disabled`)
+        → nhắc hẹn, ghi chú, lựa chọn poll đọc lại từ Zalo (409 `target_gone` khi không còn hay đã đổi; 429, 502, 503, 504 như các route đọc Zalo, nháp giữ nguyên)
         → còn `draft` (409 `invalid_state`) → thứ thao tác trỏ tới còn dùng được, đọc lại lúc chạy (409 `target_gone`, nháp giữ nguyên;
-        vd tin bị thu hồi, hay gateway chưa thấy tin mình gửi quay về để thu hồi) → trần 30 thao tác/10 phút và 200/24 giờ,
+        vd tin bị thu hồi, hay gateway chưa thấy tin mình gửi quay về để thu hồi)
+        → thao tác người khác thấy thì cuộc chat phải có tin của người khác trong 30 ngày (409 `no_recent_incoming`) → trần 30 thao tác/10 phút và 200/24 giờ,
         tính riêng với trần gửi tin (429 `rate_limited`) → listener đang kết nối (503 `zalo_unavailable`).
         Qua hết thì `approved` rồi gateway gọi Zalo đúng một lần, chờ tối đa 20 giây, không tự thử lại: được thì 200 `done`
         kèm `result` (Zalo trả gì); lỗi thì 502 `action_failed`, thao tác thành `failed`.
+        Hết giờ hay đứt mạng: 502 `result_unknown`, Zalo có thể đã làm rồi, xem trên Zalo trước khi tạo lại.
       parameters:
         - $ref: "#/components/parameters/ActionId"
       requestBody:
@@ -951,7 +969,7 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "500": { $ref: "#/components/responses/Internal" }
         "502":
-          description: Zalo không nhận thao tác (`action_failed`). Kèm thao tác ở trạng thái `failed`.
+          description: Zalo không nhận thao tác (`action_failed`), hoặc chưa rõ kết quả (`result_unknown`). Kèm thao tác ở trạng thái `failed`.
           content:
             application/json:
               schema:
@@ -963,6 +981,11 @@ paths:
                       item: { $ref: "#/components/schemas/Action" }
         "503":
           description: DB không kết nối được (`unavailable`), hoặc listener Zalo chưa kết nối (`zalo_unavailable`, thao tác giữ nguyên).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "504":
+          description: Zalo không trả lời kịp khi đọc lại thứ thao tác trỏ tới (`zalo_timeout`). Thao tác giữ nguyên.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -1611,7 +1634,7 @@ components:
             code:
               type: string
               description: Mã máy đọc được.
-              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, no_poll, not_a_group, zalo_error, zalo_timeout, zalo_busy, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete, upload_timeout, upload_busy, storage_full, invalid_options, quote_gone, invalid_params, target_gone, action_failed]
+              examples: [unauthorized, forbidden, not_found, invalid_request, invalid_cursor, invalid_webhook_url, invalid_state, send_disabled, no_recent_incoming, rate_limited, send_failed, zalo_unavailable, unavailable, internal, no_file, no_poll, not_a_group, zalo_error, zalo_timeout, zalo_busy, file_unavailable, file_too_large, file_timeout, invalid_base64, unsupported_media_type, too_many_files, draft_too_large, empty_message, file_expired, length_required, upload_incomplete, upload_timeout, upload_busy, storage_full, invalid_options, quote_gone, invalid_params, target_gone, action_failed, result_unknown, too_many_drafts]
             message:
               type: string
     Health:
@@ -2104,7 +2127,7 @@ components:
             `quick_message.update`: thêm `item_id`. `quick_message.remove`: `item_id`.
     Action:
       type: object
-      required: [id, thread_id, thread_name, thread_type, action, params, status, created_by, approved_by, approved_at, done_at, result, error, created_at]
+      required: [id, thread_id, thread_name, thread_type, action, params, status, created_by, approved_by, approved_at, done_at, result, error, created_at, target]
       properties:
         id: { type: string }
         thread_id: { type: [string, "null"], description: Rỗng khi là thao tác của cả tài khoản. }
@@ -2117,8 +2140,14 @@ components:
         approved_by: { type: [string, "null"] }
         approved_at: { type: [string, "null"], format: date-time }
         done_at: { type: [string, "null"], format: date-time }
-        result: { description: "Zalo trả gì khi chạy (dạng zca-js, có thể đổi); quá 32 KB thì chỉ có truncated." }
-        error: { type: [string, "null"], description: "Mã lỗi ngắn khi failed (vd zalo_114, network, timeout_unknown, action_failed)." }
+        result: { description: "Zalo trả gì khi chạy (dạng zca-js, có thể đổi); quá 16 KB thì chỉ có truncated." }
+        target:
+          type: [object, "null"]
+          description: |
+            Thứ thao tác sẽ đụng tới, gateway tự tra, để người bấm xem trước. `kind`: `message` (`text` cắt 500 ký tự, `sender_name`, `ts`, `recalled`),
+            `poll` (`question`, `options` được chọn), `draft` (chữ của nháp sẽ thu hồi), `reminder` (`title`, `start_at`), `note` (`title`).
+            null khi thao tác không trỏ tới thứ gì, và với `quick_message.update`, `quick_message.remove` (chưa tra được).
+        error: { type: [string, "null"], description: "Mã lỗi ngắn khi failed (vd zalo_114, network, timeout_unknown, interrupted_unknown khi gateway sập giữa chừng, action_failed)." }
         created_at: { type: string, format: date-time }
     ActionList:
       type: object

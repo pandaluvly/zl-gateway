@@ -3,14 +3,19 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import {
-  ActionDisabledError, ActionFailedError, ActionRateLimitError, ActionService, ActionStateError, ActionTargetError, ActionUnavailableError,
+  ActionDisabledError, ActionFailedError, ActionNoRecentIncomingError, ActionRateLimitError, ActionTooManyDraftsError, ActionService, ActionStateError, ActionTargetError, ActionUnavailableError,
   type ActionStatus,
 } from "../actions/index.js";
 import { ACTION_NAMES, isActionName, parseParams, scopeOf } from "../actions/catalog.js";
+import { lookUpTarget, needsLookup } from "../actions/lookup.js";
+import { errorCode } from "../errors.js";
+import { logger } from "../logger.js";
 import type { ZaloClient } from "../zalo/client.js";
 import { ApiError, notFound } from "./errors.js";
 import type { ApiKey } from "./keys.js";
+import { resolvePoll } from "./messageFile.js";
 import { inScope } from "./scope.js";
+import type { ZaloReads } from "./zaloReads.js";
 
 const ACTION_ID = /^\d{1,18}$/;
 const STATUSES = ["draft", "approved", "done", "failed", "rejected"] as const;
@@ -43,14 +48,58 @@ export const actionListSchema = {
 const runSchema = { type: "object", additionalProperties: false, required: ["confirm"], properties: { confirm: { type: "boolean", enum: [true] } } } as const;
 
 const COLUMNS = `a.id::text AS id, a.thread_id, t.name AS thread_name, t.type AS thread_type, a.action, a.params, a.status,
-  a.created_by, a.approved_by, a.approved_at, a.done_at, a.result, a.error, a.created_at`;
+  a.created_by, a.approved_by, a.approved_at, a.done_at, a.result, a.error, a.created_at,
+  a.target AS stored_target, m.msg_id AS m_id, m.msg_type AS m_type, m.attachment AS m_attachment, m.recalled_at AS m_recalled_at,
+  left(m.text, 500) AS m_text, m.sender_name AS m_sender_name, m.ts AS m_ts, o.id::text AS o_id, o.kind AS o_kind, left(o.text, 500) AS o_text, o.sent_at AS o_sent_at`;
+// Tin và nháp phải nằm trong chính cuộc chat của thao tác: phạm vi key đã xét theo a.thread_id.
+const FROM = `zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id
+  LEFT JOIN messages m ON m.msg_id = coalesce(a.params->>'msg_id', a.params->>'poll_msg_id') AND m.thread_id = a.thread_id
+  LEFT JOIN outbox o ON o.id::text = a.params->>'outbox_id' AND o.thread_id = a.thread_id`;
+
+type Row = Record<string, unknown> & {
+  stored_target: Record<string, unknown> | null; m_id: string | null; m_type: string | null; m_attachment: unknown; m_recalled_at: unknown; m_text: string | null;
+  m_sender_name: string | null; m_ts: unknown; o_id: string | null; o_kind: string | null; o_text: string | null; o_sent_at: unknown;
+};
+
+/** Thêm `target`: thứ thao tác sẽ đụng tới, do gateway tự tra (không phải lời app khai), để người bấm biết mình duyệt gì. */
+function present(row: Row): Record<string, unknown> {
+  const { stored_target: stored, m_id, m_type, m_attachment, m_recalled_at, m_text, m_sender_name, m_ts, o_id, o_kind, o_text, o_sent_at, ...item } = row;
+  let target: Record<string, unknown> | null = stored;
+  if (m_id !== null) {
+    const recalled = m_recalled_at !== null;
+    const poll = recalled ? null : resolvePoll({ msg_id: m_id, type: m_type, attachment: m_attachment, recalled_at: m_recalled_at });
+    target = m_type === "group.poll"
+      ? { kind: "poll", question: poll?.question ?? null, options: stored?.options ?? [], recalled }
+      : { kind: "message", type: m_type, text: recalled ? null : m_text, sender_name: m_sender_name, ts: m_ts, recalled };
+  } else if (o_id !== null) {
+    target = { kind: "draft", draft_kind: o_kind, text: o_text, sent_at: o_sent_at };
+  }
+  return { ...item, target };
+}
 
 /** Thao tác cả tài khoản (thread rỗng) chỉ hiện cho key phạm vi tất cả; thao tác của cuộc chat theo phạm vi key. */
 const visible = (key: ApiKey, params: unknown[]): string =>
   key.scope.all ? "true" : `(a.thread_id IS NOT NULL AND ${inScope(key.scope, "a.thread_id", params)})`;
 
-export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (request: FastifyRequest) => ApiKey, zaloClient: () => ZaloClient | null): void {
+export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (request: FastifyRequest) => ApiKey, zaloClient: () => ZaloClient | null, reads: ZaloReads): void {
   const service = new ActionService(pool, zaloClient);
+
+  // Thao tác đang chạy dở khi gateway sập: lúc khởi động và mỗi 10 phút. Lỗi chỉ log.
+  const sweep = async (): Promise<void> => {
+    try {
+      const closed = await service.closeInterrupted();
+      if (closed) logger.warn("interrupted zalo actions closed", { closed });
+    } catch (error) {
+      logger.warn("could not close interrupted zalo actions", { code: errorCode(error) ?? null });
+    }
+  };
+  let sweepTimer: NodeJS.Timeout | undefined;
+  v1.addHook("onReady", async () => {
+    await sweep();
+    sweepTimer = setInterval(() => void sweep(), 10 * 60_000);
+    sweepTimer.unref();
+  });
+  v1.addHook("onClose", async () => { if (sweepTimer) clearInterval(sweepTimer); });
 
   const preValidation = async (request: FastifyRequest): Promise<void> => {
     if (!keyOf(request).canDraft) throw new ApiError(403, "forbidden", "This key cannot use Zalo actions");
@@ -66,11 +115,10 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
   const visibleItem = async (key: ApiKey, id: string) => {
     if (!ACTION_ID.test(id)) throw notFound();
     const params: unknown[] = [id];
-    const result = await pool.query(
-      `SELECT ${COLUMNS} FROM zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id WHERE a.id = $1::bigint AND ${visible(key, params)}`, params);
-    const item = result.rows[0] as Record<string, unknown> | undefined;
-    if (!item) throw notFound();
-    return item;
+    const result = await pool.query<Row>(
+      `SELECT ${COLUMNS} FROM ${FROM} WHERE a.id = $1::bigint AND ${visible(key, params)}`, params);
+    if (!result.rows[0]) throw notFound();
+    return present(result.rows[0]);
   };
 
   /** Tin trong cuộc chat (và cùng cuộc chat) của thao tác; không có hay đã thu hồi: 400 như nhau. */
@@ -87,6 +135,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
       const { action, thread_id: thread } = request.body;
       if (!isActionName(action)) throw new ApiError(400, "invalid_request", "unknown action");
       const scope = scopeOf(action);
+      let chat: { id: string; type: "group" | "user" } | null = null;
       if (scope === "account") {
         if (thread !== undefined) throw new ApiError(400, "invalid_params", `${action} is for the whole account; leave thread_id out`);
         if (!key.scope.all) throw new ApiError(403, "forbidden", "Only a key that sees every chat can change account settings");
@@ -96,6 +145,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
         const found = await pool.query<{ type: "group" | "user" }>(`SELECT t.type FROM threads t WHERE t.id = $1 AND ${inScope(key.scope, "t.id", params)}`, params);
         const row = found.rows[0];
         if (!row) throw notFound();
+        chat = { id: thread, type: row.type };
         if (scope === "group" && row.type !== "group") throw new ApiError(400, "invalid_params", `${action} is only for groups`);
       }
       const parsed = parseParams(action, request.body.params);
@@ -110,7 +160,25 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
           if (sent.rows.length === 0) throw new ApiError(400, "invalid_params", "outbox_id must be a sent draft of this chat");
         }
       }
-      const created = await service.create(thread ?? null, action, p, key.name);
+      // Nhắc hẹn, ghi chú, lựa chọn poll: gateway không lưu nên hỏi Zalo, qua hàng đợi và trần đọc của key.
+      let target = null;
+      if (chat && needsLookup(action)) {
+        const found = typeof p.poll_msg_id === "string"
+          ? await pool.query<{ msg_id: string; type: string | null; attachment: unknown; recalled_at: unknown }>(
+            "SELECT msg_id, msg_type AS type, attachment, recalled_at FROM messages WHERE msg_id = $1 AND thread_id = $2", [p.poll_msg_id, chat.id])
+          : null;
+        const poll = found?.rows[0] ? resolvePoll(found.rows[0]) : null;
+        const looked = await lookUpTarget(action, p, chat, poll ? Number(poll.poll_id) : null, (call) => reads(key, call));
+        if (!looked) throw new ApiError(400, "invalid_params", "Zalo does not list this reminder, note or poll option in this chat (only the first 50 are checked)");
+        target = looked.target;
+      }
+      let created;
+      try {
+        created = await service.create(thread ?? null, action, p, key.name, target);
+      } catch (error) {
+        if (error instanceof ActionTooManyDraftsError) throw new ApiError(429, "too_many_drafts", error.message);
+        throw error;
+      }
       request.rowsReturned = 1;
       return reply.code(201).send(await visibleItem(key, created.id));
     },
@@ -125,13 +193,13 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
       const where = [visible(keyOf(request), params)];
       if (status) where.push(`a.status = $${params.push(status)}`);
       if (thread) where.push(`a.thread_id = $${params.push(thread)}`);
-      const result = await pool.query(
-        `SELECT ${COLUMNS} FROM zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id
+      const result = await pool.query<Row>(
+        `SELECT ${COLUMNS} FROM ${FROM}
          WHERE ${where.join(" AND ")} ORDER BY a.created_at DESC, a.id DESC LIMIT $${params.push(limit)}`,
         params,
       );
       request.rowsReturned = result.rows.length;
-      return { data: result.rows };
+      return { data: result.rows.map(present) };
     },
   );
 
@@ -163,15 +231,18 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
       const { id } = request.params;
       await visibleItem(key, id);
       try {
-        await service.run(id, key.name);
+        await service.run(id, key.name, (call) => reads(key, call, { fresh: true }));
       } catch (error) {
         if (error instanceof ActionDisabledError) throw new ApiError(409, "send_disabled", "Zalo actions are turned off; the action is unchanged");
         if (error instanceof ActionStateError) throw new ApiError(409, "invalid_state", "Only a draft action can run");
         if (error instanceof ActionTargetError) throw new ApiError(409, "target_gone", error.message);
+        if (error instanceof ActionNoRecentIncomingError) throw new ApiError(409, "no_recent_incoming", error.message);
         if (error instanceof ActionRateLimitError) throw new ApiError(429, "rate_limited", error.message);
         if (error instanceof ActionUnavailableError) throw new ApiError(503, "zalo_unavailable", error.message);
         if (error instanceof ActionFailedError) {
-          return reply.code(502).send({ error: { code: "action_failed", message: "Zalo did not accept the action" }, item: await visibleItem(key, id) });
+          return reply.code(502).send({ error: error.unknown
+            ? { code: "result_unknown", message: "Zalo may or may not have done this; check in Zalo before creating it again" }
+            : { code: "action_failed", message: "Zalo did not accept the action" }, item: await visibleItem(key, id) });
         }
         throw error;
       }

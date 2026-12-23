@@ -7,10 +7,11 @@ class FakeListener extends EventEmitter {
 }
 const listeners: FakeListener[] = [];
 const sendMessage = vi.fn(async (): Promise<unknown> => ({ message: { msgId: 11 }, attachment: [] }));
+const actions = { deleteMessage: vi.fn(async () => ({})), setMute: vi.fn(async () => ({})), addPollOptions: vi.fn(async () => ({})), removeReminder: vi.fn(async () => ({})) };
 const login = vi.fn(async () => {
   const listener = new FakeListener();
   listeners.push(listener);
-  return { listener, getOwnId: () => "me", sendMessage };
+  return { listener, getOwnId: () => "me", sendMessage, ...actions };
 });
 
 vi.mock("zca-js", () => ({ Zalo: class { login = login; loginQR = login; } }));
@@ -25,6 +26,7 @@ beforeEach(() => {
   listeners.length = 0;
   login.mockClear();
   sendMessage.mockClear();
+  for (const action of Object.values(actions)) action.mockClear();
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -81,6 +83,26 @@ describe("RealZaloClient", () => {
     expect(isLoginRejected(error)).toBe(true);
     expect(String(error)).not.toContain("abc");
     expect(login).not.toHaveBeenCalled();
+  });
+
+  it("runs normal actions with the exact zca-js arguments, only with SEND_MODE=approve", async () => {
+    const client = new RealZaloClient(session, new LoginThrottle(0));
+    await client.login();
+    const hide = { name: "deleteMessageForMe", threadId: "g1", kind: "group", msgId: "1", cliMsgId: "2", uidFrom: "u" } as const;
+    await expect(client.act(hide)).rejects.toThrow("send disabled");
+    expect(actions.deleteMessage).not.toHaveBeenCalled();
+    vi.stubEnv("SEND_MODE", "approve");
+    await client.act(hide);
+    // Tham số thứ hai là onlyMe: phải true, không thì xoá ở phía mọi người.
+    expect(actions.deleteMessage).toHaveBeenCalledWith({ data: { msgId: "1", cliMsgId: "2", uidFrom: "u" }, threadId: "g1", type: 1 }, true);
+    await client.act({ name: "setMute", threadId: "u1", kind: "user", mute: true, duration: 3600 });
+    expect(actions.setMute).toHaveBeenLastCalledWith({ action: 1, duration: 3600 }, "u1", 0);
+    await client.act({ name: "setMute", threadId: "u1", kind: "user", mute: false, duration: -1 });
+    expect(actions.setMute).toHaveBeenLastCalledWith({ action: 3 }, "u1", 0);
+    await client.act({ name: "addPollOptions", pollId: 7, options: ["A"], votedOptionIds: [3] });
+    expect(actions.addPollOptions).toHaveBeenCalledWith({ pollId: 7, options: [{ voted: false, content: "A" }], votedOptionIds: [3] });
+    await client.act({ name: "removeReminder", threadId: "g1", kind: "group", reminderId: "r" });
+    expect(actions.removeReminder).toHaveBeenCalledWith("r", "g1", 1);
   });
 
   it("sends text alone as a plain string, and refuses without SEND_MODE=approve", async () => {

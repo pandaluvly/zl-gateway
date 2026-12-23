@@ -85,7 +85,7 @@ export type ZaloActionCall =
       allowMultiChoices: boolean; allowAddNewOption: boolean; hideVotePreview: boolean; isAnonymous: boolean }>
   | Readonly<{ name: "votePoll"; pollId: number; optionIds: readonly number[] }>
   | Readonly<{ name: "lockPoll"; pollId: number }>
-  | Readonly<{ name: "addPollOptions"; pollId: number; options: readonly string[] }>
+  | Readonly<{ name: "addPollOptions"; pollId: number; options: readonly string[]; votedOptionIds: readonly number[] }>
   | Readonly<{ name: "sharePoll"; pollId: number }>
   | Readonly<{ name: "createReminder"; threadId: string; kind: ZaloThreadKind; title: string; startTime: number; repeat: number; emoji?: string }>
   | Readonly<{ name: "editReminder"; threadId: string; kind: ZaloThreadKind; topicId: string; title: string; startTime: number; repeat: number; emoji?: string }>
@@ -305,7 +305,8 @@ export class RealZaloClient implements ZaloClient {
       }, call.groupId);
       case "votePoll": return this.api.votePoll(call.pollId, [...call.optionIds]);
       case "lockPoll": return this.api.lockPoll(call.pollId);
-      case "addPollOptions": return this.api.addPollOptions({ pollId: call.pollId, options: call.options.map((content) => ({ voted: false, content })), votedOptionIds: [] });
+      // votedOptionIds là phiếu đang có của mình: gửi rỗng có thể làm mất phiếu.
+      case "addPollOptions": return this.api.addPollOptions({ pollId: call.pollId, options: call.options.map((content) => ({ voted: false, content })), votedOptionIds: [...call.votedOptionIds] });
       case "sharePoll": return this.api.sharePoll(call.pollId);
       case "createReminder": return this.api.createReminder({
         title: call.title, startTime: call.startTime, repeat: call.repeat, ...(call.emoji ? { emoji: call.emoji } : {}),

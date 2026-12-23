@@ -3,7 +3,8 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createKey } from "../admin.js";
 import { createTestDatabase } from "../test/database.js";
-import { FakeZaloClient } from "../zalo/client.js";
+import { ActionFailedError, ActionService } from "../actions/index.js";
+import { FakeZaloClient, type ZaloReadCall } from "../zalo/client.js";
 import { buildServer } from "./server.js";
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
@@ -16,6 +17,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 actions", () => {
   let server: FastifyInstance;
   let client: FakeZaloClient;
   let connected: boolean;
+  let clock = 1_000_000;
   const keys = { bot: "", bep: "", plain: "" };
 
   const query = (sql: string, params?: unknown[]) => database.pool.query(sql, params);
@@ -44,7 +46,9 @@ describe.skipIf(!testDatabaseUrl)("API v1 actions", () => {
     keys.bot = (await createKey(database.pool, { name: "bot", all: true, tags: [], threadIds: [], canDraft: true })).key;
     keys.bep = (await createKey(database.pool, { name: "bep", all: false, tags: ["bep"], threadIds: [], canDraft: true })).key;
     keys.plain = (await createKey(database.pool, { name: "reader", all: true, tags: [], threadIds: [] })).key;
-    server = buildServer({ pool: database.pool, encryptionKey, listenerStatus: () => "connected", zaloClient: () => connected ? client : null });
+    server = buildServer({ pool: database.pool, encryptionKey, listenerStatus: () => "connected", zaloClient: () => connected ? client : null,
+      // Mỗi lần đọc cách nhau 10 phút: không dính trần 20 lần/phút và đệm của lần trước.
+      now: () => (clock += 600_000), zaloReader: () => connected ? (call: ZaloReadCall) => client.read(call) : null });
     await server.ready();
   });
 
@@ -55,6 +59,11 @@ describe.skipIf(!testDatabaseUrl)("API v1 actions", () => {
       ('m-poll','c-p','g-bep','u-an',now(),'group.poll',NULL,'{"action":"msginfo.actionlist","params":"{\\"pollId\\":4242,\\"question\\":\\"Ăn gì?\\"}"}','{}'),
       ('m-nang','c-n','g-nang','u-an',now(),'webchat','Khác',NULL,'{}')`);
     client = Object.assign(new FakeZaloClient(), { ownId: "me" });
+    client.readResults = {
+      getPollDetail: { options: [{ option_id: 1, content: "Cơm", voted: true }, { option_id: 2, content: "Phở", voted: false }] },
+      getListReminder: [{ id: "r-1", params: { title: "Họp" }, startTime: 1_800_000_000_000 }],
+      getListBoard: { items: [{ boardType: 1, data: { id: "n-1", params: { title: "Nội quy" } } }, { boardType: 2, data: { id: "pin-1", params: {} } }] },
+    };
     connected = true;
     vi.stubEnv("SEND_MODE", "approve");
   });
@@ -202,6 +211,136 @@ describe.skipIf(!testDatabaseUrl)("API v1 actions", () => {
     const limited = await run(action.id);
     expect([limited.statusCode, codeOf(limited)]).toEqual([429, "rate_limited"]);
     expect(client.acts).toEqual([]);
+  });
+
+  it("shows what the action will touch, looked up by the gateway", async () => {
+    await query("INSERT INTO outbox (thread_id,text,source,status,created_by,zalo_msg_ids) VALUES ('g-bep','Dạ em gửi','llm','sent','bot','{z-1}')");
+    const target = async (body: object) => (await created(body) as Action & { target: unknown }).target;
+    expect(await target({ action: "reaction.add", thread_id: "g-bep", params: { msg_id: "m-1", icon: "like" } })).toMatchObject({ kind: "message", text: "Mai họp nhé", recalled: false });
+    expect(await target({ action: "message.undo", thread_id: "g-bep", params: { outbox_id: "1" } })).toMatchObject({ kind: "draft", text: "Dạ em gửi" });
+    expect(await target({ action: "poll.vote", thread_id: "g-bep", params: { poll_msg_id: "m-poll", option_ids: [2] } }))
+      .toEqual({ kind: "poll", question: "Ăn gì?", options: [{ id: 2, text: "Phở" }], recalled: false });
+    expect(await target({ action: "reminder.remove", thread_id: "g-bep", params: { reminder_id: "r-1" } })).toEqual({ kind: "reminder", title: "Họp", start_at: "2027-01-15T08:00:00.000Z" });
+    expect(await target({ action: "note.edit", thread_id: "g-bep", params: { note_id: "n-1", text: "Mới" } })).toEqual({ kind: "note", title: "Nội quy" });
+    expect(await target({ action: "conversation.pin", thread_id: "g-bep" })).toBeNull();
+    await query("UPDATE messages SET recalled_at = now()");
+    const list = (await call("GET", "/v1/actions")).json<{ data: { action: string; target: { text?: unknown; question?: unknown } }[] }>().data;
+    expect(list).toHaveLength(6);
+    expect(list.find((item) => item.action === "reaction.add")?.target.text).toBeNull();
+    expect(list.find((item) => item.action === "poll.vote")?.target.question).toBeNull();
+  });
+
+  it("only touches a reminder, note or poll option that Zalo lists in this very chat, both when drafting and when running", async () => {
+    // Zalo dùng chung một lệnh xoá cho nhắc hẹn và ghi chú: mã ghi chú không được lọt vào reminder.remove.
+    for (const body of [
+      { action: "reminder.remove", thread_id: "g-bep", params: { reminder_id: "n-1" } },
+      { action: "reminder.edit", thread_id: "g-bep", params: { reminder_id: "r-9", title: "x", start_at: "2027-01-01T00:00:00Z" } },
+      { action: "note.edit", thread_id: "g-bep", params: { note_id: "pin-1", text: "x" } },
+      { action: "poll.vote", thread_id: "g-bep", params: { poll_msg_id: "m-poll", option_ids: [3] } },
+    ]) expect((await create(body)).statusCode, JSON.stringify(body)).toBe(400);
+    const remove = await created({ action: "reminder.remove", thread_id: "g-bep", params: { reminder_id: "r-1" } });
+    expect(client.reads.at(-1)).toMatchObject({ name: "getListReminder", threadId: "g-bep", kind: "group" });
+    const good = client.readResults.getListReminder;
+    for (const list of [[], [{ id: "r-1", params: { title: "Họp khác" }, startTime: 1_800_000_000_000 }]]) {
+      client.readResults.getListReminder = list;
+      const response = await run(remove.id);
+      expect([response.statusCode, codeOf(response)]).toEqual([409, "target_gone"]);
+    }
+    // Đọc Zalo hỏng: không chạy, giữ nháp.
+    delete client.readResults.getListReminder;
+    expect((await run(remove.id)).statusCode).toBe(502);
+    expect(await statusOf(remove.id)).toBe("draft");
+    expect(client.acts).toEqual([]);
+    client.readResults.getListReminder = good;
+    expect((await run(remove.id)).statusCode).toBe(200);
+    expect(client.acts).toEqual([{ name: "removeReminder", threadId: "g-bep", kind: "group", reminderId: "r-1" }]);
+  });
+
+  it("keeps the account's own votes when adding poll options", async () => {
+    const add = await created({ action: "poll.add_options", thread_id: "g-bep", params: { poll_msg_id: "m-poll", options: ["Bún"] } });
+    expect((await run(add.id)).statusCode).toBe(200);
+    expect(client.acts).toEqual([{ name: "addPollOptions", pollId: 4242, options: ["Bún"], votedOptionIds: [1] }]);
+  });
+
+  it("does nothing others can see in a chat where nobody wrote in 30 days, but still allows private and cleanup actions", async () => {
+    await query("UPDATE messages SET ts = now() - interval '31 days'");
+    await query("INSERT INTO messages (msg_id,cli_msg_id,thread_id,sender_uid,ts,text,raw) VALUES ('m-me','c-me','g-bep','me',now(),'tin của mình','{}')");
+    for (const body of [
+      { action: "poll.create", thread_id: "g-bep", params: { question: "x", options: ["A", "B"] } },
+      { action: "note.create", thread_id: "g-bep", params: { text: "x" } },
+      { action: "reminder.create", thread_id: "u-khach", params: { title: "x", start_at: "2027-01-01T00:00:00Z" } },
+      { action: "reaction.add", thread_id: "g-bep", params: { msg_id: "m-1", icon: "heart" } },
+    ]) {
+      const action = await created(body);
+      const response = await run(action.id);
+      expect([response.statusCode, codeOf(response)], body.action).toEqual([409, "no_recent_incoming"]);
+      expect(await statusOf(action.id)).toBe("draft");
+    }
+    expect(client.acts).toEqual([]);
+    for (const body of [{ action: "conversation.pin", thread_id: "g-bep" }, { action: "poll.lock", thread_id: "g-bep", params: { poll_msg_id: "m-poll" } }]) {
+      expect((await run((await created(body)).id)).statusCode).toBe(200);
+    }
+  });
+
+  it("calls Zalo once when two runs arrive together", async () => {
+    const action = await created({ action: "conversation.pin", thread_id: "g-bep" });
+    const statuses = (await Promise.all([run(action.id), run(action.id), run(action.id)])).map((response) => response.statusCode).sort();
+    expect(statuses).toEqual([200, 409, 409]);
+    expect(client.acts).toHaveLength(1);
+  });
+
+  it("says the result is unknown after a timeout, and does not run again", async () => {
+    const action = await created({ action: "conversation.pin", thread_id: "g-bep" });
+    client.actScript = () => new Promise(() => undefined);
+    const service = new ActionService(database.pool, () => client, process.env, 20);
+    const error = await service.run(action.id, "bot", async () => null).then(() => null, (reason: unknown) => reason);
+    expect(error).toBeInstanceOf(ActionFailedError);
+    expect(error).toMatchObject({ unknown: true, item: { status: "failed", error: "timeout_unknown" } });
+    expect((await run(action.id)).statusCode).toBe(409);
+    const network = await created({ action: "conversation.pin", thread_id: "g-bep" });
+    client.actScript = async () => { throw Object.assign(new Error("reset"), { code: "ECONNRESET" }); };
+    const response = await run(network.id);
+    expect([response.statusCode, codeOf(response)]).toEqual([502, "result_unknown"]);
+  });
+
+  it("closes actions interrupted by a crash without running them, and leaves fresh ones alone", async () => {
+    await query(`INSERT INTO zalo_actions (thread_id,action,status,approved_at) VALUES
+      ('g-bep','conversation.pin','approved',now() - interval '11 minutes'),('g-bep','conversation.pin','approved',now())`);
+    expect(await new ActionService(database.pool, () => client).closeInterrupted()).toBe(1);
+    expect((await query("SELECT status, error FROM zalo_actions ORDER BY id")).rows).toEqual([{ status: "failed", error: "interrupted_unknown" }, { status: "approved", error: null }]);
+    expect(client.acts).toEqual([]);
+  });
+
+  it("caps open drafts per key and actions per day", async () => {
+    const action = await created({ action: "conversation.pin", thread_id: "g-bep" });
+    await query("INSERT INTO zalo_actions (thread_id,action,created_by) SELECT 'g-bep','conversation.pin','bot' FROM generate_series(1,99)");
+    const full = await create({ action: "conversation.pin", thread_id: "g-bep" });
+    expect([full.statusCode, codeOf(full)]).toEqual([429, "too_many_drafts"]);
+    expect((await create({ action: "conversation.pin", thread_id: "g-bep" }, keys.bep)).statusCode).toBe(201);
+    await query("INSERT INTO zalo_actions (thread_id,action,status,approved_at) SELECT 'g-bep','conversation.pin','done',now() - interval '2 hours' FROM generate_series(1,200)");
+    const limited = await run(action.id);
+    expect([limited.statusCode, codeOf(limited)]).toEqual([429, "rate_limited"]);
+    expect(client.acts).toEqual([]);
+  });
+
+  it("does not let a scoped key reject or list actions of another chat", async () => {
+    const outside = await created({ action: "conversation.pin", thread_id: "g-nang" });
+    expect((await call("POST", `/v1/actions/${outside.id}/reject`, undefined, keys.bep)).statusCode).toBe(404);
+    expect((await call("GET", "/v1/actions?thread_id=g-nang", undefined, keys.bep)).json()).toEqual({ data: [] });
+    expect(await statusOf(outside.id)).toBe("draft");
+  });
+
+  it("never passes Zalo's own error text to the caller or the log", async () => {
+    const lines: string[] = [];
+    const spies = (["log", "warn", "error", "info"] as const).map((name) => vi.spyOn(console, name).mockImplementation((...args: unknown[]) => { lines.push(args.map(String).join(" ")); }));
+    const action = await created({ action: "note.create", thread_id: "g-bep", params: { text: "chữ riêng tư" } });
+    client.actScript = async () => { throw new Error("Zalo từ chối: bí mật"); };
+    const response = await run(action.id);
+    spies.forEach((spy) => spy.mockRestore());
+    expect(response.statusCode).toBe(502);
+    expect(response.body).not.toContain("bí mật");
+    expect(lines.join("\n")).toContain("zalo action failed");
+    expect(lines.join("\n")).not.toMatch(/bí mật|chữ riêng tư/);
   });
 
   it("rejects a draft action, after which it cannot run", async () => {

@@ -248,6 +248,8 @@ export type Action = {
   approved_by: string | null;
   approved_at: string | null;
   done_at: string | null;
+  /** Thứ thao tác sẽ đụng tới, gateway tự tra: hiện cho người bấm xem trước khi chạy. */
+  target: Record<string, unknown> | null;
   /** Zalo trả gì (dạng zca-js, có thể đổi). */
   result: unknown;
   error: string | null;
@@ -540,8 +542,8 @@ export function createClient(options: ClientOptions) {
     getAction: (id: string): Promise<Action> => request("GET", `/v1/actions/${segment(id)}`),
     rejectAction: (id: string): Promise<Action> => request("POST", `/v1/actions/${segment(id)}/reject`),
     /**
-     * Chạy thật trên Zalo (không rút lại được), luôn do người bấm. 409 `send_disabled` trả `{ status: "send_disabled" }`;
-     * lỗi khác (409 `invalid_state`/`target_gone`, 429, 502 `action_failed`, 503…) ném `ZaloGatewayError` có `code`.
+     * Chạy thật trên Zalo (không rút lại được). Gateway chỉ biết key, không biết có người bấm hay không: app phải để người bấm. 409 `send_disabled` trả `{ status: "send_disabled" }`;
+     * lỗi khác (409 `invalid_state`/`target_gone`/`no_recent_incoming`, 429, 502 `action_failed`/`result_unknown`, 503…) ném `ZaloGatewayError` có `code`.
      */
     runAction: async (id: string): Promise<RunActionResult> => {
       try {

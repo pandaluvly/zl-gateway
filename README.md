@@ -63,7 +63,7 @@ Chi tiết từng route, tham số và mã lỗi ở [`openapi.yaml`](openapi.ya
 | `POST /v1/outbox/{id}/reject` | `--outbox` | bỏ nháp |
 | `POST /v1/outbox/{id}/send` | `--outbox` | gửi thật, chỉ khi `SEND_MODE=approve`, body `{"confirm": true}`, luôn do người bấm |
 | `GET`, `POST /v1/actions`; `GET /v1/actions/{id}`; `POST /v1/actions/{id}/reject` | `--outbox` | nháp thao tác Zalo: bình chọn, nhắc hẹn, ghi chú nhóm, cảm xúc, thu hồi tin gateway gửi, ghim, tắt báo, lưu trữ, tin nhắn nhanh |
-| `POST /v1/actions/{id}/run` | `--outbox` | chạy thật, chỉ khi `SEND_MODE=approve`, body `{"confirm": true}`, luôn do người bấm |
+| `POST /v1/actions/{id}/run` | `--outbox` | chạy thật, chỉ khi `SEND_MODE=approve`, body `{"confirm": true}`; gateway không tự chạy, app phải để người bấm |
 | `POST /v1/events` | `--events` | job phát sự kiện |
 | `GET /v1/events`, `GET /v1/events/{id}` | `--events-read` | đọc sự kiện |
 

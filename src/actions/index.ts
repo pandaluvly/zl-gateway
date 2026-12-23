@@ -1,12 +1,14 @@
 // Hàng chờ thao tác thường (spec 2026-12-22 Phần B, B3). Chỉ src/api/actions.ts được nạp module này (test/read-only-source.test.ts).
-// Mỗi thao tác chạy đúng một lần, sau khi người bấm chạy; không tự thử lại.
+// Mỗi thao tác chạy đúng một lần, sau một lần gọi `run` riêng (confirm: true); không tự thử lại.
 import type { Pool, PoolClient } from "pg";
 import { readSendMode } from "../config.js";
 import { errorCode, isNetworkError } from "../errors.js";
 import { logger } from "../logger.js";
 import { resolvePoll } from "../api/messageFile.js";
 import type { ZaloActionCall, ZaloClient, ZaloThreadKind } from "../zalo/client.js";
-import { MUTE_DURATIONS, REACTION_ICONS, REMINDER_REPEAT, type ActionName } from "./catalog.js";
+import { hasRecentIncoming } from "../recentIncoming.js";
+import { isOutward, MUTE_DURATIONS, REACTION_ICONS, REMINDER_REPEAT, type ActionName } from "./catalog.js";
+import { lookUpTarget, needsLookup, sameTarget, type LookupResult, type StoredTarget, type ZaloLookup } from "./lookup.js";
 
 export type ActionStatus = "draft" | "approved" | "done" | "failed" | "rejected";
 export type ActionItem = {
@@ -16,9 +18,9 @@ export type ActionItem = {
 };
 
 /** Trần riêng với trần gửi tin (spec B3): 30 thao tác mỗi 10 phút, 200 mỗi ngày. Mỗi lần Zalo tối đa 20 giây. */
-export const ACTION_LIMITS = Object.freeze({ perShortWindow: 30, shortWindowMinutes: 10, perDay: 200, timeoutMs: 20_000 });
+export const ACTION_LIMITS = Object.freeze({ perShortWindow: 30, shortWindowMinutes: 10, perDay: 200, timeoutMs: 20_000, openDrafts: 100, stuckMinutes: 10 });
 /** Kết quả Zalo trả lưu tối đa chừng này byte JSON; dài hơn thì chỉ ghi là đã cắt. */
-const MAX_RESULT_BYTES = 32 * 1024;
+const MAX_RESULT_BYTES = 16 * 1024;
 const RUN_LOCK = "zalo_gateway_actions_run";
 const RETURNING = "id::text AS id, thread_id, action, params, status, created_by, approved_by, approved_at, done_at, result, error, created_at";
 
@@ -35,6 +37,15 @@ export class ActionTargetError extends Error {
   override readonly name = "ActionTargetError";
   constructor(message: string) { super(message); }
 }
+/** Cuộc chat không có ai nhắn trong 30 ngày: không chủ động làm việc người khác thấy. Giữ nháp. */
+export class ActionNoRecentIncomingError extends Error {
+  override readonly name = "ActionNoRecentIncomingError";
+  constructor() { super("This chat has no message from anyone else in the last 30 days"); }
+}
+export class ActionTooManyDraftsError extends Error {
+  override readonly name = "ActionTooManyDraftsError";
+  constructor() { super(`This key already has ${ACTION_LIMITS.openDrafts} draft actions; run or reject some first`); }
+}
 export class ActionRateLimitError extends Error {
   override readonly name = "ActionRateLimitError";
   constructor(readonly window: "10m" | "24h") { super(`Action limit reached for the last ${window}`); }
@@ -46,6 +57,8 @@ export class ActionUnavailableError extends Error {
 export class ActionFailedError extends Error {
   override readonly name = "ActionFailedError";
   constructor(readonly item: ActionItem) { super(`action ${item.id} failed: ${item.error}`); }
+  /** Hết giờ hay đứt mạng: Zalo có thể đã nhận. Người bấm phải xem trên Zalo trước khi tạo lại. */
+  get unknown(): boolean { return this.item.error === "timeout_unknown" || this.item.error === "network"; }
 }
 
 /** Mã lỗi ngắn cho cột `error`: không chép message của Zalo. */
@@ -75,14 +88,48 @@ type Target = Readonly<{ id: string; type: ZaloThreadKind }>;
 type MessageRow = { msg_id: string; cli_msg_id: string | null; sender_uid: string | null; type: string | null; attachment: unknown; recalled_at: Date | null };
 
 export class ActionService {
-  constructor(private readonly database: Pool, private readonly client: () => ZaloClient | null, private readonly environment: NodeJS.ProcessEnv = process.env) {}
+  constructor(private readonly database: Pool, private readonly client: () => ZaloClient | null, private readonly environment: NodeJS.ProcessEnv = process.env,
+    private readonly timeoutMs: number = ACTION_LIMITS.timeoutMs) {}
 
-  async create(threadId: string | null, action: ActionName, params: Record<string, unknown>, createdBy: string): Promise<ActionItem> {
+  async create(threadId: string | null, action: ActionName, params: Record<string, unknown>, createdBy: string, target: StoredTarget | null = null): Promise<ActionItem> {
     const result = await this.database.query<ActionItem>(
-      `INSERT INTO zalo_actions (thread_id, action, params, created_by) VALUES ($1, $2, $3, $4) RETURNING ${RETURNING}`,
-      [threadId, action, JSON.stringify(params), createdBy],
+      `INSERT INTO zalo_actions (thread_id, action, params, created_by, target)
+       SELECT $1, $2, $3, $4, $5 WHERE (SELECT count(*) FROM zalo_actions WHERE created_by = $4 AND status = 'draft') < $6 RETURNING ${RETURNING}`,
+      [threadId, action, JSON.stringify(params), createdBy, target ? JSON.stringify(target) : null, ACTION_LIMITS.openDrafts],
     );
-    return result.rows[0]!;
+    if (!result.rows[0]) throw new ActionTooManyDraftsError();
+    return result.rows[0];
+  }
+
+  /** Thao tác đang chạy thì gateway sập: không biết Zalo đã nhận chưa, không chạy lại, chỉ ghi rõ. */
+  async closeInterrupted(): Promise<number> {
+    const result = await this.database.query(
+      "UPDATE zalo_actions SET status='failed', error='interrupted_unknown', done_at=now() WHERE status='approved' AND approved_at < now() - make_interval(mins => $1)",
+      [ACTION_LIMITS.stuckMinutes]);
+    return result.rowCount ?? 0;
+  }
+
+  /**
+   * Đọc lại từ Zalo thứ thao tác trỏ tới. Ở NGOÀI khoá vì hàng đợi đọc chậm (≥ 3 giây mỗi lần); tham số nháp không sửa được
+   * nên kết quả vẫn đúng với dòng sẽ khoá sau đó.
+   */
+  private async lookUpAgain(id: string, read: ZaloLookup): Promise<LookupResult | null> {
+    const found = await this.database.query<{ action: ActionName; params: Record<string, unknown>; target: unknown; thread_id: string | null; thread_type: ZaloThreadKind | null;
+      msg_id: string | null; type: string | null; attachment: unknown; recalled_at: Date | null }>(
+      `SELECT a.action, a.params, a.target, a.thread_id, t.type AS thread_type, m.msg_id, m.msg_type AS type, m.attachment, m.recalled_at
+       FROM zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id
+       LEFT JOIN messages m ON m.msg_id = a.params->>'poll_msg_id' AND m.thread_id = a.thread_id
+       WHERE a.id = $1 AND a.status = 'draft'`, [id]);
+    const row = found.rows[0];
+    if (!row) throw new ActionStateError(id, "run");
+    if (!needsLookup(row.action)) return null;
+    if (!row.thread_id || !row.thread_type) throw new ActionTargetError("This action needs a chat");
+    if (row.msg_id && row.recalled_at) throw new ActionTargetError("The message is gone or was recalled");
+    const poll = row.msg_id ? resolvePoll({ msg_id: row.msg_id, type: row.type, attachment: row.attachment, recalled_at: row.recalled_at }) : null;
+    const now = await lookUpTarget(row.action, row.params, { id: row.thread_id, type: row.thread_type }, poll ? Number(poll.poll_id) : null, read);
+    if (!now) throw new ActionTargetError("Zalo no longer lists this item in this chat");
+    if (!sameTarget(row.target, now.target)) throw new ActionTargetError("The item changed on Zalo after this draft was made; create a new draft");
+    return now;
   }
 
   async reject(id: string): Promise<ActionItem> {
@@ -92,25 +139,30 @@ export class ActionService {
   }
 
   /**
-   * Chạy một thao tác, đúng một lần. Thứ tự: SEND_MODE → khoá → còn `draft` → đọc lại thứ nó trỏ tới (trong khoá)
-   * → trần 30/10 phút và 200/ngày → có phiên Zalo → `approved` → gọi Zalo → `done` hoặc `failed`.
+   * Chạy một thao tác, đúng một lần. Thứ tự: SEND_MODE → đọc lại từ Zalo (nhắc hẹn, ghi chú, poll) → khoá → còn `draft` → đọc lại thứ nó trỏ tới (trong khoá)
+   * → có người nhắn trong 30 ngày (thao tác người khác thấy) → trần 30/10 phút và 200/ngày → có phiên Zalo → `approved` → gọi Zalo → `done` hoặc `failed`.
    */
-  async run(id: string, approvedBy: string): Promise<ActionItem> {
+  async run(id: string, approvedBy: string, read: ZaloLookup): Promise<ActionItem> {
     if (readSendMode(this.environment) !== "approve") {
       logger.info("zalo action refused", { id, mode: readSendMode(this.environment) });
       throw new ActionDisabledError();
     }
+    const looked = await this.lookUpAgain(id, read);
     const { item, client, calls } = await this.inTransaction(async (db) => {
       await db.query("SELECT pg_advisory_xact_lock(hashtext($1))", [RUN_LOCK]);
-      const found = await db.query<ActionItem & { thread_type: ZaloThreadKind | null }>(
-        `SELECT a.id::text AS id, a.thread_id, a.action, a.params, a.status, t.type AS thread_type
-         FROM zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id WHERE a.id = $1 FOR UPDATE OF a`,
+      const found = await db.query<ActionItem & { thread_type: ZaloThreadKind | null; owner_uid: string | null }>(
+        `SELECT a.id::text AS id, a.thread_id, a.action, a.params, a.status, t.type AS thread_type, c.zalo_uid AS owner_uid
+         FROM zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id LEFT JOIN accounts c ON c.id = t.account_id WHERE a.id = $1 FOR UPDATE OF a`,
         [id],
       );
       const row = found.rows[0];
       if (!row || row.status !== "draft") throw new ActionStateError(id, "run");
       const target = row.thread_id && row.thread_type ? { id: row.thread_id, type: row.thread_type } : null;
-      const calls = await this.calls(db, row.action, row.params, target);
+      const calls = await this.calls(db, row.action, row.params, target, looked);
+      const client = this.client();
+      if (isOutward(row.action) && !(target && await hasRecentIncoming(db, target.id, row.owner_uid, client?.getOwnId() ?? null))) {
+        throw new ActionNoRecentIncomingError();
+      }
 
       const counts = await db.query<{ short: number; day: number }>(
         `SELECT count(*) FILTER (WHERE approved_at > now() - make_interval(mins => $1))::int AS short,
@@ -122,7 +174,6 @@ export class ActionService {
       if (short >= ACTION_LIMITS.perShortWindow) throw new ActionRateLimitError("10m");
       if (day >= ACTION_LIMITS.perDay) throw new ActionRateLimitError("24h");
 
-      const client = this.client();
       if (!client) throw new ActionUnavailableError();
       const approved = await db.query<ActionItem>(
         `UPDATE zalo_actions SET status='approved', approved_by=$2, approved_at=now() WHERE id=$1 AND status='draft' RETURNING ${RETURNING}`,
@@ -140,7 +191,7 @@ export class ActionService {
         try {
           results.push(await Promise.race([
             client.act(call),
-            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("zalo_action_timeout")), ACTION_LIMITS.timeoutMs); }),
+            new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("zalo_action_timeout")), this.timeoutMs); }),
           ]));
         } finally {
           if (timer) clearTimeout(timer);
@@ -164,7 +215,7 @@ export class ActionService {
   }
 
   /** Dựng lệnh Zalo từ tham số đã kiểm; thứ nó trỏ tới đọc lại trong khoá. Hình dạng sai (sửa ngoài API) thì không chạy. */
-  private async calls(db: PoolClient, action: ActionName, p: Record<string, unknown>, target: Target | null): Promise<ZaloActionCall[]> {
+  private async calls(db: PoolClient, action: ActionName, p: Record<string, unknown>, target: Target | null, looked: LookupResult | null): Promise<ZaloActionCall[]> {
     const thread = (): Target => {
       if (!target) throw new ActionTargetError("This action needs a chat");
       return target;
@@ -227,7 +278,7 @@ export class ActionService {
         return [{ name: "votePoll", pollId: await pollId(), optionIds: ids as number[] }];
       }
       case "poll.lock": return [{ name: "lockPoll", pollId: await pollId() }];
-      case "poll.add_options": return [{ name: "addPollOptions", pollId: await pollId(), options: strings("options") }];
+      case "poll.add_options": return [{ name: "addPollOptions", pollId: await pollId(), options: strings("options"), votedOptionIds: looked?.votedOptionIds ?? [] }];
       case "poll.share": return [{ name: "sharePoll", pollId: await pollId() }];
       case "reminder.create": return [{ name: "createReminder", ...reminder() }];
       case "reminder.edit": return [{ name: "editReminder", topicId: str("reminder_id"), ...reminder() }];

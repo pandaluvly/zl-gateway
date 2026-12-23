@@ -80,4 +80,9 @@ export function parseParams(action: ActionName, params: unknown, now = Date.now(
   return { ok: true, params: clean };
 }
 
+/** Thao tác người khác trong cuộc chat thấy được: cần có người nhắn trong 30 ngày, như gửi tin. Khoá poll, xoá nhắc hẹn, thu hồi thì không cần: đó là dọn dẹp. */
+const OUTWARD: ReadonlySet<ActionName> = new Set<ActionName>(["poll.create", "poll.vote", "poll.add_options", "poll.share",
+  "reminder.create", "reminder.edit", "note.create", "note.edit", "reaction.add"]);
+export const isOutward = (action: ActionName): boolean => OUTWARD.has(action);
+
 export const scopeOf = (action: ActionName): Scope => ACTIONS[action].scope;
