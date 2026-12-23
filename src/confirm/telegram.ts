@@ -37,13 +37,13 @@ export class TelegramConfirmChannel {
     return result.message_id;
   }
 
-  /** Đổi tin thành kết quả; bỏ luôn hai nút. Thử lại một lần, vẫn hỏng thì chỉ log: kết quả thật nằm ở thao tác. */
-  async settle(messageId: string, text: string): Promise<void> {
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      try {
-        await this.call("editMessageText", { chat_id: this.settings.chatId, message_id: Number(messageId), text });
-        return;
-      } catch { /* call() đã log */ }
+  /** Đổi tin thành kết quả; bỏ luôn hai nút. False: hỏng tạm thời, gọi lại sau. Telegram từ chối hẳn (tin đã xoá, đã đúng nội dung) thì coi như xong. */
+  async settle(messageId: string, text: string): Promise<boolean> {
+    try {
+      await this.call("editMessageText", { chat_id: this.settings.chatId, message_id: Number(messageId), text });
+      return true;
+    } catch (error) {
+      return error instanceof TelegramConfirmError && error.status === 400;
     }
   }
 

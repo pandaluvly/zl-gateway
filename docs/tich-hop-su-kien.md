@@ -272,6 +272,7 @@ Luật chạy:
 - Yêu cầu hết hạn sau 10 phút. Tối đa 10 yêu cầu mỗi 24 giờ.
 - Đồng ý xong, gateway kiểm lại key, phạm vi, nội dung và kết nối Zalo rồi chạy đúng một lần. Kiểm không qua thì thao tác quay về nháp, trường `error` ghi lý do.
 - Bấm Bỏ, hết hạn, hoặc app rút lại bằng `reject` thì thao tác thành `rejected`.
+- Nội dung quá dài để hiện hết trong một tin thì báo 409 `too_long_to_confirm`, vì bạn phải đọc được hết thứ mình đồng ý.
 - Telegram không nhận được yêu cầu thì báo 503 `confirm_unavailable`. Gateway không tự chuyển sang cách khác.
 
 ### Bot đang có app khác đọc
@@ -287,7 +288,7 @@ Telegram chỉ cho một nơi đọc nút bấm của mỗi bot. Mặc định g
 
 3. Không gọi `answerCallbackQuery` cho nút này. Gateway tự gọi để kiểm lượt bấm có thật, rồi tự sửa tin thành kết quả.
 
-App phải chuyển đúng mã người bấm mà Telegram đưa, không tự điền: gateway tin app ở chỗ này. Ai chiếm được cả app đang đọc bot lẫn key có `--manage` thì đồng ý thay bạn được. Đừng ghi `callback_query_id` và `callback_data` vào log hay đưa cho mô hình AI đọc.
+App phải chuyển đúng mã người bấm mà Telegram đưa, không tự điền: gateway tin app ở chỗ này. Ai chiếm được cả app đang đọc bot lẫn key có `--manage` thì đồng ý thay bạn được. Đừng ghi `callback_data` của nút `zg:` hay mã lượt bấm (`callback_query.id`) của **bất kỳ** nút nào trên bot này vào log, và đừng đưa cho mô hình AI đọc.
 
 Đừng để `poll` khi bot đã có app khác đọc: hai bên giành nhau, app kia có thể mất tin. Chế độ `poll` cũng làm bot chỉ còn nhận lượt bấm nút, app nào đọc sau phải tự khai lại `allowed_updates`.
 

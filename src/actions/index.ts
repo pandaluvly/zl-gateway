@@ -108,6 +108,12 @@ function storedResult(results: readonly unknown[]): string {
   }
 }
 
+/** Đã có lệnh chạy xong rồi mới lỗi: phải để lại dấu, kể cả khi Zalo trả rỗng, để không ai hiểu nhầm là chưa làm gì. */
+function partialResult(results: readonly unknown[]): string {
+  const stored = storedResult(results);
+  return stored === "null" ? JSON.stringify({ completed_calls: results.length }) : stored;
+}
+
 const ms = (value: unknown): number => Date.parse(String(value));
 
 type Target = Readonly<{ id: string; type: ZaloThreadKind }>;
@@ -271,7 +277,7 @@ export class ActionService {
       logger.warn("zalo action failed", { id, action: item.action, code, done_calls: results.length });
       const failed = await this.database.query<ActionItem>(
         `UPDATE zalo_actions SET status='failed', error=$2, result=$3, done_at=now() WHERE id=$1 RETURNING ${RETURNING}`,
-        [id, code, results.length > 0 ? storedResult(results) : null],
+        [id, code, results.length > 0 ? partialResult(results) : null],
       );
       throw new ActionFailedError(failed.rows[0] ?? { ...item, status: "failed", error: code });
     }

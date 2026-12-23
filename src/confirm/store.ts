@@ -116,18 +116,24 @@ export async function saveOutcome(pool: Pool, id: string, outcome: string): Prom
   await pool.query("UPDATE action_confirmations SET outcome = $2 WHERE id = $1", [id, outcome]);
 }
 
-export type Ended = { message_id: string; summary: string; confirmation_status: string; outcome: string | null; status: string; error: string | null; result: unknown };
+export type Ended = { id: string; message_id: string; summary: string; confirmation_status: string; outcome: string | null; status: string; error: string | null; result: unknown };
 
 /**
- * Lấy các yêu cầu Telegram đã ngã ngũ mà tin chưa đổi thành kết quả, mỗi yêu cầu đúng một lần. Gồm cả yêu cầu gateway sập giữa chừng,
+ * Lấy các yêu cầu Telegram đã ngã ngũ mà tin chưa đổi thành kết quả. Lấy rồi mà không gọi markSettled thì được đưa ra lại sau
+ * 10, 20, 40 giây… tối đa 8 lần. Gồm cả yêu cầu gateway sập giữa chừng,
  * và yêu cầu bị rút lúc tin còn đang gửi (mã tin về sau).
  */
 export async function takeEnded(pool: Pool): Promise<Ended[]> {
   return (await pool.query<Ended>(
-    `UPDATE action_confirmations c SET settled_at = now() FROM zalo_actions a
+    `UPDATE action_confirmations c SET settle_attempts = c.settle_attempts + 1, settle_after = now() + make_interval(secs => 10 * 2 ^ c.settle_attempts) FROM zalo_actions a
      WHERE a.id = c.action_id AND c.channel = 'telegram' AND c.settled_at IS NULL AND c.message_id IS NOT NULL
+       AND c.settle_attempts < 8 AND (c.settle_after IS NULL OR c.settle_after <= now())
        AND (c.status IN ('declined', 'expired', 'cancelled') OR (c.status = 'used' AND (c.outcome IS NOT NULL OR a.status IN ('done', 'failed', 'rejected'))))
-     RETURNING c.message_id::text AS message_id, c.summary, c.status AS confirmation_status, c.outcome, a.status, a.error, a.result`)).rows;
+     RETURNING c.id::text AS id, c.message_id::text AS message_id, c.summary, c.status AS confirmation_status, c.outcome, a.status, a.error, a.result`)).rows;
+}
+
+export async function markSettled(pool: Pool, id: string): Promise<void> {
+  await pool.query("UPDATE action_confirmations SET settled_at = now() WHERE id = $1", [id]);
 }
 
 export async function pendingConfirmations(pool: Pool, channel: ConfirmChannel): Promise<Confirmation[]> {

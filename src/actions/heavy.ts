@@ -28,23 +28,23 @@ export function summarize(item: { id: string; action: HeavyActionName; params: R
 
 const MAX_DESCRIPTION = 3000;
 
-/** Mỗi dòng mô tả đều được làm sạch ở đây. Mô tả dài thì chỉ cắt mô tả: nơi, app xin và "không hoàn tác được" luôn còn. */
+/** Chủ tài khoản phải đọc được hết thứ mình đồng ý: không hiện hết trong một tin thì không xin. */
+export class ConfirmTooLongError extends Error {
+  override readonly name = "ConfirmTooLongError";
+  constructor() { super("This action is too long to show in full to the account owner"); }
+}
+
+/** Mỗi dòng mô tả đều được làm sạch ở đây; không bao giờ cắt. */
 export function confirmText(input: Readonly<{ id: string; lines: readonly string[]; irreversible: boolean; thread: Readonly<{ id: string; name: string | null; type: string | null }> | null; keyName: string; minutes: number }>): string {
-  const lines: string[] = [];
-  let used = 0;
-  let cut = false;
-  for (const line of input.lines.map((item) => oneLine(item, MAX_DESCRIPTION))) {
-    if (used + line.length > MAX_DESCRIPTION) { cut = true; break; }
-    lines.push(line);
-    used += line.length + 1;
-  }
+  const lines = input.lines.map((item) => oneLine(item, Number.POSITIVE_INFINITY));
+  // `length` đếm như Telegram (UTF-16), nên emoji không lọt trần 4096 của một tin.
+  if (lines.join("\n").length > MAX_DESCRIPTION) throw new ConfirmTooLongError();
   const { thread } = input;
   // Hai nhóm có thể trùng tên: kèm đuôi mã để phân biệt.
   const place = thread === null ? "cả tài khoản" : `${thread.type === "group" ? "nhóm" : "chat với"} “${oneLine(thread.name ?? "không tên")}” (mã …${oneLine(thread.id).slice(-6)})`;
   return [
     `Cần xác nhận việc số ${input.id}`,
     ...lines,
-    ...(cut ? ["(Nội dung dài, phần còn lại không hiện ở đây.)"] : []),
     `Nơi: ${place}`,
     `App xin: ${oneLine(input.keyName)}`,
     ...(input.irreversible ? ["Không hoàn tác được."] : []),

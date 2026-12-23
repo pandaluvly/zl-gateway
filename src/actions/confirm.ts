@@ -8,7 +8,7 @@ import type { ZaloReads } from "../api/zaloReads.js";
 import { readSendMode } from "../config.js";
 import type { ConfirmSettings } from "../confirm/settings.js";
 import {
-  answerConfirmation, cancelConfirmations, claimApproved, CONFIRM_LIMITS, expireConfirmations, hashNonce, markUndelivered, newNonce, openConfirmation,
+  answerConfirmation, cancelConfirmations, claimApproved, CONFIRM_LIMITS, expireConfirmations, hashNonce, markSettled, markUndelivered, newNonce, openConfirmation,
   pendingConfirmations, saveMessageId, saveOutcome, takeEnded, type Confirmation,
 } from "../confirm/store.js";
 import { outcomeText, UNKNOWN_TEXT } from "../confirm/outcome.js";
@@ -251,7 +251,7 @@ export class ConfirmationFlow {
           : ended.confirmation_status === "expired" ? "Đã hết hạn, không chạy."
           : ended.confirmation_status === "cancelled" ? "App đã rút yêu cầu, không chạy."
           : ended.outcome ?? outcomeText(ended);
-        await this.telegram.settle(ended.message_id, `${ended.summary}\n\n${text}`);
+        if (await this.telegram.settle(ended.message_id, `${ended.summary}\n\n${text}`)) await markSettled(this.pool, ended.id);
       }
     } catch (error) {
       logger.warn("could not update the confirmation message", { code: errorCode(error) ?? null });

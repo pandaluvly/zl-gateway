@@ -8,7 +8,7 @@ import {
 } from "../actions/index.js";
 import { ConfirmationFlow, ConfirmLimitError, ConfirmOffError, ConfirmUndeliveredError, PRESS_TEXT } from "../actions/confirm.js";
 import { ACTION_NAMES, isActionName, isLabelAction, parseParams, scopeOf, type ActionName } from "../actions/catalog.js";
-import { isHeavy } from "../actions/heavy.js";
+import { ConfirmTooLongError, isHeavy } from "../actions/heavy.js";
 import { lookUpTarget, needsLookup } from "../actions/lookup.js";
 import { CONFIRM_OFF, type ConfirmSettings } from "../confirm/settings.js";
 import { errorCode } from "../errors.js";
@@ -261,6 +261,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
       if (error instanceof ConfirmOffError) throw new ApiError(409, "confirm_off", error.message);
       if (error instanceof ActionDisabledError) throw new ApiError(409, "send_disabled", "Zalo actions are turned off; the action is unchanged");
       if (error instanceof ActionStateError) throw new ApiError(409, "invalid_state", "Only a draft action can run");
+      if (error instanceof ConfirmTooLongError) throw new ApiError(409, "too_long_to_confirm", error.message);
       if (error instanceof ConfirmLimitError) throw new ApiError(429, "rate_limited", error.message);
       if (error instanceof ActionUnavailableError) throw new ApiError(503, "zalo_unavailable", error.message);
       if (error instanceof ConfirmUndeliveredError) throw new ApiError(503, "confirm_unavailable", error.message);

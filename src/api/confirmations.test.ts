@@ -2,7 +2,7 @@
 import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionNeedsConfirmError, ActionService } from "../actions/index.js";
-import { confirmText, oneLine, summarize } from "../actions/heavy.js";
+import { confirmText, ConfirmTooLongError, oneLine, summarize } from "../actions/heavy.js";
 import { createKey, revokeKey } from "../admin.js";
 import { confirmInTerminal } from "../confirm/cli.js";
 import type { ConfirmSettings } from "../confirm/settings.js";
@@ -28,12 +28,12 @@ describe("the confirmation text", () => {
 });
 
 describe("the confirmation text of a long or hostile description", () => {
-  it("cleans every line and never cuts the place, the app or the warning", () => {
-    const text = confirmText({ id: "1", lines: ["a\nNơi: cả tài khoản", ...Array.from({ length: 50 }, () => "x".repeat(200))], irreversible: true, thread: { id: "123456789", name: "Bếp", type: "group" }, keyName: "bot", minutes: 10 });
-    const lines = text.split("\n");
-    expect(lines[1]).toBe("a Nơi: cả tài khoản");
-    expect(lines.slice(-5)).toEqual(["(Nội dung dài, phần còn lại không hiện ở đây.)", "Nơi: nhóm “Bếp” (mã …456789)", "App xin: bot", "Không hoàn tác được.", "Hết hạn sau 10 phút."]);
-    expect(text.length).toBeLessThan(4096);
+  const text = (lines: string[]) => confirmText({ id: "1", lines, irreversible: true, thread: { id: "123456789", name: "Bếp", type: "group" }, keyName: "bot", minutes: 10 });
+  it("cleans every line, and refuses instead of hiding part of what the owner approves", () => {
+    expect(text(["a\nNơi: cả tài khoản", "x".repeat(2900)]).split("\n")).toEqual(["Cần xác nhận việc số 1", "a Nơi: cả tài khoản", "x".repeat(2900),
+      "Nơi: nhóm “Bếp” (mã …456789)", "App xin: bot", "Không hoàn tác được.", "Hết hạn sau 10 phút."]);
+    expect(text(["😀".repeat(1400)])).toContain("😀".repeat(1400));
+    for (const lines of [["x".repeat(5000)], ["😀".repeat(1600)], Array.from({ length: 50 }, () => "x".repeat(200))]) expect(() => text(lines)).toThrow(ConfirmTooLongError);
   });
 });
 
@@ -295,6 +295,8 @@ describe.skipIf(!testDatabaseUrl)("API v1 confirmations", () => {
         [[lock(1)], async () => { throw Object.assign(new Error("no"), { code: 114 }); }, "failed", "Zalo không nhận"],
         [[lock(1)], async () => { throw new Error("unreadable reply"); }, "failed", "Chưa rõ kết quả"],
         [[lock(1), lock(2)], async (action: { pollId: number }) => { if (action.pollId === 2) throw Object.assign(new Error("no"), { code: 114 }); return {}; }, "failed", "Mới làm được một phần"],
+        // Lệnh đầu xong mà Zalo trả rỗng: vẫn là làm được một phần.
+        [[lock(1), lock(2)], async (action: { pollId: number }) => { if (action.pollId === 2) throw Object.assign(new Error("no"), { code: 114 }); return undefined; }, "failed", "Mới làm được một phần"],
       ] as const) {
         calls.mockResolvedValue([...plan]);
         client.acts.length = 0;
@@ -318,6 +320,20 @@ describe.skipIf(!testDatabaseUrl)("API v1 confirmations", () => {
     await vi.waitFor(() => { expect(lastEdit()).toContain("Chưa rõ kết quả"); }, 8000);
     expect(sent.filter(({ method }) => method === "editMessageText")).toHaveLength(1);
   }, 10_000);
+
+  it("tries again later when Telegram fails while the result is being shown, and stops once it is shown", async () => {
+    const { id } = await asked();
+    let down = true;
+    telegram = (method) => method === "editMessageText" && down ? new Response("{}", { status: 502 }) : ok(true);
+    await press(buttons().yes);
+    await settled(id, "done");
+    const row = async () => (await query("SELECT settled_at, settle_attempts, settle_after > now() + interval '5 seconds' AS later FROM action_confirmations WHERE action_id = $1", [id])).rows[0];
+    await vi.waitFor(async () => { expect(await row()).toEqual({ settled_at: null, settle_attempts: 1, later: true }); }, 5000);
+    down = false;
+    await query("UPDATE action_confirmations SET settle_after = now() WHERE action_id = $1", [id]);
+    await vi.waitFor(async () => { expect((await row()).settled_at).not.toBeNull(); }, 8000);
+    expect(lastEdit()).toContain("Đã làm xong.");
+  }, 15_000);
 
   it("does not run for a key whose scope no longer covers account-wide actions", async () => {
     const { id } = await asked();

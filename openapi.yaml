@@ -949,7 +949,7 @@ paths:
 
         Việc nặng thì `run` chưa chạy: gateway hỏi chủ tài khoản ở kênh riêng và trả 202 `waiting_confirm`. Chủ tài khoản đồng ý trong 10 phút
         thì gateway kiểm lại như trên rồi chạy đúng một lần; app xem kết quả bằng `GET /v1/actions/{id}`. Bỏ hay hết hạn thì `rejected`.
-        Lỗi riêng: 409 `confirm_off` (chưa đặt `CONFIRM_CHANNEL`), 429 `rate_limited` (quá 10 yêu cầu trong 24 giờ),
+        Lỗi riêng: 409 `confirm_off` (chưa đặt `CONFIRM_CHANNEL`), 409 `too_long_to_confirm` (nội dung không hiện hết được trong một tin, thao tác giữ nguyên), 429 `rate_limited` (quá 10 yêu cầu trong 24 giờ),
         503 `confirm_unavailable` (không gửi được yêu cầu, thao tác quay về nháp).
       parameters:
         - $ref: "#/components/parameters/ActionId"
