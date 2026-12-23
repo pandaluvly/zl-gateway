@@ -210,7 +210,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
           if (known.rows.length !== p.thread_ids.length) throw new ApiError(400, "invalid_params", "thread_ids must be private chats the gateway knows");
         }
         const plan = await planAutoReply(action, p, await reads(key, { name: "getAutoReplyList" }), service.namesOf);
-        if (!plan) throw new ApiError(400, "invalid_params", "Zalo does not list this auto-reply, or it has a form the gateway cannot keep");
+        if (!plan) throw new ApiError(400, "invalid_params", "Zalo does not list this auto-reply, or it has hidden characters or a form the gateway cannot keep (a rule that is not daily can only be deleted)");
         if (plan.otherEveryone) throw new ApiError(409, "everyone_rule_on", "Another auto-reply for everyone is already on; turn it off first");
         target = plan.target;
       }

@@ -1,7 +1,7 @@
 // Danh sách đóng các thao tác thường (spec 2026-12-22 Phần B, B3) và luật tham số của từng loại.
 // Thêm loại ở đây là mở thêm quyền ghi trên tài khoản Zalo thật: phải có trong spec.
 import { z } from "zod";
-import { AUDIENCES, AUTO_REPLY_ACTIONS, type Audience, type AutoReplyActionName } from "./autoReplies.js";
+import { AUDIENCES, AUTO_REPLY_ACTIONS, hasHiddenText, type Audience, type AutoReplyActionName } from "./autoReplies.js";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const msgId = z.string().min(1).max(200);
@@ -27,7 +27,7 @@ const quick = { keyword: z.string().regex(/^[\p{L}\p{N}_-]{1,30}$/u), text: text
 
 const clockTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "must be HH:mm");
 // Ký tự ẩn hay đảo chiều chữ làm chủ tài khoản đọc một đằng, khách nhận một nẻo.
-const visibleText = text(500).refine((value) => !/[^\P{Cc}\n]|[^\P{Cf}\u200D]|[\u2028\u2029]/u.test(value), "must not contain hidden characters");
+const visibleText = text(500).refine((value) => !hasHiddenText(value), "must not contain hidden characters");
 const autoReply = { text: visibleText, from: clockTime, to: clockTime, audience: z.enum(Object.keys(AUDIENCES) as [Audience]),
   thread_ids: z.array(z.string().regex(/^\d{1,30}$/)).min(1).max(20).refine((ids) => new Set(ids).size === ids.length, "must be different").optional() };
 const ruleId = { rule_id: z.int().min(1) };

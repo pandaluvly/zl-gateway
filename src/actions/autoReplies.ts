@@ -13,7 +13,7 @@ type Rule = Readonly<{ id: number; enabled: boolean; modified: number; start: nu
 export type RuleView = Readonly<{ enabled: boolean; text: string; from: string; to: string; audience: Audience; people: { id: string; name: string | null }[] }>;
 export type AutoReplyTarget = { kind: "auto_reply"; rule_id: number | null; modified: number | null; before: RuleView | null; after: RuleView | null };
 type Wanted = Readonly<{ enabled: boolean; start: number; end: number; text: string; audience: Audience; uids: readonly string[] }>;
-export type AutoReplyPlan = Readonly<{ target: AutoReplyTarget; call: ZaloActionCall | null; ruleId: number | null; knownIds: readonly number[]; wanted: Wanted | null; otherEveryone: boolean }>;
+export type AutoReplyPlan = Readonly<{ target: AutoReplyTarget; call: ZaloActionCall | null; ruleId: number | null; knownIds: readonly number[]; wanted: Wanted | null; otherEveryone: boolean; stop: boolean }>;
 export type NamesOf = (uids: readonly string[]) => Promise<ReadonlyMap<string, string | null>>;
 
 const VN_OFFSET_MS = 7 * 60 * 60_000;
@@ -28,12 +28,20 @@ export const atClock = (time: string, now: number): number => {
   return midnight + (Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5))) * 60_000;
 };
 
-/** null: hình dạng lạ. */
-export function parseAutoReplies(value: unknown): Rule[] | null {
+/** Tắt và xoá là đường dừng khẩn cấp: không bị luật khác, trần thao tác hay lần ghi còn treo chặn lại. */
+export const isStop = (action: string): boolean => action === "auto_reply.disable" || action === "auto_reply.delete";
+
+/** Chữ có ký tự chủ tài khoản không nhìn thấy, hoặc đảo chiều chữ. Emoji ghép (ZWJ giữa hai emoji, FE0F) thì được. */
+export const hasHiddenText = (value: string): boolean => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}\u2800]/u.test(
+  value.replace(/\n/g, "").replace(/(?<=[\p{Extended_Pictographic}\p{Emoji_Modifier}]\uFE0F?)\u200D(?=\p{Extended_Pictographic})/gu, "").replace(/(?<=\p{Emoji})\uFE0F/gu, ""));
+
+/** null: hình dạng lạ. Có `onlyId` thì bỏ qua mọi luật khác, dù chúng lạ. */
+export function parseAutoReplies(value: unknown, onlyId?: number): Rule[] | null {
   const items = (value as { item?: unknown } | null | undefined)?.item;
   if (!Array.isArray(items)) return null;
   const rules: Rule[] = [];
   for (const item of items as unknown[]) {
+    if (onlyId !== undefined && (item as { id?: unknown } | null)?.id !== onlyId) continue;
     if (item === null || typeof item !== "object") return null;
     const { id, enable, modifiedTime, startTime, endTime, content, scope, uids, recurrence } = item as Record<string, unknown>;
     const audience = (Object.keys(AUDIENCES) as Audience[]).find((name) => AUDIENCES[name] === scope);
@@ -42,14 +50,16 @@ export function parseAutoReplies(value: unknown): Rule[] | null {
       || ![modifiedTime, startTime, endTime].every((time) => typeof time === "number" && Number.isFinite(time) && Math.abs(time) < 8e15)
       || !Array.isArray(people) || people.some((uid) => typeof uid !== "string" && typeof uid !== "number")) return null;
     rules.push({ id: id as number, enabled: enable, modified: modifiedTime as number, start: startTime as number, end: endTime as number, text: content, audience,
-      uids: people.map(String), daily: Array.isArray(recurrence) && recurrence.length === 1 && recurrence[0] === DAILY });
+      // Zalo chỉ dùng danh sách người với `only` và `except`; zca-js cũng gửi rỗng cho hai loại kia.
+      uids: audience === "only" || audience === "except" ? people.map(String) : [], daily: Array.isArray(recurrence) && recurrence.length === 1 && recurrence[0] === DAILY });
   }
   return rules;
 }
 
-/** null: không có luật đó, hoặc danh sách lạ, hoặc luật lặp kiểu gateway không giữ được (zca-js luôn ghi "hằng ngày"). */
-export async function planAutoReply(action: AutoReplyActionName, params: Record<string, unknown>, list: unknown, namesOf: NamesOf, now = Date.now()): Promise<AutoReplyPlan | null> {
-  const rules = parseAutoReplies(list);
+/** null: không có luật đó, hoặc danh sách lạ, hoặc chữ có ký tự ẩn, hoặc luật lặp kiểu gateway không giữ được (zca-js luôn ghi "hằng ngày"). */
+export async function planAutoReply(action: AutoReplyActionName, params: Record<string, unknown>, list: unknown, namesOf: NamesOf, options: Readonly<{ now?: number; force?: boolean }> = {}): Promise<AutoReplyPlan | null> {
+  const now = options.now ?? Date.now();
+  const rules = parseAutoReplies(list, isStop(action) ? params.rule_id as number : undefined);
   if (!rules) return null;
   const old = action === "auto_reply.create" ? null : rules.find((rule) => rule.id === params.rule_id);
   if (old === undefined || (old && !old.daily && action !== "auto_reply.delete")) return null;
@@ -63,6 +73,8 @@ export async function planAutoReply(action: AutoReplyActionName, params: Record<
     const end = given.to === undefined ? old?.end : atClock(given.to, now);
     const audience = given.audience ?? old?.audience;
     if (text === undefined || start === undefined || end === undefined || audience === undefined) return null;
+    // Chữ cũ đặt trong app Zalo cũng phải hiện đúng ở tin xác nhận.
+    if (hasHiddenText(text)) return null;
     // Luật mới luôn tắt: bật là một lần sửa riêng, có xác nhận riêng.
     wanted = { enabled: old ? given.enabled ?? old.enabled : false, text, start, end, audience, uids: given.audience === undefined ? old!.uids : given.thread_ids ?? [] };
   }
@@ -71,14 +83,24 @@ export async function planAutoReply(action: AutoReplyActionName, params: Record<
   const view = (rule: Wanted): RuleView => ({ enabled: rule.enabled, text: rule.text, from: clock(rule.start), to: clock(rule.end), audience: rule.audience,
     people: rule.uids.map((id) => ({ id, name: names.get(id) ?? null })) });
   const target: AutoReplyTarget = { kind: "auto_reply", rule_id: old?.id ?? null, modified: old?.modified ?? null, before: old ? view(old) : null, after: wanted ? view(wanted) : null };
-  const same = old && wanted && matches(old, wanted);
+  // `force`: còn lần ghi treo thì danh sách chưa đáng tin, luôn gửi.
+  const same = !options.force && old && wanted && matches(old, wanted);
   const fields = wanted && { content: wanted.text, enabled: wanted.enabled, startTime: wanted.start, endTime: wanted.end, scope: AUDIENCES[wanted.audience], uids: wanted.uids };
   const call: ZaloActionCall | null = same ? null
     : !fields ? { name: "deleteAutoReply", ruleId: old!.id }
     : old ? { name: "updateAutoReply", ruleId: old.id, ...fields } : { name: "createAutoReply", ...fields };
-  return { target, call, ruleId: old?.id ?? null, knownIds: rules.map((rule) => rule.id), wanted,
+  return { target, call, stop: isStop(action), ruleId: old?.id ?? null, knownIds: rules.map((rule) => rule.id), wanted,
     // Panda chốt: nhiều nhất một luật nhắn tất cả mọi người được bật cùng lúc.
     otherEveryone: wanted?.enabled === true && wanted.audience === "everyone" && rules.some((rule) => rule.enabled && rule.audience === "everyone" && rule.id !== old?.id) };
+}
+
+/** Luật lúc tạo nháp và luật vừa đọc có như nhau không; không so tên người vì tên do gateway tra. */
+export function sameRule(stored: unknown, current: RuleView | null): boolean {
+  const key = (value: unknown): string => {
+    const view = value as RuleView | null | undefined;
+    return JSON.stringify(view ? [view.enabled, view.text, view.from, view.to, view.audience, view.people.map((person) => person.id).sort()] : null);
+  };
+  return key(stored) === key(current);
 }
 
 const matches = (rule: Rule, wanted: Wanted): boolean =>
@@ -88,9 +110,9 @@ const matches = (rule: Rule, wanted: Wanted): boolean =>
 
 /** Đọc lại sau khi ghi. Trả mã luật khi đúng như đã gửi; null khi lệch. */
 export function checkAutoReply(plan: AutoReplyPlan, list: unknown): { ruleId: number } | "unreadable" | null {
-  const rules = parseAutoReplies(list);
-  if (!rules) return "unreadable";
   const { wanted, ruleId } = plan;
+  const rules = parseAutoReplies(list, plan.stop ? ruleId! : undefined);
+  if (!rules) return "unreadable";
   if (!wanted) return rules.some((rule) => rule.id === ruleId) ? null : { ruleId: ruleId! };
   const found = rules.find((rule) => (ruleId === null ? !plan.knownIds.includes(rule.id) : rule.id === ruleId) && matches(rule, wanted));
   return found ? { ruleId: found.id } : null;

@@ -8,7 +8,7 @@ import { resolvePoll } from "../api/messageFile.js";
 import type { ZaloActionCall, ZaloClient, ZaloThreadKind } from "../zalo/client.js";
 import { hasRecentIncoming } from "../recentIncoming.js";
 import { PARAMS_HASH_SQL } from "../confirm/store.js";
-import { checkAutoReply, planAutoReply, type AutoReplyPlan, type NamesOf } from "./autoReplies.js";
+import { checkAutoReply, isStop, planAutoReply, type AutoReplyPlan, type NamesOf } from "./autoReplies.js";
 import { isAutoReplyAction, isLabelAction, isOutward, MUTE_DURATIONS, REACTION_ICONS, REMINDER_REPEAT, type ActionName } from "./catalog.js";
 import { isHeavy } from "./heavy.js";
 import { parseLabels, sameLabels, type LabelSet } from "./labels.js";
@@ -56,7 +56,7 @@ export class ActionLabelsBusyError extends Error {
   override readonly name = "ActionLabelsBusyError";
   constructor() { super("An earlier label change has not finished on Zalo yet; try again later"); }
 }
-/** Như trên, cho trả lời tự động. Tắt luật thì không bị chặn. */
+/** Như trên, cho trả lời tự động. Tắt và xoá luật thì không bị chặn. */
 export class ActionAutoRepliesBusyError extends Error {
   override readonly name = "ActionAutoRepliesBusyError";
   constructor() { super("An earlier auto-reply change has not finished on Zalo yet; try again later"); }
@@ -135,9 +135,9 @@ export class ActionService {
   private labelQueue: Promise<unknown> = Promise.resolve();
   /** Lần ghi nhãn chưa ngã ngũ. Hết 20 giây thì thao tác kết thúc nhưng zca-js không huỷ được request, nó vẫn có thể tới Zalo. */
   private labelWrite: Promise<unknown> | null = null;
-  /** Như hai trường trên, cho trả lời tự động: trần một luật `everyone` chỉ đúng khi các lần ghi không chồng nhau. */
+  /** Như trên, cho trả lời tự động: trần một luật `everyone` chỉ đúng khi các lần ghi không chồng nhau. Là tập hợp vì tắt và xoá được ghi khi lần trước còn treo. */
   private autoReplyQueue: Promise<unknown> = Promise.resolve();
-  private autoReplyWrite: Promise<unknown> | null = null;
+  private readonly autoReplyWrites = new Set<Promise<unknown>>();
 
   constructor(private readonly database: Pool, private readonly client: () => ZaloClient | null, private readonly environment: NodeJS.ProcessEnv = process.env,
     private readonly timeoutMs: number = ACTION_LIMITS.timeoutMs) {}
@@ -179,7 +179,9 @@ export class ActionService {
     const row = found.rows[0];
     if (!row) throw new ActionStateError(id, "run");
     if (isAutoReplyAction(row.action)) {
-      const plan = await planAutoReply(row.action, row.params, await read({ name: "getAutoReplyList" }), this.namesOf);
+      // Xem trước khi đọc: lần ghi treo ngã ngũ trong lúc đang đọc thì bản đọc được vẫn có thể là bản cũ.
+      const force = this.autoReplyWrites.size > 0;
+      const plan = await planAutoReply(row.action, row.params, await read({ name: "getAutoReplyList" }), this.namesOf, { force });
       if (!plan) throw new ActionTargetError("Zalo no longer lists this auto-reply, or it has a form the gateway cannot keep");
       // Tắt thì luôn được, kể cả khi luật vừa bị sửa: gửi lại đúng nội dung mới nhất, chỉ đổi thành tắt.
       if (row.action !== "auto_reply.disable" && !sameTarget(row.target, plan.target)) throw new ActionTargetError("The auto-reply changed on Zalo after this draft was made; create a new draft");
@@ -212,7 +214,7 @@ export class ActionService {
     if (found.rows[0] && isAutoReplyAction(found.rows[0].action)) {
       const { action } = found.rows[0];
       const turn = this.autoReplyQueue.then(() => {
-        if (this.autoReplyWrite && action !== "auto_reply.disable") throw new ActionAutoRepliesBusyError();
+        if (this.autoReplyWrites.size > 0 && !isStop(action)) throw new ActionAutoRepliesBusyError();
         return this.runNow(id, approvedBy, read, confirmed);
       });
       this.autoReplyQueue = turn.catch(() => undefined);
@@ -259,8 +261,9 @@ export class ActionService {
         [ACTION_LIMITS.shortWindowMinutes],
       );
       const { short = 0, day = 0 } = counts.rows[0] ?? {};
-      if (short >= ACTION_LIMITS.perShortWindow) throw new ActionRateLimitError("10m");
-      if (day >= ACTION_LIMITS.perDay) throw new ActionRateLimitError("24h");
+      // Dừng nhắn không bị trần: thao tác khác dùng hết lượt thì vẫn phải tắt được luật.
+      if (short >= ACTION_LIMITS.perShortWindow && !isStop(row.action)) throw new ActionRateLimitError("10m");
+      if (day >= ACTION_LIMITS.perDay && !isStop(row.action)) throw new ActionRateLimitError("24h");
 
       if (!client) throw new ActionUnavailableError();
       const approved = await db.query<ActionItem>(
@@ -287,8 +290,8 @@ export class ActionService {
             this.labelWrite = write;
           }
           if (looked?.autoReply) {
-            const write: Promise<unknown> = acting.then(() => undefined, () => undefined).then(() => { if (this.autoReplyWrite === write) this.autoReplyWrite = null; });
-            this.autoReplyWrite = write;
+            const write: Promise<unknown> = acting.then(() => undefined, () => undefined).then(() => { this.autoReplyWrites.delete(write); });
+            this.autoReplyWrites.add(write);
           }
           results.push(await Promise.race([
             acting,
@@ -339,11 +342,14 @@ export class ActionService {
   }
 
   private async checkAutoReply(plan: AutoReplyPlan, read: ZaloLookup): Promise<number> {
+    // Lần ghi trước còn treo có thể tới Zalo sau lần này và bật lại luật: chưa được báo xong. Xem trước khi đọc, không phải sau.
+    const hanging = this.autoReplyWrites.size > 0;
     let list: unknown;
     try { list = await read({ name: "getAutoReplyList" }); } catch { throw new ReadBackError("auto_reply_unverified"); }
     const checked = checkAutoReply(plan, list);
     if (checked === "unreadable") throw new ReadBackError("auto_reply_unverified");
     if (!checked) throw new ReadBackError("auto_reply_mismatch");
+    if (hanging) throw new ReadBackError("auto_reply_unverified");
     return checked.ruleId;
   }
 

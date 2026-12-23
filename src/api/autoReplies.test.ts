@@ -1,7 +1,7 @@
 // Trả lời tự động qua hàng chờ thao tác (spec 2026-12-23): tạo và sửa phải có chủ tài khoản đồng ý, tắt và xoá thì không.
 import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { atClock, clock } from "../actions/autoReplies.js";
+import { atClock, clock, hasHiddenText } from "../actions/autoReplies.js";
 import { ActionNeedsConfirmError, ActionService } from "../actions/index.js";
 import { createKey } from "../admin.js";
 import { createTestDatabase } from "../test/database.js";
@@ -20,6 +20,13 @@ describe("auto-reply clock", () => {
     const now = Date.parse("2026-01-01T23:30:00Z");
     expect(new Date(atClock("08:15", now)).toISOString()).toBe("2026-01-02T01:15:00.000Z");
     for (const time of ["00:00", "06:59", "07:00", "23:59"]) expect(clock(atClock(time, now))).toBe(time);
+  });
+});
+
+describe("auto-reply text", () => {
+  it("allows Vietnamese, digits and joined emoji, and refuses what the owner cannot see", () => {
+    for (const good of ["Dạ, 123 # ạ.\nCảm ơn!", "Da\u0323", "👩‍👩‍👧 ❤️ 👍🏽 1️⃣ 👩🏽‍💻", "❤️‍🔥"]) expect(hasHiddenText(good), good).toBe(false);
+    for (const bad of ["a\u200Db", "a\u200Bb", "a\u202Eb", "a\u3164", "\u2800", "a\uFE0Fb", "a\tb", "a\u2028b"]) expect(hasHiddenText(bad), JSON.stringify(bad)).toBe(true);
   });
 });
 
@@ -175,33 +182,99 @@ describe.skipIf(!testDatabaseUrl)("API v1 auto-reply actions", () => {
     expect(await approve((await drafted("auto_reply.create", base)).id)).toMatchObject({ status: "failed", error: "zalo_114" });
   });
 
-  it("keeps later changes out while one is still hanging, but still lets a rule be turned off", async () => {
+  /** Lần ghi treo quá hạn; gọi hàm trả về thì nó mới tới Zalo. */
+  const hangNext = (): (() => Promise<void>) => {
+    let land = (): void => undefined;
+    client.actScript = (action) => { client.actScript = zalo; return new Promise((resolve) => { land = () => resolve(zalo(action)); }); };
+    return async () => { land(); await new Promise((resolve) => setTimeout(resolve, 20)); };
+  };
+  const enableHanging = async (service: ActionService, ruleId: number, read: (read: ZaloReadCall) => Promise<unknown>) => {
+    const item = await drafted("auto_reply.update", { rule_id: ruleId, enabled: true });
+    expect((await run(item.id)).statusCode).toBe(202);
+    const { params_hash: paramsHash } = (await query("SELECT params_hash FROM action_confirmations WHERE action_id = $1", [item.id])).rows[0] as { params_hash: string };
+    await expect(service.run(item.id, "bot", read, { paramsHash })).rejects.toMatchObject({ unknown: true, item: { error: "timeout_unknown" } });
+  };
+
+  it("never says a rule is off while an earlier change may still switch it on", async () => {
     const service = new ActionService(database.pool, () => client, process.env, 50);
     const read = (read: ZaloReadCall) => client.read(read);
-    const first = await drafted("auto_reply.delete", { rule_id: 2 });
-    const second = await drafted("auto_reply.delete", { rule_id: 1 });
-    const off = await drafted("auto_reply.disable", { rule_id: 1 });
-    rules[0]!.enable = true;
-    let release = (): void => undefined;
-    client.actScript = () => new Promise((resolve) => { release = () => resolve({}); });
-    await expect(service.run(first.id, "bot", read)).rejects.toMatchObject({ unknown: true });
-    await expect(service.run(second.id, "bot", read)).rejects.toMatchObject({ name: "ActionAutoRepliesBusyError" });
-    client.actScript = zalo;
-    expect((await service.run(off.id, "bot", read)).status).toBe("done");
+    const land = hangNext();
+    await enableHanging(service, 1, read);
+    // Danh sách còn ghi luật đang tắt: vẫn phải gửi lệnh tắt, và không được báo xong.
+    const first = await drafted("auto_reply.disable", { rule_id: 1 });
+    await expect(service.run(first.id, "bot", read)).rejects.toMatchObject({ unknown: true, item: { error: "auto_reply_unverified" } });
+    expect(client.acts.at(-1)).toMatchObject({ name: "updateAutoReply", ruleId: 1, enabled: false });
+    await land();
+    expect(rules[0]!.enable).toBe(true);
+    const second = await drafted("auto_reply.disable", { rule_id: 1 });
+    expect(await service.run(second.id, "bot", read)).toMatchObject({ status: "done", result: { changed: true } });
     expect(rules[0]!.enable).toBe(false);
-    release();
+  });
+
+  it("does not trust a list read while the hanging change was landing", async () => {
+    const service = new ActionService(database.pool, () => client, process.env, 50);
+    const land = hangNext();
+    await enableHanging(service, 1, (read) => client.read(read));
+    const off = await drafted("auto_reply.disable", { rule_id: 1 });
+    let reads = 0;
+    const read = async (read: ZaloReadCall) => { const list = await client.read(read); if (reads++ === 0) await land(); return list; };
+    expect(await service.run(off.id, "bot", read)).toMatchObject({ status: "done", result: { changed: true } });
+    expect(rules[0]!.enable).toBe(false);
+  });
+
+  it("keeps other changes out until every hanging one has landed, but still turns off and deletes", async () => {
+    const service = new ActionService(database.pool, () => client, process.env, 50);
+    const read = (read: ZaloReadCall) => client.read(read);
+    rules.push(rule(3, { scope: 0 }), rule(4, { enable: true }), rule(5));
+    const waiting = await drafted("auto_reply.update", { rule_id: 3, enabled: true });
+    const land = hangNext();
+    await enableHanging(service, 1, read);
+    for (const [action, id] of [["auto_reply.disable", 4], ["auto_reply.delete", 5]] as const) {
+      const item = await drafted(action, { rule_id: id });
+      await expect(service.run(item.id, "bot", read)).rejects.toMatchObject({ item: { error: "auto_reply_unverified" } });
+    }
+    expect(rules.find((item) => item.id === 4)!.enable).toBe(false);
+    expect(rules.some((item) => item.id === 5)).toBe(false);
+    // Tắt, xoá xong không được xoá dấu của lần ghi còn treo.
+    await expect(service.run(waiting.id, "bot", read, { paramsHash: "x" })).rejects.toMatchObject({ name: "ActionAutoRepliesBusyError" });
+    await land();
+    await expect(service.run(waiting.id, "bot", read, { paramsHash: "x" })).rejects.not.toMatchObject({ name: "ActionAutoRepliesBusyError" });
+  });
+
+  it("turns off and deletes even when the action limits are used up or another rule looks odd", async () => {
+    rules[0]!.enable = true;
+    rules.push(rule(3, { scope: 9 }));
+    await query("INSERT INTO zalo_actions (action, params, status, approved_at) SELECT 'quick_message.remove', '{}', 'done', now() FROM generate_series(1, 200)");
+    expect((await run((await drafted("auto_reply.disable", { rule_id: 1 })).id)).json()).toMatchObject({ status: "done" });
+    expect(rules[0]!.enable).toBe(false);
+    expect((await run((await drafted("auto_reply.delete", { rule_id: 2 })).id)).json()).toMatchObject({ status: "done" });
+    expect(rules.map((item) => item.id)).toEqual([1, 3]);
+    rules = [rule(1)];
+    expect(await approve((await drafted("auto_reply.create", base)).id)).toMatchObject({ status: "draft", error: "rate_limited" });
+  });
+
+  it("notices a changed rule even when Zalo keeps its modified time, and ignores leftover people", async () => {
+    const draft = await drafted("auto_reply.update", { rule_id: 2, text: "Mới" });
+    rules[1]!.enable = true;
+    expect(await approve(draft.id)).toMatchObject({ status: "draft", error: "target_gone" });
+    rules[0]!.uids = ["101"];
+    expect((await approve((await drafted("auto_reply.update", { rule_id: 1, enabled: true })).id)).status).toBe("done");
+    expect(asked()).not.toContain("Chị Lan");
   });
 
   it("refuses wrong params, unknown people, odd lists, and keys without the right", async () => {
     for (const [action, params] of [
       ["auto_reply.create", { ...base, to: "08:00" }], ["auto_reply.create", { ...base, from: "8:00" }], ["auto_reply.create", { ...base, text: "x".repeat(501) }],
       ["auto_reply.create", { ...base, text: "a\u202Eb" }], ["auto_reply.create", { ...base, text: "a\u200Bb" }], ["auto_reply.create", { ...base, text: "a\rb" }],
+      ["auto_reply.create", { ...base, text: "a\u200Db" }], ["auto_reply.create", { ...base, text: "a\u3164b" }], ["auto_reply.create", { ...base, text: "a\u2800b" }],
       ["auto_reply.create", { ...base, audience: "only" }], ["auto_reply.create", { ...base, thread_ids: ["101"] }], ["auto_reply.create", { ...base, audience: "only", thread_ids: ["103"] }],
       ["auto_reply.create", { ...base, audience: "only", thread_ids: ["999"] }], ["auto_reply.create", { ...base, audience: "only", thread_ids: ["101", "101"] }],
       ["auto_reply.update", { rule_id: 2 }], ["auto_reply.update", { rule_id: 2, from: "08:00" }], ["auto_reply.update", { rule_id: 2, thread_ids: ["101"] }], ["auto_reply.update", { rule_id: 77, enabled: true }],
       ["auto_reply.disable", { rule_id: 2, enabled: true }],
     ] as const) expect((await create(action, params)).statusCode, JSON.stringify(params)).toBe(400);
     rules[1]!.recurrence = ["RRULE:FREQ=WEEKLY;"];
+    expect((await create("auto_reply.update", { rule_id: 2, enabled: true })).statusCode).toBe(400);
+    Object.assign(rules[1]!, { recurrence: ["RRULE:FREQ=DAILY;"], content: "a\u202Eb" });
     expect((await create("auto_reply.update", { rule_id: 2, enabled: true })).statusCode).toBe(400);
     rules[1]!.scope = 9;
     expect((await create("auto_reply.update", { rule_id: 1, enabled: true })).statusCode).toBe(400);
