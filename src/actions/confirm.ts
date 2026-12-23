@@ -18,7 +18,7 @@ import { logger } from "../logger.js";
 import type { ZaloClient } from "../zalo/client.js";
 import { isHeavy, summarize } from "./heavy.js";
 import {
-  ActionDisabledError, ActionFailedError, ActionNoRecentIncomingError, ActionRateLimitError, ActionStateError, ActionTargetError, ActionUnavailableError, type ActionItem, type ActionService,
+  ActionAutoRepliesBusyError, ActionDisabledError, ActionEveryoneRuleError, ActionFailedError, ActionNoRecentIncomingError, ActionRateLimitError, ActionStateError, ActionTargetError, ActionUnavailableError, type ActionItem, type ActionService,
 } from "./index.js";
 
 export class ConfirmOffError extends Error {
@@ -50,6 +50,8 @@ function notRun(error: unknown): { code: string; text: string } {
   if (error instanceof ActionUnavailableError) return { code: "zalo_unavailable", text: "gateway chưa kết nối Zalo" };
   if (error instanceof ActionRateLimitError) return { code: "rate_limited", text: "đã quá số thao tác cho phép" };
   if (error instanceof ActionNoRecentIncomingError) return { code: "no_recent_incoming", text: "30 ngày qua không ai nhắn trong cuộc chat này" };
+  if (error instanceof ActionEveryoneRuleError) return { code: "everyone_rule_on", text: "đang có một luật khác nhắn tất cả mọi người" };
+  if (error instanceof ActionAutoRepliesBusyError) return { code: "auto_replies_busy", text: "lần sửa trả lời tự động trước còn treo ở Zalo" };
   if (error instanceof ActionTargetError) return { code: "target_gone", text: "nội dung hoặc nơi nhận đã đổi sau lúc xin" };
   if (error instanceof KeyGoneError) return { code: "key_gone", text: "key xin việc này đã bị thu hồi hoặc mất quyền" };
   if (error instanceof ApiError) return { code: error.code, text: "không đọc lại được từ Zalo" };
@@ -82,8 +84,8 @@ export class ConfirmationFlow {
     // Biết chắc không chạy được thì đừng làm phiền chủ tài khoản. Lúc chạy kiểm lại đủ.
     if (readSendMode() !== "approve") throw new ActionDisabledError();
     if (!this.zaloClient()) throw new ActionUnavailableError();
-    const found = await this.pool.query<ActionItem & { thread_name: string | null; thread_type: string | null }>(
-      `SELECT a.id::text AS id, a.action, a.params, a.thread_id, t.name AS thread_name, t.type AS thread_type FROM zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id WHERE a.id = $1`, [id]);
+    const found = await this.pool.query<ActionItem & { target: unknown; thread_name: string | null; thread_type: string | null }>(
+      `SELECT a.id::text AS id, a.action, a.params, a.target, a.thread_id, t.name AS thread_name, t.type AS thread_type FROM zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id WHERE a.id = $1`, [id]);
     const item = found.rows[0];
     if (!item || !isHeavy(item.action)) throw new ActionStateError(id, "run");
     const nonce = this.telegram ? newNonce() : null;

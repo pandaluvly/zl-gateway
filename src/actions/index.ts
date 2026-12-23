@@ -8,7 +8,8 @@ import { resolvePoll } from "../api/messageFile.js";
 import type { ZaloActionCall, ZaloClient, ZaloThreadKind } from "../zalo/client.js";
 import { hasRecentIncoming } from "../recentIncoming.js";
 import { PARAMS_HASH_SQL } from "../confirm/store.js";
-import { isLabelAction, isOutward, MUTE_DURATIONS, REACTION_ICONS, REMINDER_REPEAT, type ActionName } from "./catalog.js";
+import { checkAutoReply, planAutoReply, type AutoReplyPlan, type NamesOf } from "./autoReplies.js";
+import { isAutoReplyAction, isLabelAction, isOutward, MUTE_DURATIONS, REACTION_ICONS, REMINDER_REPEAT, type ActionName } from "./catalog.js";
 import { isHeavy } from "./heavy.js";
 import { parseLabels, sameLabels, type LabelSet } from "./labels.js";
 import { lookUpTarget, needsLookup, sameTarget, type LookupResult, type StoredTarget, type ZaloLookup } from "./lookup.js";
@@ -55,10 +56,20 @@ export class ActionLabelsBusyError extends Error {
   override readonly name = "ActionLabelsBusyError";
   constructor() { super("An earlier label change has not finished on Zalo yet; try again later"); }
 }
-/** Đã gửi bộ nhãn lên nhưng đọc lại không khớp, hoặc không đọc lại được. */
-class LabelCheckError extends Error {
-  override readonly name = "LabelCheckError";
-  constructor(readonly check: "labels_mismatch" | "labels_unverified") { super(check); }
+/** Như trên, cho trả lời tự động. Tắt luật thì không bị chặn. */
+export class ActionAutoRepliesBusyError extends Error {
+  override readonly name = "ActionAutoRepliesBusyError";
+  constructor() { super("An earlier auto-reply change has not finished on Zalo yet; try again later"); }
+}
+/** Đã có một luật nhắn tất cả mọi người đang bật. */
+export class ActionEveryoneRuleError extends Error {
+  override readonly name = "ActionEveryoneRuleError";
+  constructor() { super("Another auto-reply for everyone is already on; turn it off first"); }
+}
+/** Đã ghi lên Zalo nhưng đọc lại không khớp, hoặc không đọc lại được. */
+class ReadBackError extends Error {
+  override readonly name = "ReadBackError";
+  constructor(readonly check: "labels_mismatch" | "labels_unverified" | "auto_reply_mismatch" | "auto_reply_unverified") { super(check); }
 }
 /** Việc nặng mà gọi chạy thẳng, không qua xác nhận của chủ tài khoản. */
 export class ActionNeedsConfirmError extends Error {
@@ -83,13 +94,13 @@ export class ActionFailedError extends Error {
   override readonly name = "ActionFailedError";
   constructor(readonly item: ActionItem) { super(`action ${item.id} failed: ${item.error}`); }
   /** Hết giờ hay đứt mạng: Zalo có thể đã nhận. Người bấm phải xem trên Zalo trước khi tạo lại. */
-  get unknown(): boolean { return ["timeout_unknown", "network", "labels_mismatch", "labels_unverified"].includes(this.item.error ?? ""); }
+  get unknown(): boolean { return ["timeout_unknown", "network", "labels_mismatch", "labels_unverified", "auto_reply_mismatch", "auto_reply_unverified"].includes(this.item.error ?? ""); }
 }
 
 /** Mã lỗi ngắn cho cột `error`: không chép message của Zalo. */
 function actionErrorCode(error: unknown): string {
   if (error instanceof Error && error.message === "zalo_action_timeout") return "timeout_unknown";
-  if (error instanceof LabelCheckError) return error.check;
+  if (error instanceof ReadBackError) return error.check;
   if (isNetworkError(error)) return "network";
   const code = errorCode(error);
   if (code !== undefined && /^-?\d{1,6}$/.test(code)) return `zalo_${code}`;
@@ -124,6 +135,9 @@ export class ActionService {
   private labelQueue: Promise<unknown> = Promise.resolve();
   /** Lần ghi nhãn chưa ngã ngũ. Hết 20 giây thì thao tác kết thúc nhưng zca-js không huỷ được request, nó vẫn có thể tới Zalo. */
   private labelWrite: Promise<unknown> | null = null;
+  /** Như hai trường trên, cho trả lời tự động: trần một luật `everyone` chỉ đúng khi các lần ghi không chồng nhau. */
+  private autoReplyQueue: Promise<unknown> = Promise.resolve();
+  private autoReplyWrite: Promise<unknown> | null = null;
 
   constructor(private readonly database: Pool, private readonly client: () => ZaloClient | null, private readonly environment: NodeJS.ProcessEnv = process.env,
     private readonly timeoutMs: number = ACTION_LIMITS.timeoutMs) {}
@@ -164,6 +178,14 @@ export class ActionService {
        WHERE a.id = $1 AND a.status = $2`, [id, from]);
     const row = found.rows[0];
     if (!row) throw new ActionStateError(id, "run");
+    if (isAutoReplyAction(row.action)) {
+      const plan = await planAutoReply(row.action, row.params, await read({ name: "getAutoReplyList" }), this.namesOf);
+      if (!plan) throw new ActionTargetError("Zalo no longer lists this auto-reply, or it has a form the gateway cannot keep");
+      // Tắt thì luôn được, kể cả khi luật vừa bị sửa: gửi lại đúng nội dung mới nhất, chỉ đổi thành tắt.
+      if (row.action !== "auto_reply.disable" && !sameTarget(row.target, plan.target)) throw new ActionTargetError("The auto-reply changed on Zalo after this draft was made; create a new draft");
+      if (plan.otherEveryone) throw new ActionEveryoneRuleError();
+      return { target: plan.target, autoReply: plan };
+    }
     if (!needsLookup(row.action)) return null;
     if (!row.thread_id || !row.thread_type) throw new ActionTargetError("This action needs a chat");
     if (row.msg_id && row.recalled_at) throw new ActionTargetError("The message is gone or was recalled");
@@ -187,6 +209,15 @@ export class ActionService {
   async run(id: string, approvedBy: string, read: ZaloLookup, confirmed: Confirmed | null = null): Promise<ActionItem> {
     const found = await this.database.query<{ action: ActionName }>("SELECT action FROM zalo_actions WHERE id = $1", [id]);
     if (found.rows[0] && isHeavy(found.rows[0].action) && !confirmed) throw new ActionNeedsConfirmError();
+    if (found.rows[0] && isAutoReplyAction(found.rows[0].action)) {
+      const { action } = found.rows[0];
+      const turn = this.autoReplyQueue.then(() => {
+        if (this.autoReplyWrite && action !== "auto_reply.disable") throw new ActionAutoRepliesBusyError();
+        return this.runNow(id, approvedBy, read, confirmed);
+      });
+      this.autoReplyQueue = turn.catch(() => undefined);
+      return turn;
+    }
     if (!found.rows[0] || !isLabelAction(found.rows[0].action)) return this.runNow(id, approvedBy, read, confirmed);
     const turn = this.labelQueue.then(() => {
       if (this.labelWrite) throw new ActionLabelsBusyError();
@@ -255,13 +286,17 @@ export class ActionService {
             const write: Promise<unknown> = acting.then(() => undefined, () => undefined).then(() => { if (this.labelWrite === write) this.labelWrite = null; });
             this.labelWrite = write;
           }
+          if (looked?.autoReply) {
+            const write: Promise<unknown> = acting.then(() => undefined, () => undefined).then(() => { if (this.autoReplyWrite === write) this.autoReplyWrite = null; });
+            this.autoReplyWrite = write;
+          }
           results.push(await Promise.race([
             acting,
             new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("zalo_action_timeout")), this.timeoutMs); }),
           ]));
         } catch (error) {
           // zca-js đọc phần trả lời SAU khi Zalo đã nhận: lỗi không có mã Zalo thì chưa chắc là bị từ chối. Đọc lại bên dưới mới biết.
-          if (call.name !== "updateLabels" || actionErrorCode(error) !== "action_failed") throw error;
+          if ((call.name !== "updateLabels" && !looked?.autoReply) || actionErrorCode(error) !== "action_failed") throw error;
         } finally {
           if (timer) clearTimeout(timer);
         }
@@ -271,6 +306,12 @@ export class ActionService {
         results.length = 0;
         if (looked.labels.after) await this.checkLabels(looked.labels.after, read);
         results.push({ changed: looked.labels.after !== null });
+      }
+      if (looked?.autoReply) {
+        // Zalo trả nội dung luật: chỉ lưu mã, phần còn lại đã có ở `target`.
+        results.length = 0;
+        const ruleId = looked.autoReply.call ? await this.checkAutoReply(looked.autoReply, read) : looked.autoReply.ruleId;
+        results.push({ changed: looked.autoReply.call !== null, rule_id: ruleId });
       }
     } catch (error) {
       const code = actionErrorCode(error);
@@ -292,10 +333,28 @@ export class ActionService {
   /** Đọc lại sau khi ghi. Lệch thì chỉ báo, không ghi đè lần nữa: có thể chủ tài khoản vừa sửa nhãn trên điện thoại. */
   private async checkLabels(sent: LabelSet, read: ZaloLookup): Promise<void> {
     let now: LabelSet | null;
-    try { now = parseLabels(await read({ name: "getLabels" })); } catch { throw new LabelCheckError("labels_unverified"); }
-    if (!now) throw new LabelCheckError("labels_unverified");
-    if (!sameLabels(sent, now)) throw new LabelCheckError("labels_mismatch");
+    try { now = parseLabels(await read({ name: "getLabels" })); } catch { throw new ReadBackError("labels_unverified"); }
+    if (!now) throw new ReadBackError("labels_unverified");
+    if (!sameLabels(sent, now)) throw new ReadBackError("labels_mismatch");
   }
+
+  private async checkAutoReply(plan: AutoReplyPlan, read: ZaloLookup): Promise<number> {
+    let list: unknown;
+    try { list = await read({ name: "getAutoReplyList" }); } catch { throw new ReadBackError("auto_reply_unverified"); }
+    const checked = checkAutoReply(plan, list);
+    if (checked === "unreadable") throw new ReadBackError("auto_reply_unverified");
+    if (!checked) throw new ReadBackError("auto_reply_mismatch");
+    return checked.ruleId;
+  }
+
+  /** Tên người nhận: gateway tự tra, để chủ tài khoản biết đang nhắn ai. */
+  readonly namesOf: NamesOf = async (uids) => {
+    if (uids.length === 0) return new Map();
+    const found = await this.database.query<{ id: string; name: string | null }>(
+      `SELECT u.id, coalesce(t.name, p.display_name, p.zalo_name) AS name FROM unnest($1::text[]) AS u(id)
+       LEFT JOIN threads t ON t.id = u.id AND t.type = 'user' LEFT JOIN people p ON p.uid = u.id`, [uids]);
+    return new Map(found.rows.map((row) => [row.id, row.name]));
+  };
 
   /** Dựng lệnh Zalo từ tham số đã kiểm; thứ nó trỏ tới đọc lại trong khoá. Hình dạng sai (sửa ngoài API) thì không chạy. */
   private async calls(db: PoolClient, action: ActionName, p: Record<string, unknown>, target: Target | null, looked: LookupResult | null): Promise<ZaloActionCall[]> {
@@ -418,6 +477,13 @@ export class ActionService {
       case "quick_message.add": return [{ name: "addQuickMessage", keyword: str("keyword"), title: str("text") }];
       case "quick_message.update": return [{ name: "updateQuickMessage", itemId: int("item_id"), keyword: str("keyword"), title: str("text") }];
       case "quick_message.remove": return [{ name: "removeQuickMessage", itemId: int("item_id") }];
+      case "auto_reply.create":
+      case "auto_reply.update":
+      case "auto_reply.disable":
+      case "auto_reply.delete": {
+        if (!looked?.autoReply) throw new ActionTargetError("The auto-replies were not read");
+        return looked.autoReply.call ? [looked.autoReply.call] : [];
+      }
       case "confirm.test": return [];
     }
   }

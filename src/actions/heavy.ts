@@ -1,16 +1,21 @@
 // Việc nặng: chỉ chạy sau khi chủ tài khoản đồng ý ở kênh riêng (spec 2026-12-23 xác nhận việc nặng).
 // Thêm loại nặng là thêm một dòng ở đây; thiếu câu mô tả thì không biên dịch được.
+import { describeAutoReply, type AutoReplyTarget } from "./autoReplies.js";
 import type { ActionName } from "./catalog.js";
 
-export type HeavyActionName = Extract<ActionName, "confirm.test">;
+export type HeavyActionName = Extract<ActionName, "confirm.test" | "auto_reply.create" | "auto_reply.update">;
 type Heavy = Readonly<{
   /** Việc sắp làm và ai bị ảnh hưởng, mỗi ý một dòng. */
-  describe: (params: Record<string, unknown>) => string[];
+  describe: (params: Record<string, unknown>, target: unknown) => string[];
   irreversible: boolean;
 }>;
 
+const autoReply: Heavy = { describe: (_params, target) => describeAutoReply(target as AutoReplyTarget), irreversible: false };
+
 const HEAVY: Readonly<Record<HeavyActionName, Heavy>> = {
   "confirm.test": { describe: () => ["Thử nút xác nhận. Không đổi gì trên Zalo."], irreversible: false },
+  "auto_reply.create": autoReply,
+  "auto_reply.update": autoReply,
 };
 
 export const isHeavy = (action: ActionName): action is HeavyActionName => Object.hasOwn(HEAVY, action);
@@ -21,9 +26,9 @@ export const oneLine = (value: string, max = 100): string => {
   return [...clean].length > max ? `${[...clean].slice(0, max - 1).join("")}…` : clean;
 };
 
-export function summarize(item: { id: string; action: HeavyActionName; params: Record<string, unknown>; thread_id: string | null; thread_name: string | null; thread_type: string | null }, keyName: string, minutes: number): string {
+export function summarize(item: { id: string; action: HeavyActionName; params: Record<string, unknown>; target?: unknown; thread_id: string | null; thread_name: string | null; thread_type: string | null }, keyName: string, minutes: number): string {
   const { describe, irreversible } = HEAVY[item.action];
-  return confirmText({ id: item.id, lines: describe(item.params), irreversible, thread: item.thread_id === null ? null : { id: item.thread_id, name: item.thread_name, type: item.thread_type }, keyName, minutes });
+  return confirmText({ id: item.id, lines: describe(item.params, item.target ?? null), irreversible, thread: item.thread_id === null ? null : { id: item.thread_id, name: item.thread_name, type: item.thread_type }, keyName, minutes });
 }
 
 const MAX_DESCRIPTION = 3000;

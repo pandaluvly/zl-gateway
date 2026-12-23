@@ -23,7 +23,8 @@ const SPECIAL_CALL = /\.sendSpecial\s*\(/g;
 // module actions chỉ được nạp ở ACTIONS_API.
 const ACTION_MEMBERS = new Set(["createPoll", "votePoll", "lockPoll", "addPollOptions", "sharePoll", "createReminder", "editReminder", "removeReminder",
   "createNote", "editNote", "addReaction", "undo", "deleteMessage", "setPinnedConversations", "setMute", "updateArchivedChatList", "addUnreadMark",
-  "removeUnreadMark", "addQuickMessage", "updateQuickMessage", "removeQuickMessage", "updateLabels"]);
+  "removeUnreadMark", "addQuickMessage", "updateQuickMessage", "removeQuickMessage", "updateLabels",
+  "createAutoReply", "updateAutoReply", "deleteAutoReply"]);
 const ACTIONS = "src/actions/index.ts";
 const ACTIONS_API = "src/api/actions.ts";
 const ACT_CALL = /\.act\s*\(/g;

@@ -1,6 +1,7 @@
 // Danh sách đóng các thao tác thường (spec 2026-12-22 Phần B, B3) và luật tham số của từng loại.
 // Thêm loại ở đây là mở thêm quyền ghi trên tài khoản Zalo thật: phải có trong spec.
 import { z } from "zod";
+import { AUDIENCES, AUTO_REPLY_ACTIONS, type Audience, type AutoReplyActionName } from "./autoReplies.js";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
 const msgId = z.string().min(1).max(200);
@@ -23,6 +24,22 @@ const pollRef = z.strictObject({ poll_msg_id: msgId });
 const reminder = { title: text(200), start_at: time, repeat: z.enum(Object.keys(REMINDER_REPEAT) as [keyof typeof REMINDER_REPEAT]).default("none"),
   emoji: z.string().min(1).max(8).optional() };
 const quick = { keyword: z.string().regex(/^[\p{L}\p{N}_-]{1,30}$/u), text: text(1000) };
+
+const clockTime = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "must be HH:mm");
+// Ký tự ẩn hay đảo chiều chữ làm chủ tài khoản đọc một đằng, khách nhận một nẻo.
+const visibleText = text(500).refine((value) => !/[^\P{Cc}\n]|[^\P{Cf}\u200D]|[\u2028\u2029]/u.test(value), "must not contain hidden characters");
+const autoReply = { text: visibleText, from: clockTime, to: clockTime, audience: z.enum(Object.keys(AUDIENCES) as [Audience]),
+  thread_ids: z.array(z.string().regex(/^\d{1,30}$/)).min(1).max(20).refine((ids) => new Set(ids).size === ids.length, "must be different").optional() };
+const ruleId = { rule_id: z.int().min(1) };
+type AutoReplyInput = { from?: string | undefined; to?: string | undefined; audience?: Audience | undefined; thread_ids?: string[] | undefined };
+const checkAutoReplyInput = (value: AutoReplyInput, context: z.RefinementCtx): void => {
+  const bad = (path: string, message: string) => context.addIssue({ code: "custom", path: [path], message });
+  if ((value.from === undefined) !== (value.to === undefined)) bad("to", "from and to go together");
+  else if (value.from !== undefined && value.to! <= value.from) bad("to", "must be later than from");
+  const listed = value.audience === "only" || value.audience === "except";
+  if (listed && !value.thread_ids) bad("thread_ids", "is required for this audience");
+  if (!listed && value.thread_ids) bad("thread_ids", "is only for audience only or except");
+};
 
 export const ACTIONS = {
   "poll.create": { scope: "group", params: z.strictObject({
@@ -60,6 +77,13 @@ export const ACTIONS = {
   "quick_message.add": { scope: "account", params: z.strictObject(quick) },
   "quick_message.update": { scope: "account", params: z.strictObject({ item_id: z.int().min(1).max(2 ** 40), ...quick }) },
   "quick_message.remove": { scope: "account", params: z.strictObject({ item_id: z.int().min(1).max(2 ** 40) }) },
+  // Trả lời tự động. create và update là việc nặng; tắt và xoá thì không, vì dừng nhắn phải luôn nhanh.
+  "auto_reply.create": { scope: "account", params: z.strictObject(autoReply).superRefine(checkAutoReplyInput) },
+  "auto_reply.update": { scope: "account", params: z.strictObject({ ...ruleId, enabled: z.boolean().optional(), text: autoReply.text.optional(), from: clockTime.optional(), to: clockTime.optional(),
+    audience: autoReply.audience.optional(), thread_ids: autoReply.thread_ids }).superRefine(checkAutoReplyInput)
+    .refine((value) => Object.keys(value).length > 1, "nothing to change") },
+  "auto_reply.disable": { scope: "account", params: z.strictObject(ruleId) },
+  "auto_reply.delete": { scope: "account", params: z.strictObject(ruleId) },
   // Việc nặng (src/actions/heavy.ts). `confirm.test` không đổi gì trên Zalo: để người cài thử kênh xác nhận.
   "confirm.test": { scope: "account", params: none },
 } as const satisfies Record<string, Definition>;
@@ -91,5 +115,7 @@ const OUTWARD: ReadonlySet<ActionName> = new Set<ActionName>(["poll.create", "po
 export const isOutward = (action: ActionName): boolean => OUTWARD.has(action);
 
 export const isLabelAction = (action: ActionName): action is "label.add" | "label.remove" => action === "label.add" || action === "label.remove";
+
+export const isAutoReplyAction = (action: ActionName): action is AutoReplyActionName => (AUTO_REPLY_ACTIONS as readonly string[]).includes(action);
 
 export const scopeOf = (action: ActionName): Scope => ACTIONS[action].scope;
