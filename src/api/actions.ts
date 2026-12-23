@@ -3,11 +3,14 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import {
-  ActionDisabledError, ActionFailedError, ActionLabelsBusyError, ActionNoRecentIncomingError, ActionOtherLabelError, ActionRateLimitError, ActionTooManyDraftsError, ActionService, ActionStateError, ActionTargetError, ActionUnavailableError,
+  ActionDisabledError, ActionFailedError, ActionLabelsBusyError, ActionNeedsConfirmError, ActionNoRecentIncomingError, ActionOtherLabelError, ActionRateLimitError, ActionTooManyDraftsError, ActionService, ActionStateError, ActionTargetError, ActionUnavailableError,
   type ActionStatus,
 } from "../actions/index.js";
-import { ACTION_NAMES, isActionName, isLabelAction, parseParams, scopeOf } from "../actions/catalog.js";
+import { ConfirmationFlow, ConfirmLimitError, ConfirmOffError, ConfirmUndeliveredError, PRESS_TEXT } from "../actions/confirm.js";
+import { ACTION_NAMES, isActionName, isLabelAction, parseParams, scopeOf, type ActionName } from "../actions/catalog.js";
+import { isHeavy } from "../actions/heavy.js";
 import { lookUpTarget, needsLookup } from "../actions/lookup.js";
+import { CONFIRM_OFF, type ConfirmSettings } from "../confirm/settings.js";
 import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
 import type { ZaloClient } from "../zalo/client.js";
@@ -18,7 +21,7 @@ import { inScope } from "./scope.js";
 import type { ZaloReads } from "./zaloReads.js";
 
 const ACTION_ID = /^\d{1,18}$/;
-const STATUSES = ["draft", "approved", "done", "failed", "rejected"] as const;
+const STATUSES = ["draft", "waiting_confirm", "approved", "done", "failed", "rejected"] as const;
 const threadId = { type: "string", minLength: 1, maxLength: 200 } as const;
 const empty = { type: "object", additionalProperties: false, properties: {}, required: [] } as const;
 
@@ -46,6 +49,17 @@ export const actionListSchema = {
 } as const;
 
 const runSchema = { type: "object", additionalProperties: false, required: ["confirm"], properties: { confirm: { type: "boolean", enum: [true] } } } as const;
+
+export const confirmationPressSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["callback_data", "user_id", "chat_id"],
+  properties: {
+    callback_data: { type: "string", minLength: 1, maxLength: 64 },
+    user_id: { type: "string", pattern: "^\\d{1,20}$" },
+    chat_id: { type: "string", pattern: "^-?\\d{1,20}$" },
+  },
+} as const;
 
 const COLUMNS = `a.id::text AS id, a.thread_id, t.name AS thread_name, t.type AS thread_type, a.action, a.params, a.status,
   a.created_by, a.approved_by, a.approved_at, a.done_at, a.result, a.error, a.created_at,
@@ -81,8 +95,10 @@ function present(row: Row): Record<string, unknown> {
 const visible = (key: ApiKey, params: unknown[]): string =>
   key.scope.all ? "true" : `(a.thread_id IS NOT NULL AND a.action NOT LIKE 'label.%' AND ${inScope(key.scope, "a.thread_id", params)})`;
 
-export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (request: FastifyRequest) => ApiKey, zaloClient: () => ZaloClient | null, reads: ZaloReads): void {
+export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (request: FastifyRequest) => ApiKey, zaloClient: () => ZaloClient | null, reads: ZaloReads,
+  confirm: ConfirmSettings = CONFIRM_OFF, confirmFetch?: typeof fetch): void {
   const service = new ActionService(pool, zaloClient);
+  const flow = new ConfirmationFlow(pool, service, confirm, reads, zaloClient, confirmFetch);
 
   // Thao tác đang chạy dở khi gateway sập: lúc khởi động và mỗi 10 phút. Lỗi chỉ log.
   const sweep = async (): Promise<void> => {
@@ -99,8 +115,12 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
     await sweep();
     sweepTimer = setInterval(() => void sweep(), 10 * 60_000);
     sweepTimer.unref();
+    flow.start();
   });
-  v1.addHook("onClose", async () => { if (sweepTimer) clearInterval(sweepTimer); });
+  v1.addHook("onClose", async () => {
+    if (sweepTimer) clearInterval(sweepTimer);
+    await flow.stop();
+  });
 
   const preValidation = async (request: FastifyRequest): Promise<void> => {
     if (!keyOf(request).canDraft) throw new ApiError(403, "forbidden", "This key cannot use Zalo actions");
@@ -111,6 +131,11 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
     if ((request.body as { confirm?: unknown } | null | undefined)?.confirm !== true) {
       throw new ApiError(400, "invalid_request", "body must be {\"confirm\": true}");
     }
+  };
+
+  const requireManage = (key: ApiKey): void => {
+    if (!key.canManage) throw new ApiError(403, "forbidden", "This action needs a key with the manage permission");
+    if (flow.channel === "off") throw new ApiError(409, "confirm_off", "This action needs the account owner to confirm; set CONFIRM_CHANNEL first");
   };
 
   const visibleItem = async (key: ApiKey, id: string) => {
@@ -135,6 +160,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
       const key = keyOf(request);
       const { action, thread_id: thread } = request.body;
       if (!isActionName(action)) throw new ApiError(400, "invalid_request", "unknown action");
+      if (isHeavy(action)) requireManage(key);
       const scope = scopeOf(action);
       let chat: { id: string; type: "group" | "user" } | null = null;
       if (scope === "account") {
@@ -218,13 +244,42 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
     await visibleItem(key, id);
     try {
       await service.reject(id);
+      await flow.cancelled(id);
     } catch (error) {
-      if (error instanceof ActionStateError) throw new ApiError(409, "invalid_state", "Only a draft action can be rejected");
+      if (error instanceof ActionStateError) throw new ApiError(409, "invalid_state", "Only a draft or waiting action can be rejected");
       throw error;
     }
     request.rowsReturned = 1;
     return visibleItem(key, id);
   });
+
+  const askOwner = async (id: string, key: ApiKey) => {
+    try {
+      return await flow.request(id, key);
+    } catch (error) {
+      if (error instanceof ConfirmOffError) throw new ApiError(409, "confirm_off", error.message);
+      if (error instanceof ActionDisabledError) throw new ApiError(409, "send_disabled", "Zalo actions are turned off; the action is unchanged");
+      if (error instanceof ActionStateError) throw new ApiError(409, "invalid_state", "Only a draft action can run");
+      if (error instanceof ConfirmLimitError) throw new ApiError(429, "rate_limited", error.message);
+      if (error instanceof ActionUnavailableError) throw new ApiError(503, "zalo_unavailable", error.message);
+      if (error instanceof ConfirmUndeliveredError) throw new ApiError(503, "confirm_unavailable", error.message);
+      throw error;
+    }
+  };
+
+  // App đang đọc bot chuyển nguyên lượt bấm nút về đây (CONFIRM_TELEGRAM_RECEIVE=relay). Mã dùng một lần nằm trong callback_data.
+  v1.post<{ Body: { callback_data: string; user_id: string; chat_id: string } }>(
+    "/confirmations",
+    { preValidation: async (request) => { if (!keyOf(request).canManage) throw new ApiError(403, "forbidden", "This key cannot forward confirmations"); },
+      schema: { body: confirmationPressSchema } },
+    async (request) => {
+      if (!flow.relays) throw new ApiError(409, "confirm_off", "The gateway does not take forwarded presses (CONFIRM_CHANNEL=telegram and CONFIRM_TELEGRAM_RECEIVE=relay)");
+      const { callback_data: data, user_id: user, chat_id: chat } = request.body;
+      const result = await flow.press(data, user, chat);
+      request.rowsReturned = 1;
+      return { result, message: PRESS_TEXT[result] };
+    },
+  );
 
   v1.post<{ Params: { id: string }; Body: { confirm: true } }>(
     "/actions/:id/run",
@@ -232,12 +287,20 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
     async (request, reply) => {
       const key = keyOf(request);
       const { id } = request.params;
-      await visibleItem(key, id);
+      const item = await visibleItem(key, id);
+      if (isHeavy(item.action as ActionName)) {
+        requireManage(key);
+        const asked = await askOwner(id, key);
+        request.rowsReturned = 1;
+        // Không trả mã xác nhận: app không tự đồng ý thay chủ tài khoản được.
+        return reply.code(202).send({ ...await visibleItem(key, id), confirm: { channel: asked.channel, expires_at: asked.expires_at } });
+      }
       try {
         await service.run(id, key.name, (call) => reads(key, call, { fresh: true }));
       } catch (error) {
         if (error instanceof ActionDisabledError) throw new ApiError(409, "send_disabled", "Zalo actions are turned off; the action is unchanged");
         if (error instanceof ActionStateError) throw new ApiError(409, "invalid_state", "Only a draft action can run");
+        if (error instanceof ActionNeedsConfirmError) throw new ApiError(409, "needs_confirm", error.message);
         if (error instanceof ActionTargetError) throw new ApiError(409, "target_gone", error.message);
         if (error instanceof ActionNoRecentIncomingError) throw new ApiError(409, "no_recent_incoming", error.message);
         if (error instanceof ActionLabelsBusyError) throw new ApiError(503, "labels_busy", error.message);

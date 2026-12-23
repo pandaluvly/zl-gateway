@@ -91,6 +91,17 @@ describe.skipIf(!testDatabaseUrl)("admin commands", () => {
     }
   });
 
+  it("--manage brings the outbox permission along, --all does not turn it on, and key:list shows it", async () => {
+    await cli("key:create", "--name", "mg-new", "--all", "--manage");
+    await cli("key:create", "--name", "mg-old", "--all");
+    const flags = async () => (await query("SELECT name,can_manage,can_draft FROM api_keys WHERE name LIKE 'mg-%' ORDER BY name")).rows;
+    expect(await flags()).toEqual([{ name: "mg-new", can_manage: true, can_draft: true }, { name: "mg-old", can_manage: false, can_draft: false }]);
+    expect((await cli("key:list")).out.split("\n").find((line) => line.startsWith("mg-old\t"))).toContain("\tmanage=no\t");
+    expect((await cli("key:grant", "--name", "mg-old", "--manage")).code).toBeUndefined();
+    expect((await flags())[1]).toEqual({ name: "mg-old", can_manage: true, can_draft: true });
+    expect((await cli("key:list")).out.split("\n").find((line) => line.startsWith("mg-old\t"))).toContain("\tmanage=yes\t");
+  });
+
   it("key:grant only turns flags on, keeps the key value, and refuses revoked, unknown or flag-less calls", async () => {
     const { out: key } = await cli("key:create", "--name", "job", "--tags", "bep", "--outbox");
     const before = (await query("SELECT key_hash FROM api_keys WHERE name='job'")).rows[0].key_hash as string;

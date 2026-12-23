@@ -52,6 +52,8 @@ trap 'rm -f "$draft"' EXIT
   echo "SESSION_ENC_KEY=$session_key"
   echo "# off: không bao giờ gửi tin. approve: gửi khi có người bấm Gửi trên nháp."
   echo "SEND_MODE=off"
+  echo "# Cách bạn đồng ý việc nặng. off: từ chối hết. cli: gõ lệnh trong container. telegram: bấm nút trên tin của bot."
+  echo "CONFIRM_CHANNEL=off"
   if [ -n "$token" ]; then
     echo "TELEGRAM_BOT_TOKEN=$token"
     echo "TELEGRAM_CHAT_ID=$chat_id"

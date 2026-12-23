@@ -820,7 +820,7 @@ paths:
       parameters:
         - name: status
           in: query
-          schema: { type: string, enum: [draft, approved, done, failed, rejected] }
+          schema: { type: string, enum: [draft, waiting_confirm, approved, done, failed, rejected] }
         - name: thread_id
           in: query
           schema: { $ref: "#/components/schemas/Text" }
@@ -851,6 +851,8 @@ paths:
         Tin được trỏ tới (`poll_msg_id`, `msg_id`) phải nằm trong chính cuộc chat và chưa bị thu hồi.
         `message.undo` chỉ thu hồi tin do gateway gửi: `outbox_id` là nháp đã `sent` của chính cuộc chat.
         `message.delete_for_me` chỉ xoá ở phía chủ tài khoản, người khác vẫn thấy.
+        Việc nặng (hiện có `confirm.test`, để thử kênh xác nhận, không đổi gì trên Zalo) cần quyền `manage` (`key:create --manage`, không thì 403)
+        và gateway phải có kênh xác nhận (409 `confirm_off`).
         Tham số sai: 400 `invalid_params` kèm lý do. Tham số từng loại xem `ActionCreate`.
       requestBody:
         required: true
@@ -911,7 +913,7 @@ paths:
     post:
       tags: [actions]
       operationId: rejectAction
-      summary: Bỏ một nháp thao tác
+      summary: Bỏ một nháp thao tác, hoặc rút việc nặng đang chờ xác nhận
       parameters:
         - $ref: "#/components/parameters/ActionId"
       responses:
@@ -944,6 +946,11 @@ paths:
         Qua hết thì `approved` rồi gateway gọi Zalo đúng một lần, chờ tối đa 20 giây, không tự thử lại: được thì 200 `done`
         kèm `result` (Zalo trả gì); lỗi thì 502 `action_failed`, thao tác thành `failed`.
         Hết giờ hay đứt mạng: 502 `result_unknown`, Zalo có thể đã làm rồi, xem trên Zalo trước khi tạo lại.
+
+        Việc nặng thì `run` chưa chạy: gateway hỏi chủ tài khoản ở kênh riêng và trả 202 `waiting_confirm`. Chủ tài khoản đồng ý trong 10 phút
+        thì gateway kiểm lại như trên rồi chạy đúng một lần; app xem kết quả bằng `GET /v1/actions/{id}`. Bỏ hay hết hạn thì `rejected`.
+        Lỗi riêng: 409 `confirm_off` (chưa đặt `CONFIRM_CHANNEL`), 429 `rate_limited` (quá 10 yêu cầu trong 24 giờ),
+        503 `confirm_unavailable` (không gửi được yêu cầu, thao tác quay về nháp).
       parameters:
         - $ref: "#/components/parameters/ActionId"
       requestBody:
@@ -955,6 +962,12 @@ paths:
       responses:
         "200":
           description: Đã chạy (`status=done`).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Action"
+        "202":
+          description: Việc nặng, đang chờ chủ tài khoản đồng ý (`status=waiting_confirm`). Có thêm `confirm`. Không kèm mã xác nhận.
           content:
             application/json:
               schema:
@@ -982,7 +995,7 @@ paths:
                     properties:
                       item: { $ref: "#/components/schemas/Action" }
         "503":
-          description: DB không kết nối được (`unavailable`), hoặc listener Zalo chưa kết nối (`zalo_unavailable`), hoặc một lần đổi nhãn trước còn treo ở Zalo (`labels_busy`). Thao tác giữ nguyên.
+          description: DB không kết nối được (`unavailable`), hoặc listener Zalo chưa kết nối (`zalo_unavailable`), hoặc một lần đổi nhãn trước còn treo ở Zalo (`labels_busy`), hoặc không gửi được yêu cầu xác nhận (`confirm_unavailable`). Thao tác giữ nguyên.
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
@@ -991,6 +1004,41 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+  /v1/confirmations:
+    post:
+      tags: [actions]
+      operationId: forwardConfirmation
+      summary: Chuyển một lượt bấm nút xác nhận từ Telegram về gateway
+      description: |
+        Dùng khi app khác đang đọc bot Telegram (`CONFIRM_TELEGRAM_RECEIVE=relay`; không thì 409 `confirm_off`). Cần quyền `manage`.
+        Chuyển nguyên `callback_data`, mã người bấm và mã chat từ `callback_query`. Mã dùng một lần chỉ nằm trong nút gateway đã gửi,
+        nên app không tự đồng ý thay được. Người bấm không phải chủ tài khoản thì không đổi gì.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmationPress"
+      responses:
+        "200":
+          description: Gateway đã nhận lượt bấm. Hiện `message` cho người bấm (answerCallbackQuery).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [result, message]
+                properties:
+                  result:
+                    type: string
+                    enum: [accepted, declined, expired, not_owner, not_ours]
+                    description: "`expired`: hết hạn, đã trả lời, hoặc không có. `not_ours`: nút không phải của gateway, app tự xử lý."
+                  message: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
   /v1/events:
     get:
       tags: [events]
@@ -2127,6 +2175,14 @@ components:
         size: { type: integer, description: Cỡ (byte). }
         width: { type: [integer, "null"], description: Chỉ ảnh. }
         height: { type: [integer, "null"], description: Chỉ ảnh. }
+    ConfirmationPress:
+      type: object
+      additionalProperties: false
+      required: [callback_data, user_id, chat_id]
+      properties:
+        callback_data: { type: string, minLength: 1, maxLength: 64 }
+        user_id: { type: string, pattern: '^\d{1,20}$' }
+        chat_id: { type: string, pattern: '^-?\d{1,20}$' }
     ActionCreate:
       type: object
       additionalProperties: false
@@ -2134,7 +2190,7 @@ components:
       properties:
         action:
           type: string
-          enum: [poll.create, poll.vote, poll.lock, poll.add_options, poll.share, reminder.create, reminder.edit, reminder.remove, note.create, note.edit, reaction.add, message.undo, message.delete_for_me, conversation.pin, conversation.unpin, conversation.mute, conversation.unmute, conversation.archive, conversation.unarchive, conversation.mark_unread, conversation.mark_read, label.add, label.remove, quick_message.add, quick_message.update, quick_message.remove]
+          enum: [poll.create, poll.vote, poll.lock, poll.add_options, poll.share, reminder.create, reminder.edit, reminder.remove, note.create, note.edit, reaction.add, message.undo, message.delete_for_me, conversation.pin, conversation.unpin, conversation.mute, conversation.unmute, conversation.archive, conversation.unarchive, conversation.mark_unread, conversation.mark_read, label.add, label.remove, quick_message.add, quick_message.update, quick_message.remove, confirm.test]
         thread_id: { $ref: "#/components/schemas/Text" }
         params:
           type: object
@@ -2148,7 +2204,7 @@ components:
             `reaction.add`: `msg_id`, `icon` (heart, like, haha, wow, cry, angry; `none` gỡ cảm xúc của mình).
             `message.undo`: `outbox_id`. `message.delete_for_me`: `msg_id`. `conversation.mute`: `duration` (1h, 4h, until_8am, forever).
             Các `conversation.*` khác: không có tham số. `label.add`: `label_id` (từ `GET /v1/conversations/labels`), `replace` (mặc định false). `label.remove`: `label_id`. `quick_message.add`: `keyword` (chữ, số, gạch; ≤ 30), `text` (≤ 1000).
-            `quick_message.update`: thêm `item_id`. `quick_message.remove`: `item_id`.
+            `quick_message.update`: thêm `item_id`. `quick_message.remove`: `item_id`. `confirm.test`: không có tham số.
     Action:
       type: object
       required: [id, thread_id, thread_name, thread_type, action, params, status, created_by, approved_by, approved_at, done_at, result, error, created_at, target]
@@ -2159,7 +2215,7 @@ components:
         thread_type: { type: [string, "null"], enum: [group, user, null] }
         action: { type: string }
         params: { type: object, description: Tham số đã kiểm (đã cắt khoảng trắng, đủ mặc định). }
-        status: { type: string, enum: [draft, approved, done, failed, rejected] }
+        status: { type: string, enum: [draft, waiting_confirm, approved, done, failed, rejected] }
         created_by: { type: [string, "null"] }
         approved_by: { type: [string, "null"] }
         approved_at: { type: [string, "null"], format: date-time }
@@ -2171,7 +2227,14 @@ components:
             Thứ thao tác sẽ đụng tới, gateway tự tra, để người bấm xem trước. `kind`: `message` (`text` cắt 500 ký tự, `sender_name`, `ts`, `recalled`),
             `poll` (`question`, `options` được chọn), `draft` (chữ của nháp sẽ thu hồi), `reminder` (`title`, `start_at`), `note` (`title`), `label` (`label` sẽ gắn hay gỡ, `current_label` đang có).
             null khi thao tác không trỏ tới thứ gì, và với `quick_message.update`, `quick_message.remove` (chưa tra được).
-        error: { type: [string, "null"], description: "Mã lỗi ngắn khi failed (vd zalo_114, network, timeout_unknown, interrupted_unknown khi gateway sập giữa chừng, labels_mismatch và labels_unverified khi đọc lại bộ nhãn thấy lệch hay không đọc được, action_failed)." }
+        error: { type: [string, "null"], description: "Mã lỗi ngắn khi failed (vd zalo_114, network, timeout_unknown, interrupted_unknown khi gateway sập giữa chừng, labels_mismatch và labels_unverified khi đọc lại bộ nhãn thấy lệch hay không đọc được, action_failed). Việc nặng: `confirm_declined`, `confirm_expired`, `confirm_interrupted` khi rejected; khi quay về draft sau lúc chủ tài khoản đồng ý thì là lý do chưa chạy (vd send_disabled, zalo_unavailable, target_gone, key_gone)." }
+        confirm:
+          type: object
+          description: Chỉ có trong câu trả lời 202 của `run`.
+          required: [channel, expires_at]
+          properties:
+            channel: { type: string, enum: [cli, telegram] }
+            expires_at: { type: string, format: date-time }
         created_at: { type: string, format: date-time }
     ActionList:
       type: object

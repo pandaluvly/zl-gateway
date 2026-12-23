@@ -165,7 +165,7 @@ describe("openapi.yaml", () => {
       if (node.items) out.items = shape(node.items as Json);
       return out;
     };
-    for (const key of ["POST /v1/tasks", "PATCH /v1/tasks/{id}", "POST /v1/outbox", "PATCH /v1/outbox/{id}", "POST /v1/outbox/{id}/send", "POST /v1/outbox/{id}/files", "POST /v1/events"]) {
+    for (const key of ["POST /v1/tasks", "PATCH /v1/tasks/{id}", "POST /v1/outbox", "PATCH /v1/outbox/{id}", "POST /v1/outbox/{id}/send", "POST /v1/outbox/{id}/files", "POST /v1/events", "POST /v1/confirmations"]) {
       const body = (routes().get(key)?.schema as { body: Json }).body;
       const declared = spec().get(key)?.requestBody?.content["application/json"]?.schema as Json;
       expect(shape(declared), key).toEqual(shape(body));

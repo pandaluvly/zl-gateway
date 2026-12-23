@@ -3,6 +3,7 @@ import { applyMembershipRules } from "./admin.js";
 import { startServer } from "./api/server.js";
 import { WebhookDispatcher } from "./api/webhooks.js";
 import { loadConfig } from "./config.js";
+import { confirmSettings } from "./confirm/settings.js";
 import { createPool } from "./db/pool.js";
 import { holdZaloApiLock } from "./db/zaloApiLock.js";
 import { backoffMs, errorCode } from "./errors.js";
@@ -196,6 +197,7 @@ void retry("API listen", async () => {
         const limiter = running.rateLimit;
         return running.listener?.status === "connected" && limiter ? (call) => limiter.read(call) : null;
       },
+      confirm: confirmSettings(config),
       ...(config.MAX_DOWNLOAD_BYTES !== undefined ? { maxDownloadBytes: config.MAX_DOWNLOAD_BYTES } : {}),
       ...(config.OUTBOX_FILES_DIR !== undefined ? { outboxFilesDir: config.OUTBOX_FILES_DIR } : {}),
     },

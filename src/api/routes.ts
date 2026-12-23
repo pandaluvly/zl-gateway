@@ -10,6 +10,7 @@ import { registerActionRoutes } from "./actions.js";
 import { registerOutboxRoutes, type ZaloClientSource } from "./outbox.js";
 import { inScope, tagScope } from "./scope.js";
 import { registerTaskRoutes } from "./tasks.js";
+import { CONFIRM_OFF, type ConfirmSettings } from "../confirm/settings.js";
 import { createZaloReads, registerZaloReadRoutes, type ZaloReaderSource } from "./zaloReads.js";
 import { checkWebhookUrl, WebhookUrlError, type Resolver } from "./ssrf.js";
 import { createWebhookSecret, type ThreadFilter } from "./webhooks.js";
@@ -39,6 +40,10 @@ export type RouteDependencies = Readonly<{
   outboxFilesDir?: string;
   /** Đọc thêm từ Zalo qua hàng đợi chậm của listener (B1). Không đặt thì các route đó trả 503. */
   zaloReader?: ZaloReaderSource;
+  /** Kênh xác nhận việc nặng (CONFIRM_CHANNEL). Không đặt thì việc nặng bị từ chối. */
+  confirm?: ConfirmSettings;
+  /** fetch gọi Telegram cho kênh xác nhận (test thay bằng fetch giả). */
+  confirmFetch?: typeof fetch;
 }>;
 
 type MessageRow = { msg_id: string; type: string | null; attachment: unknown; recalled_at: unknown };
@@ -118,7 +123,7 @@ function peopleQuery(key: ApiKey, params: unknown[]): string {
     FROM people p JOIN visible v ON v.uid = p.uid`;
 }
 
-export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => null, publishEvent = () => undefined, now = Date.now, fetchMedia = fetch, maxDownloadBytes, outboxFilesDir, zaloReader = () => null }: RouteDependencies): FastifyPluginAsync => async (v1) => {
+export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => null, publishEvent = () => undefined, now = Date.now, fetchMedia = fetch, maxDownloadBytes, outboxFilesDir, zaloReader = () => null, confirm = CONFIRM_OFF, confirmFetch }: RouteDependencies): FastifyPluginAsync => async (v1) => {
   // Hook gắn vào route của plugin, không so chuỗi URL: /%761/… vẫn khớp route /v1.
   v1.addHook("onRequest", async (request) => {
     request.apiKey = await authenticate(pool, request.headers.authorization);
@@ -297,6 +302,6 @@ export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => 
   const zaloReads = createZaloReads(zaloReader, now);
   registerZaloReadRoutes(v1, pool, keyOf, zaloReads);
   registerOutboxRoutes(v1, pool, keyOf, zaloClient, outboxFilesDir === undefined ? {} : { filesDir: outboxFilesDir });
-  registerActionRoutes(v1, pool, keyOf, zaloClient, zaloReads);
+  registerActionRoutes(v1, pool, keyOf, zaloClient, zaloReads, confirm, confirmFetch);
   registerEventRoutes(v1, pool, keyOf, { publishEvent, now });
 };

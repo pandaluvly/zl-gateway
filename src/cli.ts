@@ -1,5 +1,6 @@
 import { adminCommands, runAdminCommand } from "./adminCommands.js";
 import { loadConfig } from "./config.js";
+import { runConfirmCommand } from "./confirm/cli.js";
 import { createPool } from "./db/pool.js";
 import { tryZaloApiLock } from "./db/zaloApiLock.js";
 import { syncDirectory } from "./listener/syncDirectory.js";
@@ -86,8 +87,9 @@ const adminCommand = name && Object.hasOwn(adminCommands, name) ? adminCommands[
 
 if (name === "sync:directory") await syncDirectoryCommand();
 else if (name === "login:qr") await loginQrCommand(args.includes("--terminal"));
+else if (name === "confirm") await runConfirmCommand(args);
 else if (adminCommand) await runAdminCommand(adminCommand, args, () => createPool(loadConfig().DATABASE_URL));
 else {
-  console.error(["Lệnh có sẵn:", "sync:directory [--force]", "login:qr [--terminal]", ...Object.values(adminCommands).map((command) => command.usage)].join("\n  "));
+  console.error(["Lệnh có sẵn:", "sync:directory [--force]", "login:qr [--terminal]", "confirm [<số việc>]", ...Object.values(adminCommands).map((command) => command.usage)].join("\n  "));
   process.exitCode = 1;
 }
