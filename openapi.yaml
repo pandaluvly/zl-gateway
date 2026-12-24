@@ -855,7 +855,7 @@ paths:
         và gateway phải có kênh xác nhận (409 `confirm_off`).
         `auto_reply.*` là của cả tài khoản như `quick_message.*`. Đã có một luật khác nhắn mọi người đang bật: 409 `everyone_rule_on`.
         `auto_reply.disable` và `auto_reply.delete` không bị trần số thao tác, và vẫn chạy khi lần sửa trước còn treo; lúc đó kết quả là `result_unknown` (`auto_reply_unverified`): xem lại luật sau vài phút.
-        `group.*`: `group.create` là của cả tài khoản, bỏ `thread_id`. `group.create`, `group.add_members`, `group.invite` chỉ cho key phạm vi tất cả (không thì 403).
+        `group.*`: `group.create` là của cả tài khoản, bỏ `thread_id`. `group.create`, `group.add_members`, `group.invite`, `group.enable_link`, `group.disable_link` chỉ cho key phạm vi tất cả (không thì 403).
         Người được thêm hay mời phải là người gateway đã biết. Thiếu vai trò trong nhóm: 409 `not_allowed`. Đã đúng như yêu cầu: 409 `nothing_to_do`. Gateway không làm an toàn được (vd đổi cài đặt nhóm đang chặn người): 409 `not_supported`.
         Tham số sai: 400 `invalid_params` kèm lý do. Tham số từng loại xem `ActionCreate`.
       requestBody:

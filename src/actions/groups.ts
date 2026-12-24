@@ -9,8 +9,9 @@ export const GROUP_ACTIONS = ["group.create", "group.rename", "group.settings", 
   "group.add_deputies", "group.remove_deputies", "group.block_members", "group.unblock_members", "group.enable_link", "group.disable_link"] as const;
 export type GroupActionName = (typeof GROUP_ACTIONS)[number];
 export const isGroupAction = (action: string): action is GroupActionName => (GROUP_ACTIONS as readonly string[]).includes(action);
-/** Nhận mã người ngoài cuộc chat: chỉ key thấy tất cả, để key hẹp không dò được tên người ngoài phạm vi. */
-export const takesOutsiders = (action: GroupActionName): boolean => action === "group.create" || action === "group.add_members" || action === "group.invite";
+/** Chỉ key thấy tất cả: việc nhận mã người ngoài cuộc chat (key hẹp không được dò tên họ), và link mời (như route đọc link). */
+export const ALL_SCOPE_ACTIONS: readonly GroupActionName[] = ["group.create", "group.add_members", "group.invite", "group.enable_link", "group.disable_link"];
+export const needsAllScope = (action: string): boolean => (ALL_SCOPE_ACTIONS as readonly string[]).includes(action);
 
 /** Tên ở API ↔ trường của Zalo. */
 export const GROUP_SETTINGS = {
@@ -169,6 +170,8 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
   }
 
   if (groupId === null) throw new GroupPlanError("invalid_params", "This action needs a group");
+  // Đọc trước bản cài đặt: bản làm gốc để ghi đè phải là thứ đọc sau cùng.
+  const blockedNow = action === "group.settings" ? await readBlocked(read, groupId) : null;
   const group = await readGroup(read, groupId);
   if (!group) throw unreadable();
   const roleOf = (uid: string): Role | null => uid === group.ownerId ? "owner" : group.deputies.has(uid) ? "deputy" : group.members.has(uid) ? "member" : null;
@@ -209,8 +212,7 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
       if (WRITTEN.some((field) => before[field] !== 0 && before[field] !== 1)) throw unreadable();
       // zca-js gửi các mục này bằng 0 và danh sách chặn rỗng: không chắc Zalo có xoá thật không, nên không đụng tới nhóm đang dùng.
       if (RESET.some((field) => before[field] !== undefined && before[field] !== 0)) throw new GroupPlanError("not_supported", "This group uses a setting that a change here would reset");
-      const blocked = await readBlocked(read, groupId);
-      if (blocked === null || blocked.size > 0) throw new GroupPlanError("not_supported", "This group blocks some people, and a settings change could clear that list");
+      if (blockedNow === null || blockedNow.size > 0) throw new GroupPlanError("not_supported", "This group blocks some people, and a settings change could clear that list");
       const wanted = GROUP_SETTING_NAMES.filter((name) => params[name] !== undefined);
       if (params.hide_members === true && !group.community) throw new GroupPlanError("not_supported", "hide_members is only for communities");
       const changes = wanted.map((name) => ({ field: name, before: before[GROUP_SETTINGS[name]] === 1, after: params[name] === true }));
@@ -264,12 +266,14 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
       return { target: targetOf(people), call: { name: "reviewPendingMembers", groupId, members: uids, approve }, writeKey,
         check: (response) => checkPeople(people, response, async () => {
           const waiting = await readPending(read, groupId);
-          const now = waiting && approve ? await look() : null;
-          return waiting && (!approve || now) ? { waiting, now } : null;
+          const now = waiting ? await look() : null;
+          return waiting && now ? { waiting, now } : null;
         }, ({ waiting, now }, uid) => {
           if (waiting.has(uid)) return false;
-          if (!now) return true;
-          return now.members.has(uid) ? true : now.complete ? false : null;
+          if (now.members.has(uid)) return approve;
+          if (!now.complete) return null;
+          // Từ chối mà Zalo báo lỗi cho người này: có thể người khác vừa xử lý, không nhận là mình đã làm.
+          return approve ? false : refusedIn(response).has(uid) ? null : true;
         }) };
     }
     case "group.add_deputies":

@@ -10,7 +10,7 @@ import { hasRecentIncoming } from "../recentIncoming.js";
 import { PARAMS_HASH_SQL } from "../confirm/store.js";
 import { checkAutoReply, isStop, planAutoReply, type AutoReplyPlan, type NamesOf } from "./autoReplies.js";
 import { isAutoReplyAction, isLabelAction, isOutward, MUTE_DURATIONS, REACTION_ICONS, REMINDER_REPEAT, type ActionName } from "./catalog.js";
-import { GroupPlanError, isGroupAction, planGroup, type GroupCheck, type PeopleOf } from "./groups.js";
+import { GroupPlanError, isGroupAction, planGroup, type GroupCheck, type GroupTarget, type PeopleOf } from "./groups.js";
 import { isHeavy } from "./heavy.js";
 import { parseLabels, sameLabels, type LabelSet } from "./labels.js";
 import { lookUpTarget, needsLookup, sameTarget, type LookupResult, type StoredTarget, type ZaloLookup } from "./lookup.js";
@@ -205,7 +205,10 @@ export class ActionService {
       // Xem trước khi đọc, như trả lời tự động.
       if (this.heavyWrites.has(writeKey)) throw new ActionEarlierWriteError();
       try {
-        const plan = await planGroup(row.action, row.params, row.thread_id, { read, peopleOf: this.peopleOf, ownId, running: true, recheckMs: this.recheckMs });
+        // Tên giữ như chủ tài khoản đã đọc trong tin xác nhận.
+        const shown = new Map(((row.target as Partial<GroupTarget> | null)?.people ?? []).map((person) => [person.id, person.name]));
+        const peopleOf: PeopleOf = async (uids) => new Map([...await this.peopleOf(false)(uids)].map(([id, name]) => [id, shown.get(id) ?? name]));
+        const plan = await planGroup(row.action, row.params, row.thread_id, { read, peopleOf, ownId, running: true, recheckMs: this.recheckMs });
         // `call` null: Zalo đã đúng như muốn, không ghi gì nên không cần so.
         if (plan.call && !sameTarget(row.target, plan.target)) throw new ActionTargetError("The group changed on Zalo after this draft was made; create a new draft");
         return { target: plan.target, group: plan };
@@ -404,10 +407,10 @@ export class ActionService {
     return new Map(found.rows.map((row) => [row.id, row.name]));
   };
 
-  /** Người gateway đã biết, kèm tên. Người lạ không có trong kết quả. */
-  readonly peopleOf: PeopleOf = async (uids) => {
+  /** Người gateway đã biết, kèm tên. `chatNames`: dùng cả tên chat riêng, chỉ cho key thấy tất cả. Người lạ không có trong kết quả. */
+  readonly peopleOf = (chatNames: boolean): PeopleOf => async (uids) => {
     const found = await this.database.query<{ id: string; name: string | null }>(
-      `SELECT p.uid AS id, coalesce(t.name, p.display_name, p.zalo_name) AS name FROM people p LEFT JOIN threads t ON t.id = p.uid AND t.type = 'user' WHERE p.uid = ANY($1::text[])`, [uids]);
+      `SELECT p.uid AS id, coalesce(CASE WHEN $2::boolean THEN t.name END, p.display_name, p.zalo_name) AS name FROM people p LEFT JOIN threads t ON t.id = p.uid AND t.type = 'user' WHERE p.uid = ANY($1::text[])`, [uids, chatNames]);
     return new Map(found.rows.map((row) => [row.id, row.name]));
   };
 

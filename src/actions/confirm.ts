@@ -16,6 +16,7 @@ import { parseButton, TelegramConfirmChannel, TelegramConfirmError } from "../co
 import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
 import type { ZaloClient } from "../zalo/client.js";
+import { ALL_SCOPE_ACTIONS } from "./groups.js";
 import { isHeavy, summarize } from "./heavy.js";
 import {
   ActionAutoRepliesBusyError, ActionDisabledError, ActionEarlierWriteError, ActionEveryoneRuleError, ActionFailedError, ActionNoRecentIncomingError, ActionRateLimitError, ActionStateError, ActionTargetError, ActionUnavailableError, type ActionItem, type ActionService,
@@ -238,8 +239,8 @@ export class ConfirmationFlow {
     const key = await keyById(this.pool, confirmation.key_id);
     if (!key?.canManage || !key.canDraft) throw new KeyGoneError();
     if (!key.scope.all) {
-      const params: unknown[] = [confirmation.action_id];
-      const seen = await this.pool.query(`SELECT 1 FROM zalo_actions a WHERE a.id = $1 AND a.thread_id IS NOT NULL AND ${inScope(key.scope, "a.thread_id", params)}`, params);
+      const params: unknown[] = [confirmation.action_id, ALL_SCOPE_ACTIONS];
+      const seen = await this.pool.query(`SELECT 1 FROM zalo_actions a WHERE a.id = $1 AND a.thread_id IS NOT NULL AND a.action <> ALL($2::text[]) AND ${inScope(key.scope, "a.thread_id", params)}`, params);
       if (seen.rows.length === 0) throw new KeyGoneError();
     }
     return key;

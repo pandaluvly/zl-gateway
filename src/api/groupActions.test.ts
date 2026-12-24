@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ActionNeedsConfirmError, ActionService } from "../actions/index.js";
 import { GROUP_ACTIONS } from "../actions/groups.js";
-import { isHeavy } from "../actions/heavy.js";
+import { isHeavy, oneLine } from "../actions/heavy.js";
 import { createKey } from "../admin.js";
 import { outcomeText } from "../confirm/outcome.js";
 import { createTestDatabase } from "../test/database.js";
@@ -23,6 +23,9 @@ describe("group actions", () => {
     const people = { done: [{ id: LAN, name: "Lan" }], not_done: [{ id: "1234567890", name: null }] };
     expect(outcomeText({ status: "failed", error: "partial", result: people })).toBe("Mới làm được một phần.\nĐược: Lan\nChưa được: mã …567890");
     for (const error of ["group_mismatch", "group_unverified"]) expect(outcomeText({ status: "failed", error, result: people })).toContain("Chưa rõ kết quả");
+    expect(outcomeText({ status: "failed", error: "partial", result: { ...people, group_id: "900" } })).toContain("Nhóm đã được tạo, đừng tạo lại.");
+    expect(oneLine(`Ba${"\u3164".repeat(9)}\u2800\uFFA0Nơi: x`)).toBe("Ba Nơi: x");
+    expect(oneLine("❤️ Bếp")).toBe("❤️ Bếp");
     expect(outcomeText({ status: "failed", error: "refused", result: people })).toContain("Zalo không nhận");
     expect(outcomeText({ status: "done", error: null, result: { changed: true, verified: false } })).toContain("không kiểm lại được");
   });
@@ -232,6 +235,42 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
     expect((await create("group.create", { name: "x", uids: [LAN] }, keys.narrow, null)).statusCode).toBe(403);
     expect((await create("group.rename", { name: "x" }, keys.bot, "11")).statusCode).toBe(400);
     expect(client.acts).toEqual([]);
+  });
+
+  it("keeps what a narrow key may not see out of its reach", async () => {
+    // Nháp do key rộng tạo: key hẹp cùng nhóm không thấy, không xin chạy được.
+    for (const [action, params] of [["group.add_members", { uids: [LAN] }], ["group.invite", { uid: LAN }], ["group.enable_link", {}]] as const) {
+      const { id } = await drafted(action, params);
+      expect((await call("GET", `/v1/actions/${id}`, undefined, keys.narrow)).statusCode, action).toBe(404);
+      expect((await call("POST", `/v1/actions/${id}/run`, { confirm: true }, keys.narrow)).statusCode, action).toBe(404);
+      expect((await create(action, params, keys.narrow)).statusCode, action).toBe(403);
+    }
+    expect((await call("GET", "/v1/actions", undefined, keys.narrow)).json()).toEqual({ data: [] });
+    expect(sent).toEqual([]);
+    // Tên chat riêng chỉ cho key thấy tất cả.
+    groups["500"]!.members.push(LAN);
+    const names = async (key: string) => (await create("group.remove_members", { uids: [LAN] }, key)).json<{ target: { people: { name: string }[] } }>().target.people[0]!.name;
+    expect(await names(keys.narrow)).toBe("Lan");
+    expect(await names(keys.bot)).toBe("Chị Lan");
+  });
+
+  it("does not say it turned someone away when they got in", async () => {
+    client.actScript = async () => { groups["500"]!.pending = []; groups["500"]!.members.push(HOA); return { [HOA]: 178 }; };
+    expect(await go("group.review_pending", { uids: [HOA], approve: false })).toMatchObject({ status: "failed", error: "refused" });
+    groups["500"]!.pending = [LAN];
+    client.actScript = async () => { groups["500"]!.pending = []; return { [LAN]: 170 }; };
+    await expect(direct(quick(), "group.review_pending", { uids: [LAN], approve: false })).rejects.toMatchObject({ unknown: true, item: { error: "group_unverified" } });
+  });
+
+  it("builds a settings change on what was read last", async () => {
+    let changed = false;
+    client.read = async (what) => {
+      const answer = await read(what);
+      if (what.name === "getGroupBlockedMember" && !changed) { changed = true; groups["500"]!.setting.lockSendMsg = 1; }
+      return answer;
+    };
+    expect((await go("group.settings", { lock_name: true })).status).toBe("done");
+    expect(groups["500"]!.setting).toMatchObject({ blockName: 1, lockSendMsg: 1 });
   });
 
   it("refuses people it does not know, the owner, and people in the wrong place", async () => {

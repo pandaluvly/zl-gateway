@@ -45,7 +45,7 @@ const checkAutoReplyInput = (value: AutoReplyInput, context: z.RefinementCtx): v
 // Quản lý nhóm (spec 2026-12-24 B4 §3).
 const uid = z.string().regex(/^\d{1,30}$/);
 const people = z.strictObject({ uids: z.array(uid).min(1).max(10).refine((ids) => new Set(ids).size === ids.length, "must be different") });
-const groupName = text(100).refine((value) => !hasHiddenText(value) && !value.includes("\n"), "must be one line without hidden characters").transform((value) => value.normalize("NFC"));
+const groupName = text(100).refine((value) => !hasHiddenText(value) && !value.includes("\n"), "must be one line without hidden characters").transform((value) => value.normalize("NFC").replace(/\s+/gu, " "));
 const groupSettings = z.strictObject(Object.fromEntries(GROUP_SETTING_NAMES.map((name) => [name, z.boolean().optional()])) as Record<GroupSettingName, z.ZodOptional<z.ZodBoolean>>)
   .refine((value) => Object.values(value).some((item) => item !== undefined), "nothing to change");
 
