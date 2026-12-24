@@ -7,11 +7,13 @@ class FakeListener extends EventEmitter {
 }
 const listeners: FakeListener[] = [];
 const sendMessage = vi.fn(async (): Promise<unknown> => ({ message: { msgId: 11 }, attachment: [] }));
-const actions = { deleteMessage: vi.fn(async () => ({})), setMute: vi.fn(async () => ({})), addPollOptions: vi.fn(async () => ({})), removeReminder: vi.fn(async () => ({})) };
+const actions = { deleteMessage: vi.fn(async () => ({})), setMute: vi.fn(async () => ({})), addPollOptions: vi.fn(async () => ({})), removeReminder: vi.fn(async () => ({})),
+  sendFriendRequest: vi.fn(async () => ""), blockViewFeed: vi.fn(async () => ""), changeFriendAlias: vi.fn(async () => "") };
+const getSentFriendRequest = vi.fn(async (): Promise<unknown> => ({}));
 const login = vi.fn(async () => {
   const listener = new FakeListener();
   listeners.push(listener);
-  return { listener, getOwnId: () => "me", sendMessage, ...actions };
+  return { listener, getOwnId: () => "me", sendMessage, getSentFriendRequest, ...actions };
 });
 
 vi.mock("zca-js", () => ({ Zalo: class { login = login; loginQR = login; } }));
@@ -34,6 +36,27 @@ afterEach(() => {
 });
 
 describe("RealZaloClient", () => {
+  it("reads no sent friend request as an empty list, and any other error as an error", async () => {
+    const client = new RealZaloClient(session, new LoginThrottle(0));
+    await client.login();
+    getSentFriendRequest.mockRejectedValueOnce(Object.assign(new Error("none"), { code: 112 }));
+    expect(await client.read({ name: "getSentFriendRequest" })).toEqual({});
+    getSentFriendRequest.mockRejectedValueOnce(Object.assign(new Error("other"), { code: 1 }));
+    await expect(client.read({ name: "getSentFriendRequest" })).rejects.toMatchObject({ code: 1 });
+  });
+
+  it("passes the text first and the person second to zca-js for friends", async () => {
+    vi.stubEnv("SEND_MODE", "approve");
+    const client = new RealZaloClient(session, new LoginThrottle(0));
+    await client.login();
+    await client.act({ name: "sendFriendRequest", uid: "11", text: "Chào" });
+    await client.act({ name: "blockViewFeed", uid: "11", hide: true });
+    await client.act({ name: "changeFriendAlias", uid: "11", alias: "Lan" });
+    expect(actions.sendFriendRequest).toHaveBeenCalledWith("Chào", "11");
+    expect(actions.blockViewFeed).toHaveBeenCalledWith(true, "11");
+    expect(actions.changeFriendAlias).toHaveBeenCalledWith("Lan", "11");
+  });
+
   it("rebinds listener handlers after login creates a new API instance", async () => {
     const client = new RealZaloClient(session, new LoginThrottle(0));
     const handler = vi.fn();

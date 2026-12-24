@@ -84,11 +84,11 @@ describe.skipIf(!testDatabaseUrl)("API v1 friend actions", () => {
     return itemOf(id);
   };
   const go = async (action: string, params: object) => approve((await drafted(action, params)).id);
-  const direct = async (action: string, params: object) => {
+  const direct = async (action: string, params: object, service = new ActionService(database.pool, () => client, process.env, 1000, 5)) => {
     const item = await drafted(action, params);
     expect((await run(item.id)).statusCode).toBe(202);
     const { params_hash: paramsHash } = (await query("SELECT params_hash FROM action_confirmations WHERE action_id = $1", [item.id])).rows[0] as { params_hash: string };
-    return new ActionService(database.pool, () => client, process.env, 1000, 5).run(item.id, "bot", read, { paramsHash });
+    return service.run(item.id, "bot", read, { paramsHash });
   };
 
   beforeAll(async () => {
@@ -194,6 +194,17 @@ describe.skipIf(!testDatabaseUrl)("API v1 friend actions", () => {
     expect(await approve((await drafted("friend.request", { uid: BA, text: "x" })).id, () => { zaloState.received = [BA]; })).toMatchObject({ status: "draft", error: "target_gone" });
     expect(await approve((await drafted("friend.remove", { uid: LAN })).id, () => { zaloState.friends = []; })).toMatchObject({ status: "done", result: { changed: false } });
     expect(client.acts).toEqual([]);
+  });
+
+  it("holds later changes to the same person while one is still hanging", async () => {
+    const service = new ActionService(database.pool, () => client, process.env, 50, 5);
+    let land = (): void => undefined;
+    client.actScript = (action) => { client.actScript = zalo; return new Promise((resolve) => { land = () => resolve(zalo(action)); }); };
+    await expect(direct("friend.block", { uid: LAN }, service)).rejects.toMatchObject({ unknown: true, item: { error: "timeout_unknown" } });
+    await expect(direct("friend.unblock", { uid: LAN }, service)).rejects.toMatchObject({ name: "ActionEarlierWriteError" });
+    land();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await direct("friend.unblock", { uid: LAN }, service)).toMatchObject({ status: "done" });
   });
 
   it("does not call it done when Zalo shows otherwise", async () => {

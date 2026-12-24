@@ -241,13 +241,15 @@ export class ActionService {
    * Chỉ đổi `target`, và chỉ khi còn là nháp.
    */
   async refreshTarget(id: string, read: ZaloLookup, chatNames: boolean): Promise<void> {
-    const found = await this.database.query<{ action: ActionName; params: Record<string, unknown>; thread_id: string | null }>("SELECT action, params, thread_id FROM zalo_actions WHERE id = $1 AND status = 'draft'", [id]);
+    // Key tạo nháp đọc lại được nháp của nó: tên chat riêng chỉ ghi vào khi key đó cũng thấy tất cả.
+    const found = await this.database.query<{ action: ActionName; params: Record<string, unknown>; thread_id: string | null; creator_all: boolean }>(
+      `SELECT a.action, a.params, a.thread_id, coalesce(k.scope_all, false) AS creator_all FROM zalo_actions a LEFT JOIN api_keys k ON k.name = a.created_by WHERE a.id = $1 AND a.status = 'draft'`, [id]);
     const row = found.rows[0];
     if (!row || !(isGroupAction(row.action) || isFriendAction(row.action))) return;
     const ownId = this.client()?.getOwnId();
     if (!ownId) throw new ActionUnavailableError();
     try {
-      const deps = { read, peopleOf: this.peopleOf(chatNames), ownId };
+      const deps = { read, peopleOf: this.peopleOf(chatNames && row.creator_all), ownId };
       const { target } = isGroupAction(row.action) ? await planGroup(row.action, row.params, row.thread_id, deps) : await planFriend(row.action, row.params, deps);
       await this.database.query("UPDATE zalo_actions SET target = $2 WHERE id = $1 AND status = 'draft'", [id, JSON.stringify(target)]);
     } catch (error) {
