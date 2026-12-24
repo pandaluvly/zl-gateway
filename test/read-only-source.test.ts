@@ -8,7 +8,9 @@ const ALLOWED_API_MEMBERS = new Set(["login", "loginQR", "listener", "getOwnId",
   // Đọc thêm (spec 2026-12-22 Phần B, B1): chỉ đọc, qua RealZaloClient.read.
   "getPollDetail", "getListReminder", "getReminderResponses", "getListBoard", "getPendingGroupMembers", "getGroupBlockedMember",
   "getGroupLinkDetail", "getAllFriends", "getAliasList", "getSentFriendRequest", "getLabels", "getPinConversations", "getMute",
-  "getArchivedChatList", "getHiddenConversations", "searchSticker", "getStickersDetail", "getAutoReplyList"]);
+  "getArchivedChatList", "getHiddenConversations", "searchSticker", "getStickersDetail", "getAutoReplyList",
+  // Đọc bạn bè (spec 2026-12-24 B4 §5).
+  "getFriendRecommendations", "getFriendRequestStatus"]);
 const CLIENT = "src/zalo/client.ts";
 const TYPES = "src/zalo/zcaTypes.ts";
 // Gửi tin (ADR-001 mục 6): client.ts gọi `this.api.sendMessage` ở đúng method RealZaloClient.sendMessage;
@@ -28,7 +30,9 @@ const ACTION_MEMBERS = new Set(["createPoll", "votePoll", "lockPoll", "addPollOp
   // Việc nặng với nhóm (spec 2026-12-24 B4 §3, §4).
   "createGroup", "changeGroupName", "updateGroupSettings", "addUserToGroup", "removeUserFromGroup", "inviteUserToGroups", "reviewPendingMemberRequest",
   "addGroupDeputy", "removeGroupDeputy", "addGroupBlockedMember", "removeGroupBlockedMember", "enableGroupLink", "disableGroupLink",
-  "changeGroupOwner", "leaveGroup", "disperseGroup", "upgradeGroupToCommunity"]);
+  "changeGroupOwner", "leaveGroup", "disperseGroup", "upgradeGroupToCommunity",
+  // Bạn bè (spec 2026-12-24 B4 §5).
+  "sendFriendRequest", "undoFriendRequest", "acceptFriendRequest", "rejectFriendRequest", "removeFriend", "blockUser", "unblockUser", "blockViewFeed", "changeFriendAlias", "removeFriendAlias"]);
 const ACTIONS = "src/actions/index.ts";
 const ACTIONS_API = "src/api/actions.ts";
 const ACT_CALL = /\.act\s*\(/g;
@@ -193,7 +197,7 @@ describe("read-only Zalo boundary", () => {
   it("allows action members only inside RealZaloClient.act", () => {
     expect(violations(CLIENT, "class RealZaloClient { async act() { return this.api.createPoll(a, b); } }")).toEqual([]);
     expect(violations(CLIENT, "class RealZaloClient { async read() { return this.api.undo(a, b, c); } }")).not.toEqual([]);
-    expect(violations(CLIENT, "class RealZaloClient { async act() { return this.api.removeFriend(a); } }")).not.toEqual([]);
+    expect(violations(CLIENT, "class RealZaloClient { async act() { return this.api.deleteChat(a); } }")).not.toEqual([]);
     expect(violations("src/actions/index.ts", "class RealZaloClient { async act() { return this.api.addReaction(a, b); } }")).not.toEqual([]);
   });
 

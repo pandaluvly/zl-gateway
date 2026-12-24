@@ -475,6 +475,7 @@ export function createClient(options: ClientOptions) {
     friends: (params: { page?: number; count?: number } = {}): Promise<{ data: unknown }> => request("GET", "/v1/friends", params),
     friendAliases: (params: { page?: number; count?: number } = {}): Promise<{ data: unknown }> => request("GET", "/v1/friends/aliases", params),
     sentFriendRequests: (): Promise<{ data: unknown }> => request("GET", "/v1/friends/sent-requests"),
+    receivedFriendRequests: (): Promise<{ data: { uid: string; display_name: string | null; zalo_name: string | null; message: string | null; sent_at: string | null }[] }> => request("GET", "/v1/friends/received-requests"),
     conversations: (kind: "labels" | "pinned" | "muted" | "archived" | "hidden"): Promise<{ data: unknown }> => request("GET", `/v1/conversations/${kind}`),
     stickers: (q: string, limit?: number): Promise<{ data: unknown }> => request("GET", "/v1/stickers", limit === undefined ? { q } : { q, limit }),
     stickersDetail: (ids: number[]): Promise<{ data: unknown }> => request("GET", "/v1/stickers/detail", { ids: ids.join(",") }),

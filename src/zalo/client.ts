@@ -69,6 +69,9 @@ export type ZaloReadCall =
   | Readonly<{ name: "getAllFriends"; page: number; count: number }>
   | Readonly<{ name: "getAliasList"; page: number; count: number }>
   | Readonly<{ name: "getSentFriendRequest" }>
+  | Readonly<{ name: "getFriendRecommendations" }>
+  | Readonly<{ name: "getFriendRequestStatus"; uid: string }>
+  | Readonly<{ name: "getUserInfo"; uid: string }>
   | Readonly<{ name: "getLabels" }>
   | Readonly<{ name: "getAutoReplyList" }>
   | Readonly<{ name: "getPinConversations" }>
@@ -123,7 +126,12 @@ export type ZaloActionCall =
   | Readonly<{ name: "reviewPendingMembers"; groupId: string; members: readonly string[]; approve: boolean }>
   | Readonly<{ name: "enableGroupLink" | "disableGroupLink" | "disperseGroup" | "upgradeGroupToCommunity"; groupId: string }>
   | Readonly<{ name: "changeGroupOwner"; groupId: string; userId: string }>
-  | Readonly<{ name: "leaveGroup"; groupId: string; silent: boolean }>;
+  | Readonly<{ name: "leaveGroup"; groupId: string; silent: boolean }>
+  /** Bạn bè (spec 2026-12-24 B4 §5, src/actions/friends.ts). */
+  | Readonly<{ name: "sendFriendRequest"; uid: string; text: string }>
+  | Readonly<{ name: "undoFriendRequest" | "acceptFriendRequest" | "rejectFriendRequest" | "removeFriend" | "blockUser" | "unblockUser" | "removeFriendAlias"; uid: string }>
+  | Readonly<{ name: "blockViewFeed"; uid: string; hide: boolean }>
+  | Readonly<{ name: "changeFriendAlias"; uid: string; alias: string }>;
 export type ZaloActionName = ZaloActionCall["name"];
 
 export interface ZaloClient {
@@ -246,7 +254,14 @@ export class RealZaloClient implements ZaloClient {
       case "getGroupInfo": return this.api.getGroupInfo(call.groupId);
       case "getAllFriends": return this.api.getAllFriends(call.count, call.page);
       case "getAliasList": return this.api.getAliasList(call.count, call.page);
-      case "getSentFriendRequest": return this.api.getSentFriendRequest();
+      // Chưa gửi lời mời nào thì Zalo báo lỗi 112 thay vì trả danh sách rỗng (ghi chú của zca-js).
+      case "getSentFriendRequest": return this.api.getSentFriendRequest().catch((error: unknown) => {
+        if ((error as { code?: unknown } | null)?.code === 112) return {};
+        throw error;
+      });
+      case "getFriendRecommendations": return this.api.getFriendRecommendations();
+      case "getFriendRequestStatus": return this.api.getFriendRequestStatus(call.uid);
+      case "getUserInfo": return this.api.getUserInfo([call.uid]);
       case "getLabels": return this.api.getLabels();
       case "getAutoReplyList": return this.api.getAutoReplyList();
       case "getPinConversations": return this.api.getPinConversations();
@@ -379,6 +394,16 @@ export class RealZaloClient implements ZaloClient {
       case "disableGroupLink": return this.api.disableGroupLink(call.groupId);
       case "changeGroupOwner": return this.api.changeGroupOwner(call.userId, call.groupId);
       case "leaveGroup": return this.api.leaveGroup(call.groupId, call.silent);
+      case "sendFriendRequest": return this.api.sendFriendRequest(call.text, call.uid);
+      case "undoFriendRequest": return this.api.undoFriendRequest(call.uid);
+      case "acceptFriendRequest": return this.api.acceptFriendRequest(call.uid);
+      case "rejectFriendRequest": return this.api.rejectFriendRequest(call.uid);
+      case "removeFriend": return this.api.removeFriend(call.uid);
+      case "blockUser": return this.api.blockUser(call.uid);
+      case "unblockUser": return this.api.unblockUser(call.uid);
+      case "blockViewFeed": return this.api.blockViewFeed(call.hide, call.uid);
+      case "changeFriendAlias": return this.api.changeFriendAlias(call.alias, call.uid);
+      case "removeFriendAlias": return this.api.removeFriendAlias(call.uid);
       case "disperseGroup": return this.api.disperseGroup(call.groupId);
       case "upgradeGroupToCommunity": return this.api.upgradeGroupToCommunity(call.groupId);
     }

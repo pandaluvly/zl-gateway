@@ -8,6 +8,7 @@ import type { Pool } from "pg";
 import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
 import type { ZaloReadCall, ZaloThreadKind } from "../zalo/client.js";
+import { parseReceived } from "../zalo/friendRequests.js";
 import { ApiError, notFound } from "./errors.js";
 import type { ApiKey } from "./keys.js";
 import { resolvePoll } from "./messageFile.js";
@@ -188,6 +189,14 @@ export function registerZaloReadRoutes(v1: FastifyInstance, pool: Pool, keyOf: (
   v1.get("/friends/sent-requests", { schema: noQuery }, async (request) => {
     requireAll(keyOf(request));
     return reply(request, await read(keyOf(request), { name: "getSentFriendRequest" }));
+  });
+
+  // Lời mời đang chờ chủ tài khoản. Zalo trả lẫn gợi ý kết bạn, số điện thoại, ngày sinh: không chuyển ra ngoài.
+  v1.get("/friends/received-requests", { schema: noQuery }, async (request) => {
+    requireAll(keyOf(request));
+    const requests = parseReceived(await read(keyOf(request), { name: "getFriendRecommendations" }));
+    if (!requests) throw new ApiError(502, "zalo_error", "Zalo answered in an unknown form");
+    return reply(request, requests);
   });
 
   const SETTINGS = { labels: "getLabels", pinned: "getPinConversations", muted: "getMute", archived: "getArchivedChatList", hidden: "getHiddenConversations" } as const;

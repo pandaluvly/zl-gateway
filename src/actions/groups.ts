@@ -1,8 +1,9 @@
 // Quản lý nhóm (spec 2026-12-24 B4 §3 và §4). Mọi việc ở đây là việc nặng: chủ tài khoản đồng ý rồi mới chạy.
 // Đọc nhóm từ Zalo lúc tạo nháp và ngay trước khi chạy; sau khi ghi thì đọc lại để so. Hình dạng lạ hay thiếu thì không ghi.
 import { isCompleteMemberList, listedMemberUids } from "../listener/groupMembers.js";
-import type { ZaloActionCall, ZaloReadCall } from "../zalo/client.js";
+import type { ZaloActionCall } from "../zalo/client.js";
 import type { GroupInfo } from "../zalo/zcaTypes.js";
+import { PlanError, record, settle as settleIn, type Checked, type CheckedPlan, type PeopleOf, type PlanRead } from "./plan.js";
 import { oneLine } from "./text.js";
 
 export const GROUP_ACTIONS = ["group.create", "group.rename", "group.settings", "group.add_members", "group.invite", "group.remove_members", "group.review_pending",
@@ -34,21 +35,10 @@ type Person = { id: string; name: string | null; role: Role | null };
 /** Lưu ở `target`: nhóm và người như Zalo đang ghi. `changes` là giá trị cũ → mới của tên, cài đặt, link. */
 export type GroupTarget = { kind: "group"; name: string | null; role: Role | null; member_count?: number | null; people: Person[]; changes: { field: string; before: string | boolean; after: string | boolean }[] };
 export type GroupResult = { changed: boolean; verified?: boolean; group_id?: string; link_enabled?: boolean; different?: string[]; requested_ok?: boolean; done?: { id: string; name: string | null }[]; not_done?: { id: string; name: string | null }[] };
-export type GroupCheck = Readonly<{ error: "partial" | "refused" | "group_mismatch" | "group_unverified" | null; result: GroupResult }>;
-export type GroupPlan = Readonly<{ target: GroupTarget; call: ZaloActionCall | null; writeKey: string; check: (response: unknown) => Promise<GroupCheck> }>;
-export type GroupRead = (call: ZaloReadCall) => Promise<unknown>;
-/** Chỉ người gateway đã biết; người lạ không có trong kết quả. */
-export type PeopleOf = (uids: readonly string[]) => Promise<ReadonlyMap<string, string | null>>;
-
-/** Không làm được với nhóm hay người này; chưa gọi lệnh ghi nào. */
-export class GroupPlanError extends Error {
-  override readonly name = "GroupPlanError";
-  constructor(readonly code: "invalid_params" | "not_allowed" | "not_supported" | "nothing_to_do", message: string) { super(message); }
-}
+export type GroupCheck = Checked<GroupResult>;
+export type GroupPlan = CheckedPlan<GroupTarget, GroupResult>;
 
 type Group = Readonly<{ name: string; ownerId: string; deputies: ReadonlySet<string>; members: ReadonlySet<string>; complete: boolean; total: number | null; community: boolean; settings: Readonly<Record<string, unknown>> }>;
-
-const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === "object" ? value as Record<string, unknown> : {};
 
 export function parseGroup(value: unknown, groupId: string): Group | null {
   const info = record(record(value).gridInfoMap)[groupId] as (GroupInfo & Record<string, unknown>) | undefined;
@@ -57,11 +47,11 @@ export function parseGroup(value: unknown, groupId: string): Group | null {
     members: listedMemberUids(info), complete: isCompleteMemberList(info), total: typeof info.totalMember === "number" ? info.totalMember : null, community: Number(info.type) === 2, settings: record(info.setting) };
 }
 
-const readGroup = async (read: GroupRead, groupId: string): Promise<Group | null> => parseGroup(await read({ name: "getGroupInfo", groupId }), groupId);
+const readGroup = async (read: PlanRead, groupId: string): Promise<Group | null> => parseGroup(await read({ name: "getGroupInfo", groupId }), groupId);
 
 const BLOCKED_PAGES = 5;
 /** Người bị chặn khỏi nhóm. null: hình dạng lạ, hoặc quá dài để đọc hết. */
-async function readBlocked(read: GroupRead, groupId: string): Promise<Map<string, string | null> | null> {
+async function readBlocked(read: PlanRead, groupId: string): Promise<Map<string, string | null> | null> {
   const blocked = new Map<string, string | null>();
   for (let page = 1; page <= BLOCKED_PAGES; page += 1) {
     const answer = record(await read({ name: "getGroupBlockedMember", groupId, page, count: 50 }));
@@ -75,7 +65,7 @@ async function readBlocked(read: GroupRead, groupId: string): Promise<Map<string
   return null;
 }
 
-async function readPending(read: GroupRead, groupId: string): Promise<Map<string, string | null> | null> {
+async function readPending(read: PlanRead, groupId: string): Promise<Map<string, string | null> | null> {
   const { users } = record(await read({ name: "getPendingGroupMembers", groupId }));
   // Không ai chờ thì Zalo trả null, không phải danh sách rỗng (thử thật 24/12/2026).
   if (users === null) return new Map();
@@ -88,13 +78,13 @@ async function readPending(read: GroupRead, groupId: string): Promise<Map<string
   return pending;
 }
 
-const readLink = async (read: GroupRead, groupId: string): Promise<boolean | null> => {
+const readLink = async (read: PlanRead, groupId: string): Promise<boolean | null> => {
   const { enabled } = record(await read({ name: "getGroupLinkDetail", groupId }));
   return enabled === 1 ? true : enabled === 0 ? false : null;
 };
 
 /** Tài khoản còn nhóm này không, theo danh sách mọi nhóm. null: không đọc được. Danh sách rỗng cũng coi là không đọc được, để câu trả lời hỏng không thành "đã rời". */
-const readStillIn = async (read: GroupRead, groupId: string): Promise<boolean | null> => {
+const readStillIn = async (read: PlanRead, groupId: string): Promise<boolean | null> => {
   const { gridVerMap } = record(await read({ name: "getAllGroups" }));
   if (gridVerMap === null || typeof gridVerMap !== "object" || Array.isArray(gridVerMap) || Object.keys(gridVerMap).length === 0) return null;
   return Object.hasOwn(gridVerMap, groupId);
@@ -109,17 +99,17 @@ function refusedIn(response: unknown): Set<string> {
   return refused;
 }
 
-const unreadable = () => new GroupPlanError("not_supported", "Zalo did not describe this group in a form the gateway understands");
+const unreadable = () => new PlanError("not_supported", "Zalo did not describe this group in a form the gateway understands");
 const UNVERIFIED: GroupCheck = { error: "group_unverified", result: { changed: true } };
 
 /**
  * `peopleOf` chỉ trả người gateway đã biết. `recheckMs`: Zalo có thể trả bản cũ ngay sau khi ghi, nên lệch thì chờ rồi đọc thêm đúng một lần.
  * `running`: đang chạy thật; mọi thứ đã đúng như muốn thì `call` là null thay vì báo lỗi.
  */
-export async function planGroup(action: GroupActionName, params: Record<string, unknown>, groupId: string | null, deps: Readonly<{ read: GroupRead; peopleOf: PeopleOf; ownId: string; running?: boolean; recheckMs?: number }>): Promise<GroupPlan> {
+export async function planGroup(action: GroupActionName, params: Record<string, unknown>, groupId: string | null, deps: Readonly<{ read: PlanRead; peopleOf: PeopleOf; ownId: string; running?: boolean; recheckMs?: number }>): Promise<GroupPlan> {
   const { read, ownId, running = false, recheckMs = 5_000 } = deps;
   const uids = action === "group.invite" || action === "group.transfer_owner" ? [params.uid as string] : (params.uids as string[] | undefined) ?? [];
-  if (uids.includes(ownId)) throw new GroupPlanError("invalid_params", "uids must not include the account owner");
+  if (uids.includes(ownId)) throw new PlanError("invalid_params", "uids must not include the account owner");
   const known = uids.length > 0 ? await deps.peopleOf(uids) : new Map<string, string | null>();
   const nameOf = (uid: string, live?: ReadonlyMap<string, string | null>): string | null => {
     const name = known.get(uid) ?? live?.get(uid) ?? null;
@@ -127,18 +117,9 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
   };
   const requireKnown = (): void => {
     const unknown = uids.filter((uid) => !known.has(uid));
-    if (unknown.length > 0) throw new GroupPlanError("invalid_params", `The gateway does not know: ${unknown.join(", ")}`);
+    if (unknown.length > 0) throw new PlanError("invalid_params", `The gateway does not know: ${unknown.join(", ")}`);
   };
-  /** Đọc lại tới khi khớp, tối đa hai lần. null: không đọc được. */
-  const settle = async <T>(look: () => Promise<T | null>, good: (value: T) => boolean): Promise<T | null> => {
-    let last: T | null = null;
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, recheckMs));
-      try { last = await look(); } catch { last = null; }
-      if (last !== null && good(last)) return last;
-    }
-    return last;
-  };
+  const settle = <T>(look: () => Promise<T | null>, good: (value: T) => boolean): Promise<T | null> => settleIn(look, good, recheckMs);
   /** So từng người. `isDone` null: danh sách không đủ để kết luận. */
   const checkPeople = async <T>(people: readonly Person[], response: unknown, look: () => Promise<T | null>, isDone: (state: T, uid: string) => boolean | null): Promise<GroupCheck> => {
     const refused = refusedIn(response);
@@ -181,7 +162,7 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
     };
   }
 
-  if (groupId === null) throw new GroupPlanError("invalid_params", "This action needs a group");
+  if (groupId === null) throw new PlanError("invalid_params", "This action needs a group");
   // Đọc trước bản cài đặt: bản làm gốc để ghi đè phải là thứ đọc sau cùng.
   const blockedNow = action === "group.settings" ? await readBlocked(read, groupId) : null;
   const group = await readGroup(read, groupId);
@@ -189,8 +170,8 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
   const roleOf = (uid: string): Role | null => uid === group.ownerId ? "owner" : group.deputies.has(uid) ? "deputy" : group.members.has(uid) ? "member" : null;
   const role = roleOf(ownId);
   // Nhóm lớn Zalo có thể không trả đủ thành viên; rời nhóm thì có danh sách nhóm để kiểm thay.
-  if (role === null && !(action === "group.leave" && !group.complete)) throw new GroupPlanError("not_allowed", "The account is not in this group");
-  const requireManager = (): void => { if (role === "member") throw new GroupPlanError("not_allowed", "Only the owner or a deputy of this group can do this"); };
+  if (role === null && !(action === "group.leave" && !group.complete)) throw new PlanError("not_allowed", "The account is not in this group");
+  const requireManager = (): void => { if (role === "member") throw new PlanError("not_allowed", "Only the owner or a deputy of this group can do this"); };
   const look = () => readGroup(read, groupId);
   const writeKey = `group:${groupId}`;
   const person = (live?: ReadonlyMap<string, string | null>) => (id: string): Person => ({ id, name: nameOf(id, live), role: roleOf(id) });
@@ -198,31 +179,31 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
   /** Ai đã sẵn như muốn thì không gửi lại. Tạo nháp mà không còn gì để làm thì báo ngay. */
   const planPeople = <T>(people: Person[], already: (uid: string) => boolean, what: string, call: ZaloActionCall, see: () => Promise<T | null>, isDone: (state: T, uid: string) => boolean | null): GroupPlan => {
     const settled = people.filter(({ id }) => already(id));
-    if (!running && settled.length > 0) throw new GroupPlanError("nothing_to_do", `${settled.map(({ id }) => id).join(", ")}: ${what}`);
+    if (!running && settled.length > 0) throw new PlanError("nothing_to_do", `${settled.map(({ id }) => id).join(", ")}: ${what}`);
     return { target: targetOf(people), call: settled.length === people.length ? null : call, writeKey, check: (response) => checkPeople(people, response, see, isDone) };
   };
   const requireMembers = (): void => {
     const outside = uids.filter((uid) => roleOf(uid) === null);
-    if (outside.length > 0) throw new GroupPlanError("invalid_params", `Not in this group: ${outside.join(", ")}`);
+    if (outside.length > 0) throw new PlanError("invalid_params", `Not in this group: ${outside.join(", ")}`);
   };
-  const refuseOwner = (): void => { if (uids.includes(group.ownerId)) throw new GroupPlanError("not_allowed", "The group owner cannot be removed, blocked or made a deputy"); };
-  const refuseUnsure = (): void => { if (!group.complete) throw new GroupPlanError("not_supported", "Zalo did not return the full member list of this group"); };
+  const refuseOwner = (): void => { if (uids.includes(group.ownerId)) throw new PlanError("not_allowed", "The group owner cannot be removed, blocked or made a deputy"); };
+  const refuseUnsure = (): void => { if (!group.complete) throw new PlanError("not_supported", "Zalo did not return the full member list of this group"); };
 
-  const requireOwner = (): void => { if (role !== "owner") throw new GroupPlanError("not_allowed", "Only the group owner can do this"); };
+  const requireOwner = (): void => { if (role !== "owner") throw new PlanError("not_allowed", "Only the group owner can do this"); };
   /** Rời và giải tán: xong là khi nhóm không còn trong danh sách nhóm của tài khoản. */
   const goneCheck = async (): Promise<GroupCheck> => {
     const still = await settle(() => readStillIn(read, groupId), (state) => !state);
     return still === null ? UNVERIFIED : { error: still ? "group_mismatch" : null, result: { changed: true } };
   };
   /** Phải thấy nhóm trong danh sách trước khi ghi, không thì "không còn trong danh sách" sau đó chẳng nói lên gì. */
-  const requireListed = async (): Promise<void> => { if (await readStillIn(read, groupId) !== true) throw new GroupPlanError("not_supported", "Zalo does not list this group for the account"); };
+  const requireListed = async (): Promise<void> => { if (await readStillIn(read, groupId) !== true) throw new PlanError("not_supported", "Zalo does not list this group for the account"); };
   const wholeTarget = (people: Person[] = []): GroupTarget => ({ ...targetOf(people), member_count: group.total });
 
   switch (action) {
     case "group.rename": {
       const name = params.name as string;
-      if (role === "member" && group.settings.blockName !== 0) throw new GroupPlanError("not_allowed", "Members cannot rename this group");
-      if (!running && name === group.name) throw new GroupPlanError("nothing_to_do", "The group already has this name");
+      if (role === "member" && group.settings.blockName !== 0) throw new PlanError("not_allowed", "Members cannot rename this group");
+      if (!running && name === group.name) throw new PlanError("nothing_to_do", "The group already has this name");
       return { target: targetOf([], [{ field: "name", before: group.name, after: name }]), call: name === group.name ? null : { name: "changeGroupName", groupId, groupName: name }, writeKey,
         check: async () => {
           const now = await settle(look, (state) => state.name === name);
@@ -234,13 +215,13 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
       const before = group.settings;
       if (WRITTEN.some((field) => before[field] !== 0 && before[field] !== 1)) throw unreadable();
       // zca-js gửi các mục này bằng 0 và danh sách chặn rỗng: không chắc Zalo có xoá thật không, nên không đụng tới nhóm đang dùng.
-      if (RESET.some((field) => before[field] !== undefined && before[field] !== 0)) throw new GroupPlanError("not_supported", "This group uses a setting that a change here would reset");
-      if (blockedNow === null || blockedNow.size > 0) throw new GroupPlanError("not_supported", "This group blocks some people, and a settings change could clear that list");
+      if (RESET.some((field) => before[field] !== undefined && before[field] !== 0)) throw new PlanError("not_supported", "This group uses a setting that a change here would reset");
+      if (blockedNow === null || blockedNow.size > 0) throw new PlanError("not_supported", "This group blocks some people, and a settings change could clear that list");
       const wanted = GROUP_SETTING_NAMES.filter((name) => params[name] !== undefined);
-      if (params.hide_members === true && !group.community) throw new GroupPlanError("not_supported", "hide_members is only for communities");
+      if (params.hide_members === true && !group.community) throw new PlanError("not_supported", "hide_members is only for communities");
       const changes = wanted.map((name) => ({ field: name, before: before[GROUP_SETTINGS[name]] === 1, after: params[name] === true }));
       const same = changes.filter((change) => change.before === change.after);
-      if (!running && same.length > 0) throw new GroupPlanError("nothing_to_do", `Already set: ${same.map(({ field }) => field).join(", ")}`);
+      if (!running && same.length > 0) throw new PlanError("nothing_to_do", `Already set: ${same.map(({ field }) => field).join(", ")}`);
       const settings = Object.fromEntries(WRITTEN.map((field) => [field, before[field] === 1])) as Record<GroupSettingField, boolean>;
       for (const name of wanted) settings[GROUP_SETTINGS[name]] = params[name] === true;
       // So mọi mục Zalo trả, kể cả mục không gửi: đổi nhầm mục khác cũng phải thấy.
@@ -267,7 +248,7 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
       requireKnown();
       refuseUnsure();
       const people = uids.map(person());
-      if (!running && group.members.has(uids[0]!)) throw new GroupPlanError("nothing_to_do", "Already in this group");
+      if (!running && group.members.has(uids[0]!)) throw new PlanError("nothing_to_do", "Already in this group");
       return { target: targetOf(people), call: group.members.has(uids[0]!) ? null : { name: "inviteUserToGroup", groupId, userId: uids[0]! }, writeKey,
         check: async (response) => {
           const code = record(record(record(response).grid_message_map)[groupId]).error_code;
@@ -290,7 +271,7 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
       const approve = params.approve === true;
       const gone = uids.filter((uid) => !pending.has(uid));
       // Không còn chờ thì không biết ai đã duyệt hay từ chối: không coi là xong.
-      if (gone.length > 0) throw new GroupPlanError("invalid_params", `Not waiting to join: ${gone.join(", ")}`);
+      if (gone.length > 0) throw new PlanError("invalid_params", `Not waiting to join: ${gone.join(", ")}`);
       const people = uids.map(person(pending));
       return { target: targetOf(people), call: { name: "reviewPendingMembers", groupId, members: uids, approve }, writeKey,
         check: (response) => checkPeople(people, response, async () => {
@@ -307,7 +288,7 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
     }
     case "group.add_deputies":
     case "group.remove_deputies": {
-      if (role !== "owner") throw new GroupPlanError("not_allowed", "Only the group owner can change deputies");
+      if (role !== "owner") throw new PlanError("not_allowed", "Only the group owner can change deputies");
       refuseOwner();
       requireMembers();
       const add = action === "group.add_deputies";
@@ -323,7 +304,7 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
       if (!blocked) throw unreadable();
       if (block && uids.some((uid) => !blocked.has(uid))) {
         const outside = uids.filter((uid) => roleOf(uid) === null && !blocked.has(uid));
-        if (outside.length > 0) throw new GroupPlanError("invalid_params", `Not in this group: ${outside.join(", ")}`);
+        if (outside.length > 0) throw new PlanError("invalid_params", `Not in this group: ${outside.join(", ")}`);
       }
       return planPeople(uids.map(person(blocked)), (uid) => blocked.has(uid) === block, block ? "already blocked" : "not blocked",
         { name: block ? "addGroupBlockedMember" : "removeGroupBlockedMember", groupId, members: uids }, () => readBlocked(read, groupId), (state, uid) => state.has(uid) === block);
@@ -334,7 +315,7 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
       const enable = action === "group.enable_link";
       const now = await readLink(read, groupId);
       if (now === null) throw unreadable();
-      if (!running && now === enable) throw new GroupPlanError("nothing_to_do", enable ? "The link is already on" : "The link is already off");
+      if (!running && now === enable) throw new PlanError("nothing_to_do", enable ? "The link is already on" : "The link is already off");
       return { target: targetOf([], [{ field: "link", before: now, after: enable }]), call: now === enable ? null : { name: enable ? "enableGroupLink" : "disableGroupLink", groupId }, writeKey,
         check: async () => {
           const after = await settle(() => readLink(read, groupId), (state) => state === enable);
@@ -349,7 +330,7 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
         requireOwner();
         requireMembers();
         requireKnown();
-        if (nameOf(uid) === null) throw new GroupPlanError("not_supported", "The gateway does not know this person's name, so the owner could not tell who it is");
+        if (nameOf(uid) === null) throw new PlanError("not_supported", "The gateway does not know this person's name, so the owner could not tell who it is");
       }
       return { target: wholeTarget([person()(uid)]), call: already ? null : { name: "changeGroupOwner", groupId, userId: uid }, writeKey,
         check: async () => {
@@ -358,7 +339,7 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
         } };
     }
     case "group.leave":
-      if (role === "owner") throw new GroupPlanError("not_allowed", "The owner must hand the group to someone else before leaving");
+      if (role === "owner") throw new PlanError("not_allowed", "The owner must hand the group to someone else before leaving");
       await requireListed();
       return { target: wholeTarget(), call: { name: "leaveGroup", groupId, silent: params.silent === true }, writeKey, check: goneCheck };
     case "group.disperse":
@@ -367,7 +348,7 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
       return { target: wholeTarget(), call: { name: "disperseGroup", groupId }, writeKey, check: goneCheck };
     case "group.upgrade_community":
       requireOwner();
-      if (!running && group.community) throw new GroupPlanError("nothing_to_do", "This group is already a community");
+      if (!running && group.community) throw new PlanError("nothing_to_do", "This group is already a community");
       return { target: wholeTarget(), call: group.community ? null : { name: "upgradeGroupToCommunity", groupId }, writeKey,
         check: async () => {
           const now = await settle(look, (state) => state.community);

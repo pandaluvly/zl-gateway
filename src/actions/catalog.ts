@@ -45,7 +45,7 @@ const checkAutoReplyInput = (value: AutoReplyInput, context: z.RefinementCtx): v
 // Quản lý nhóm (spec 2026-12-24 B4 §3).
 const uid = z.string().regex(/^\d{1,30}$/);
 const people = z.strictObject({ uids: z.array(uid).min(1).max(10).refine((ids) => new Set(ids).size === ids.length, "must be different") });
-const groupName = text(100).refine((value) => !hasHiddenText(value) && !value.includes("\n"), "must be one line without hidden characters").transform((value) => value.normalize("NFC").replace(/\s+/gu, " "));
+const lineOfText = text(100).refine((value) => !hasHiddenText(value) && !value.includes("\n"), "must be one line without hidden characters").transform((value) => value.normalize("NFC").replace(/\s+/gu, " "));
 const groupSettings = z.strictObject(Object.fromEntries(GROUP_SETTING_NAMES.map((name) => [name, z.boolean().optional()])) as Record<GroupSettingName, z.ZodOptional<z.ZodBoolean>>)
   .refine((value) => Object.values(value).some((item) => item !== undefined), "nothing to change");
 
@@ -93,8 +93,8 @@ export const ACTIONS = {
   "auto_reply.disable": { scope: "account", params: z.strictObject(ruleId) },
   "auto_reply.delete": { scope: "account", params: z.strictObject(ruleId) },
   // Mọi `group.*` là việc nặng.
-  "group.create": { scope: "account", params: people.extend({ name: groupName }) },
-  "group.rename": { scope: "group", params: z.strictObject({ name: groupName }) },
+  "group.create": { scope: "account", params: people.extend({ name: lineOfText }) },
+  "group.rename": { scope: "group", params: z.strictObject({ name: lineOfText }) },
   "group.settings": { scope: "group", params: groupSettings },
   "group.add_members": { scope: "group", params: people },
   "group.invite": { scope: "group", params: z.strictObject({ uid }) },
@@ -111,6 +111,18 @@ export const ACTIONS = {
   "group.leave": { scope: "group", params: z.strictObject({ silent: z.boolean().default(false) }) },
   "group.disperse": { scope: "group", params: none },
   "group.upgrade_community": { scope: "group", params: none },
+  // Bạn bè (spec B4 §5): việc nặng, trừ biệt danh.
+  "friend.request": { scope: "account", params: z.strictObject({ uid, text: text(150).refine((value) => !hasHiddenText(value), "must not contain hidden characters") }) },
+  "friend.cancel_request": { scope: "account", params: z.strictObject({ uid }) },
+  "friend.accept": { scope: "account", params: z.strictObject({ uid }) },
+  "friend.reject": { scope: "account", params: z.strictObject({ uid }) },
+  "friend.remove": { scope: "account", params: z.strictObject({ uid }) },
+  "friend.block": { scope: "account", params: z.strictObject({ uid }) },
+  "friend.unblock": { scope: "account", params: z.strictObject({ uid }) },
+  "friend.hide_feed": { scope: "account", params: z.strictObject({ uid }) },
+  "friend.show_feed": { scope: "account", params: z.strictObject({ uid }) },
+  "friend.set_alias": { scope: "account", params: z.strictObject({ uid, alias: lineOfText }) },
+  "friend.remove_alias": { scope: "account", params: z.strictObject({ uid }) },
   // Việc nặng (src/actions/heavy.ts). `confirm.test` không đổi gì trên Zalo: để người cài thử kênh xác nhận.
   "confirm.test": { scope: "account", params: none },
 } as const satisfies Record<string, Definition>;
