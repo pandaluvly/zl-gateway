@@ -10,8 +10,8 @@ import {
 import { ConfirmationFlow, ConfirmLimitError, ConfirmOffError, ConfirmUndeliveredError, PRESS_TEXT } from "../actions/confirm.js";
 import { planAutoReply } from "../actions/autoReplies.js";
 import { ACTION_NAMES, isActionName, isAutoReplyAction, isLabelAction, parseParams, scopeOf, type ActionName } from "../actions/catalog.js";
-import { isFriendAction, planFriend } from "../actions/friends.js";
-import { ALL_SCOPE_ACTIONS, isGroupAction, needsAllScope, planGroup } from "../actions/groups.js";
+import { isCheckedAction, planChecked } from "../actions/checked.js";
+import { ALL_SCOPE_ACTIONS, needsAllScope } from "../actions/groups.js";
 import { PlanError } from "../actions/plan.js";
 import { ConfirmTooLongError, isHeavy } from "../actions/heavy.js";
 import { lookUpTarget, needsLookup, type StoredTarget } from "../actions/lookup.js";
@@ -215,12 +215,12 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
         if (looked.labels?.otherLabel && p.replace !== true) throw new ApiError(409, "has_other_label", "This chat already has another label; use replace: true to move it");
         target = looked.target;
       }
-      if (isGroupAction(action) || isFriendAction(action)) {
+      if (isCheckedAction(action)) {
         const ownId = zaloClient()?.getOwnId();
         if (!ownId) throw new ApiError(503, "zalo_unavailable", "Zalo session is not ready");
         try {
-          const deps = { read: (call: ZaloReadCall) => reads(key, call, { fresh: true }), peopleOf: service.peopleOf(key.scope.all), ownId };
-          target = (isGroupAction(action) ? await planGroup(action, p, chat?.id ?? null, deps) : await planFriend(action, p, deps)).target;
+          const read = (call: ZaloReadCall) => reads(key, call, { fresh: true });
+          target = (await planChecked(action, p, chat, { read, peopleOf: service.peopleOf(key.scope.all), messageOf: service.messageOf, ownId })).target;
         } catch (error) {
           if (error instanceof PlanError) throw new ApiError(error.code === "invalid_params" ? 400 : 409, error.code, error.message);
           throw error;

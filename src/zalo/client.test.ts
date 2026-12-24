@@ -8,7 +8,8 @@ class FakeListener extends EventEmitter {
 const listeners: FakeListener[] = [];
 const sendMessage = vi.fn(async (): Promise<unknown> => ({ message: { msgId: 11 }, attachment: [] }));
 const actions = { deleteMessage: vi.fn(async () => ({})), setMute: vi.fn(async () => ({})), addPollOptions: vi.fn(async () => ({})), removeReminder: vi.fn(async () => ({})),
-  sendFriendRequest: vi.fn(async () => ""), blockViewFeed: vi.fn(async () => ""), changeFriendAlias: vi.fn(async () => "") };
+  sendFriendRequest: vi.fn(async () => ""), blockViewFeed: vi.fn(async () => ""), changeFriendAlias: vi.fn(async () => ""),
+  deleteChat: vi.fn(async () => ({ status: 0 })), updateProfile: vi.fn(async () => ""), updateSettings: vi.fn(async () => "") };
 const getSentFriendRequest = vi.fn(async (): Promise<unknown> => ({}));
 const login = vi.fn(async () => {
   const listener = new FakeListener();
@@ -36,6 +37,18 @@ afterEach(() => {
 });
 
 describe("RealZaloClient", () => {
+  it("deletes up to one message, writes the whole profile, and touches only the online setting", async () => {
+    vi.stubEnv("SEND_MODE", "approve");
+    const client = new RealZaloClient(session, new LoginThrottle(0));
+    await client.login();
+    await client.act({ name: "deleteChat", threadId: "500", kind: "group", msgId: "m1", cliMsgId: "c1", ownerId: "11" });
+    await client.act({ name: "updateProfile", profileName: "Tên", birthday: "1990-03-09", gender: 1 });
+    await client.act({ name: "updateShowOnline", show: false });
+    expect(actions.deleteChat).toHaveBeenCalledWith({ ownerId: "11", cliMsgId: "c1", globalMsgId: "m1" }, "500", 1);
+    expect(actions.updateProfile).toHaveBeenCalledWith({ profile: { name: "Tên", dob: "1990-03-09", gender: 1 } });
+    expect(actions.updateSettings).toHaveBeenCalledWith("show_online_status", 0);
+  });
+
   it("reads no sent friend request as an empty list, and any other error as an error", async () => {
     const client = new RealZaloClient(session, new LoginThrottle(0));
     await client.login();
