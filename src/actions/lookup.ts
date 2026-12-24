@@ -3,8 +3,10 @@
 // (`board/topic/remove`), nên mã phải nằm đúng danh sách của đúng cuộc chat thì mới được chạy.
 import type { ZaloReadCall, ZaloThreadKind } from "../zalo/client.js";
 import { sameRule, type AutoReplyPlan, type AutoReplyTarget } from "./autoReplies.js";
-import { sameFriendTarget, type FriendTarget } from "./friends.js";
-import { sameGroupTarget, type GroupTarget } from "./groups.js";
+import { sameAccountTarget } from "./account.js";
+import type { CheckedTarget } from "./checked.js";
+import { sameFriendTarget } from "./friends.js";
+import { sameGroupTarget } from "./groups.js";
 import type { CheckedPlan } from "./plan.js";
 import { isLabelAction, type ActionName } from "./catalog.js";
 import { parseLabels, planLabels, type LabelPlan, type LabelTarget } from "./labels.js";
@@ -17,10 +19,9 @@ export type StoredTarget =
   | { kind: "note"; title: string | null }
   | { kind: "poll_options"; options: { id: number; text: string }[] }
   | AutoReplyTarget
-  | GroupTarget
-  | FriendTarget
+  | CheckedTarget
   | LabelTarget;
-export type LookupResult = Readonly<{ target: StoredTarget; votedOptionIds?: readonly number[]; labels?: LabelPlan; autoReply?: AutoReplyPlan; checked?: CheckedPlan<GroupTarget | FriendTarget> }>;
+export type LookupResult = Readonly<{ target: StoredTarget; votedOptionIds?: readonly number[]; labels?: LabelPlan; autoReply?: AutoReplyPlan; checked?: CheckedPlan<CheckedTarget> }>;
 
 /** Chỉ xét 50 mục đầu, như route đọc nhắc hẹn. */
 const LOOKUP_COUNT = 50;
@@ -90,6 +91,7 @@ export function sameTarget(stored: unknown, current: StoredTarget): boolean {
   if (current.kind === "auto_reply") return old.rule_id === current.rule_id && old.modified === current.modified && sameRule(old.before, current.before);
   if (current.kind === "friend") return sameFriendTarget(stored, current);
   if (current.kind === "group") return sameGroupTarget(stored, current);
+  if (current.kind === "conversation" || current.kind === "profile") return sameAccountTarget(stored, current);
   if (current.kind === "label") return old.label === current.label && old.current_label === current.current_label;
   if (old.title !== current.title) return false;
   return current.kind !== "reminder" || old.start_at === current.start_at;

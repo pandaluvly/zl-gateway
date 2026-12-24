@@ -247,7 +247,7 @@ Luật chạy:
 
 ## Việc nặng: chủ tài khoản phải đồng ý
 
-Việc nặng là việc khó sửa lại hoặc ảnh hưởng nhiều người. App chỉ xin được, còn chủ tài khoản đồng ý ở một chỗ riêng mà app không giả được. Hiện gồm tạo và sửa [câu trả lời tự động](#câu-trả-lời-tự-động), [quản lý nhóm](#quản-lý-nhóm), [bạn bè](#bạn-bè), cùng một việc để thử là `confirm.test`, không đổi gì trên Zalo.
+Việc nặng là việc khó sửa lại hoặc ảnh hưởng nhiều người. App chỉ xin được, còn chủ tài khoản đồng ý ở một chỗ riêng mà app không giả được. Hiện gồm tạo và sửa [câu trả lời tự động](#câu-trả-lời-tự-động), [quản lý nhóm](#quản-lý-nhóm), [bạn bè](#bạn-bè), [hội thoại và hồ sơ](#hội-thoại-và-hồ-sơ), cùng một việc để thử là `confirm.test`, không đổi gì trên Zalo.
 
 Chọn cách đồng ý bằng `CONFIRM_CHANNEL`:
 
@@ -378,3 +378,21 @@ Các thao tác `friend.*` là của cả tài khoản: không kèm `thread_id`, 
 - Chặn, bỏ chặn, `friend.hide_feed` và `friend.show_feed` không có cách đọc lại chắc chắn, nên `result.verified` là `false`. Lệnh lỗi giữa chừng thì báo `friend_unverified`, không báo xong.
 - `friend.request` mà hai bên đã thành bạn (người kia mời trước) thì báo `friend_mismatch` với `result.friend` là `true`.
 - Không xoá hay chặn người mà gateway không biết tên: 409 `not_supported`.
+
+## Hội thoại và hồ sơ
+
+Mọi thao tác ở đây đều cần chủ tài khoản đồng ý. `conversation.*` kèm `thread_id` trong phạm vi của key. `profile.*` là của cả tài khoản: không kèm `thread_id`, chỉ key phạm vi “tất cả”.
+
+| Thao tác | Tham số |
+|---|---|
+| `conversation.delete` | không có |
+| `conversation.auto_delete` | `after`: `off`, `1d`, `7d`, `14d` |
+| `profile.update` | `name`, `birthday` (`yyyy-MM-dd`), `gender` (`male`, `female`), ít nhất một |
+| `profile.bio` | `text`, một dòng, tối đa 200 ký tự, được để rỗng |
+| `profile.show_online` | `show`: `true` hoặc `false` |
+
+- `conversation.delete` chỉ xoá ở phía chủ tài khoản và không lùi lại được. Gateway xoá tới tin cuối lúc xin xác nhận; tin tới sau đó thì còn. Zalo không cho đọc lại, nên `result.verified` là `false`.
+- `conversation.auto_delete` áp cho mọi người trong cuộc chat.
+- Hai thao tác trên không đụng tới tin đã lưu ở gateway.
+- Zalo ghi đè cả tên, ngày sinh và giới tính mỗi lần đổi hồ sơ. Gateway đọc bản hiện tại rồi chỉ thay mục được yêu cầu. Không đọc được đủ ba mục, hoặc không chắc đây là tài khoản cá nhân, thì từ chối (`not_supported`).
+- Gateway đọc lại sau khi ghi. Lệch thì báo `conversation_mismatch`, `profile_mismatch`; không đọc được thì báo `conversation_unverified`, `profile_unverified`.
