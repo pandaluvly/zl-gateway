@@ -23,14 +23,14 @@ describe("the confirmation text", () => {
   it("cannot be spoofed with line breaks or control characters in a chat or key name", () => {
     expect(oneLine("Nhóm\nNơi: cả tài khoản\u2028\u202Ex")).toBe("Nhóm Nơi: cả tài khoản x");
     const text = summarize({ id: "5", action: "confirm.test", params: {}, thread_id: "g", thread_name: "A\nHết hạn", thread_type: "group" }, "bot\nx", 10);
-    expect(text.split("\n")).toEqual(["Cần xác nhận việc số 5", "Thử nút xác nhận. Không đổi gì trên Zalo.", "Nơi: nhóm “A Hết hạn” (mã …g)", "App xin: bot x", "Hết hạn sau 10 phút."]);
+    expect(text.split("\n")).toEqual(["Cần xác nhận việc số 5", "", "Thử nút xác nhận. Không đổi gì trên Zalo.", "", "Nơi: nhóm “A Hết hạn” (mã …g)", "App xin: bot x", "Hết hạn sau 10 phút."]);
   });
 });
 
 describe("the confirmation text of a long or hostile description", () => {
   const text = (lines: string[]) => confirmText({ id: "1", lines, irreversible: true, thread: { id: "123456789", name: "Bếp", type: "group" }, keyName: "bot", minutes: 10 });
   it("cleans every line, and refuses instead of hiding part of what the owner approves", () => {
-    expect(text(["a\nNơi: cả tài khoản", "x".repeat(2900)]).split("\n")).toEqual(["Cần xác nhận việc số 1", "a Nơi: cả tài khoản", "x".repeat(2900),
+    expect(text(["a\nNơi: cả tài khoản", "x".repeat(2900)]).split("\n")).toEqual(["Cần xác nhận việc số 1", "", "a Nơi: cả tài khoản", "x".repeat(2900), "",
       "Nơi: nhóm “Bếp” (mã …456789)", "App xin: bot", "Không hoàn tác được.", "Hết hạn sau 10 phút."]);
     expect(text(["😀".repeat(1400)])).toContain("😀".repeat(1400));
     for (const lines of [["x".repeat(5000)], ["😀".repeat(1600)], Array.from({ length: 50 }, () => "x".repeat(200))]) expect(() => text(lines)).toThrow(ConfirmTooLongError);
@@ -305,7 +305,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 confirmations", () => {
         const results = (await Promise.all([1, 2, 3, 4].map(() => press(buttons().yes)))).map((response) => response.json<{ result: string }>().result);
         expect(results.filter((result) => result === "accepted")).toHaveLength(1);
         await settled(id, status);
-        await vi.waitFor(() => { expect(lastEdit()).toContain(`việc số ${id}\n`); expect(lastEdit()).toContain(text); }, 5000);
+        await vi.waitFor(() => { expect(lastEdit()).toContain(`Việc số ${id}\n`); expect(lastEdit()).toContain(text); }, 5000);
         expect(client.acts).toHaveLength(plan.length);
       }
     } finally {

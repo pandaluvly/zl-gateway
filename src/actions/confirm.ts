@@ -146,7 +146,7 @@ export class ConfirmationFlow {
   /** Bỏ nút ngay khi chủ tài khoản đồng ý, để không phải đoán là đã bấm hay chưa. Hỏng thì thôi: tin kết quả vẫn tới sau. */
   private showRunning(confirmation: Confirmation): void {
     if (!this.telegram || confirmation.message_id === null) return;
-    const shown = this.telegram.settle(confirmation.message_id, `${confirmation.summary}\n\nĐã đồng ý, đang chạy…`).catch(() => false).then(() => { this.showing.delete(confirmation.id); });
+    const shown = this.telegram.settle(confirmation.message_id, confirmation.summary, "Đã đồng ý, đang chạy…").catch(() => false).then(() => { this.showing.delete(confirmation.id); });
     this.showing.set(confirmation.id, shown);
   }
 
@@ -268,7 +268,7 @@ export class ConfirmationFlow {
           : ended.confirmation_status === "cancelled" ? "App đã rút yêu cầu, không chạy."
           : ended.outcome ?? outcomeText(ended);
         await this.showing.get(ended.id);
-        if (await this.telegram.settle(ended.message_id, `${ended.summary}\n\n${text}`)) await markSettled(this.pool, ended.id);
+        if (await this.telegram.settle(ended.message_id, ended.summary, text)) await markSettled(this.pool, ended.id);
       }
     } catch (error) {
       logger.warn("could not update the confirmation message", { code: errorCode(error) ?? null });

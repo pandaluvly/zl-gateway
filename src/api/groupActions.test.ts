@@ -148,8 +148,8 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
 
   it("creates a group, reports the new id, and never stores the link", async () => {
     const done = await go("group.create", { name: " Thử gateway ", uids: [LAN, BA] }, null);
-    expect(asked().split("\n")).toEqual(["Cần xác nhận việc số 1", "Tạo nhóm mới tên “Thử gateway”, thêm 2 người:", "- Chị Lan (mã …11)", "- Ba Nơi: cả tài khoản (mã …12)",
-      "Nơi: cả tài khoản", "App xin: bot", "Hết hạn sau 10 phút."]);
+    expect(asked().split("\n")).toEqual(["Cần xác nhận việc số 1", "", "Tạo nhóm mới tên “Thử gateway”, thêm 2 người:", "- Chị Lan (mã …11)", "- Ba Nơi: cả tài khoản (mã …12)",
+      "", "Nơi: cả tài khoản", "App xin: bot", "Hết hạn sau 10 phút."]);
     expect(done).toMatchObject({ status: "done", result: { changed: true, group_id: "900", link_enabled: true } });
     expect(client.acts).toEqual([{ name: "createGroup", groupName: "Thử gateway", members: [LAN, BA] }]);
     expect(JSON.stringify(done)).not.toContain("bi-mat");
@@ -164,7 +164,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
 
   it("renames, showing the live name and not the stored one", async () => {
     expect((await go("group.rename", { name: "Nhóm bếp mới" })).status).toBe("done");
-    expect(asked()).toContain("Tên cũ: Nhóm bếp\nTên mới: Nhóm bếp mới\nNơi: nhóm “Nhóm bếp” (mã …500)");
+    expect(asked()).toContain("Tên cũ: Nhóm bếp\nTên mới: Nhóm bếp mới\n\nNơi: nhóm “Nhóm bếp” (mã …500)");
     expect(groups["500"]!.name).toBe("Nhóm bếp mới");
     for (const name of ["a\nb", "a\u200Bb", "", "x".repeat(101)]) expect((await create("group.rename", { name })).statusCode, JSON.stringify(name)).toBe(400);
   });
@@ -202,7 +202,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
     await go("group.rename", { name: "Mới" });
     await vi.waitFor(() => { expect(String(sent.at(-1)?.body.text)).toContain("Đã làm xong."); }, 5000);
     const edits = sent.filter(({ method }) => method === "editMessageText");
-    expect(edits.map(({ body }) => String(body.text).split("\n").at(-1))).toEqual(["Đã đồng ý, đang chạy…", "Đã làm xong."]);
+    expect(edits.map(({ body }) => String(body.text).split("\n")[0])).toEqual(["Đã đồng ý, đang chạy…", "Đã làm xong."]);
     expect(edits.every(({ body }) => body.reply_markup === undefined)).toBe(true);
   });
 
