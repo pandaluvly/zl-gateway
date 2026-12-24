@@ -7,10 +7,13 @@ const names = (people: unknown): string => Array.isArray(people) && people.lengt
   ? people.map((person: { id?: unknown; name?: unknown }) => typeof person.name === "string" ? person.name : `mã …${String(person.id).slice(-6)}`).join(", ") : "không ai";
 
 export function outcomeText(action: Readonly<{ status: string; error: string | null; result: unknown }>): string {
-  const detail = (action.result ?? {}) as { verified?: unknown; done?: unknown; not_done?: unknown; group_id?: unknown };
+  const detail = (action.result ?? {}) as { verified?: unknown; done?: unknown; not_done?: unknown; group_id?: unknown; different?: unknown; requested_ok?: unknown };
   if (action.status === "done") return detail.verified === false ? "Zalo báo đã nhận. Gateway không kiểm lại được, mở Zalo xem." : "Đã làm xong.";
   if (action.status === "failed") {
     // Đã ghi mà đọc lại không khớp hay không đọc được: có kèm kết quả cũng vẫn là chưa rõ.
+    if (action.error === "group_mismatch" && detail.requested_ok === true && Array.isArray(detail.different)) {
+      return `Đã đổi đúng mục được yêu cầu, nhưng mục khác của nhóm cũng khác lúc trước (${detail.different.join(", ")}). Mở Zalo xem lại cài đặt nhóm.`;
+    }
     if (action.error === "group_mismatch" || action.error === "group_unverified") return UNKNOWN_TEXT;
     if (action.error === "refused") return "Zalo không nhận, chưa làm được.";
     if (action.error === "partial") return `${detail.group_id === undefined ? "" : "Nhóm đã được tạo, đừng tạo lại. "}Mới làm được một phần.\nĐược: ${names(detail.done)}\nChưa được: ${names(detail.not_done)}`;

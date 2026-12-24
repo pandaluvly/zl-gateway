@@ -26,6 +26,7 @@ describe("group actions", () => {
     expect(outcomeText({ status: "failed", error: "partial", result: { ...people, group_id: "900" } })).toContain("Nhóm đã được tạo, đừng tạo lại.");
     expect(oneLine(`Ba${"\u3164".repeat(9)}\u2800\uFFA0Nơi: x`)).toBe("Ba Nơi: x");
     expect(oneLine("❤️ Bếp")).toBe("❤️ Bếp");
+    expect(outcomeText({ status: "failed", error: "group_mismatch", result: { changed: true, different: ["x"], requested_ok: true } })).toContain("Đã đổi đúng mục được yêu cầu");
     expect(outcomeText({ status: "failed", error: "refused", result: people })).toContain("Zalo không nhận");
     expect(outcomeText({ status: "done", error: null, result: { changed: true, verified: false } })).toContain("không kiểm lại được");
   });
@@ -49,7 +50,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
     switch (call.name) {
       case "getGroupInfo": return { gridInfoMap: { [call.groupId]: { name: group.name, type: 1, creatorId: group.owner, adminIds: [...group.admins], memVerList: group.members.map((id) => `${id}_0`), memberIds: [], currentMems: [],
         totalMember: group.total ?? group.members.length, setting: { ...group.setting } } } };
-      case "getPendingGroupMembers": return { time: 1, users: people(group.pending) };
+      case "getPendingGroupMembers": return { time: 1, users: group.pending.length > 0 ? people(group.pending) : null };
       case "getGroupBlockedMember": return { blocked_members: people(group.blocked), has_more: 0 };
       case "getGroupLinkDetail": return { enabled: group.link, link: "https://zalo.me/g/bi-mat" };
       default: throw new Error("unexpected read");
@@ -192,7 +193,17 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
 
   it("notices when another setting changed along with the one asked for", async () => {
     client.actScript = async (action) => { await zalo(action); groups["500"]!.setting.addMemberOnly = 1; return ""; };
-    await expect(direct(quick(), "group.settings", { lock_name: true })).rejects.toMatchObject({ unknown: true, item: { error: "group_mismatch" } });
+    await expect(direct(quick(), "group.settings", { lock_name: true })).rejects.toMatchObject({ unknown: true, item: { error: "group_mismatch", result: { different: ["addMemberOnly"], requested_ok: true } } });
+    client.actScript = async () => "";
+    await expect(direct(quick(), "group.settings", { lock_polls: true })).rejects.toMatchObject({ item: { result: { different: ["lockCreatePoll"], requested_ok: false } } });
+  });
+
+  it("takes the buttons away at once, and the outcome comes last", async () => {
+    await go("group.rename", { name: "Mới" });
+    await vi.waitFor(() => { expect(String(sent.at(-1)?.body.text)).toContain("Đã làm xong."); }, 5000);
+    const edits = sent.filter(({ method }) => method === "editMessageText");
+    expect(edits.map(({ body }) => String(body.text).split("\n").at(-1))).toEqual(["Đã đồng ý, đang chạy…", "Đã làm xong."]);
+    expect(edits.every(({ body }) => body.reply_markup === undefined)).toBe(true);
   });
 
   it("adds, removes, reviews, promotes, blocks and handles the link, each checked on Zalo", async () => {
