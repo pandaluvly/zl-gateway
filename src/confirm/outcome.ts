@@ -14,7 +14,7 @@ export function outcomeText(action: Readonly<{ status: string; error: string | n
     if (action.error === "group_mismatch" && detail.requested_ok === true && Array.isArray(detail.different)) {
       return `Đã đổi đúng mục được yêu cầu, nhưng mục khác của nhóm cũng khác lúc trước (${detail.different.join(", ")}). Mở Zalo xem lại cài đặt nhóm.`;
     }
-    if (action.error === "group_mismatch" || action.error === "group_unverified") return UNKNOWN_TEXT;
+    if (/^(group|friend)_(mismatch|unverified)$/.test(action.error ?? "")) return UNKNOWN_TEXT;
     if (action.error === "refused") return "Zalo không nhận, chưa làm được.";
     if (action.error === "partial") return `${detail.group_id === undefined ? "" : "Nhóm đã được tạo, đừng tạo lại. "}Mới làm được một phần.\nĐược: ${names(detail.done)}\nChưa được: ${names(detail.not_done)}`;
     if (action.result !== null && action.result !== undefined) return "Mới làm được một phần thì lỗi. Mở Zalo xem trước khi làm lại.";

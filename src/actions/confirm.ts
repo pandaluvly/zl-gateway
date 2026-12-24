@@ -53,7 +53,7 @@ function notRun(error: unknown): { code: string; text: string } {
   if (error instanceof ActionNoRecentIncomingError) return { code: "no_recent_incoming", text: "30 ngày qua không ai nhắn trong cuộc chat này" };
   if (error instanceof ActionEveryoneRuleError) return { code: "everyone_rule_on", text: "đang có một luật khác nhắn tất cả mọi người" };
   if (error instanceof ActionAutoRepliesBusyError) return { code: "auto_replies_busy", text: "lần sửa trả lời tự động trước còn treo ở Zalo" };
-  if (error instanceof ActionEarlierWriteError) return { code: "earlier_write_pending", text: "lần đổi trước ở cùng nhóm còn treo ở Zalo" };
+  if (error instanceof ActionEarlierWriteError) return { code: "earlier_write_pending", text: "lần đổi trước ở cùng nhóm hay cùng người còn treo ở Zalo" };
   if (error instanceof ActionTargetError) return { code: "target_gone", text: "nội dung hoặc nơi nhận đã đổi sau lúc xin" };
   if (error instanceof KeyGoneError) return { code: "key_gone", text: "key xin việc này đã bị thu hồi hoặc mất quyền" };
   if (error instanceof ApiError) return { code: error.code, text: "không đọc lại được từ Zalo" };

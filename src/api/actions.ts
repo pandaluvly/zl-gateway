@@ -3,20 +3,22 @@
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import {
-  ActionAutoRepliesBusyError, ActionEveryoneRuleError,
+  ActionAutoRepliesBusyError, ActionEarlierWriteError, ActionEveryoneRuleError,
   ActionDisabledError, ActionFailedError, ActionLabelsBusyError, ActionNeedsConfirmError, ActionNoRecentIncomingError, ActionOtherLabelError, ActionRateLimitError, ActionTooManyDraftsError, ActionService, ActionStateError, ActionTargetError, ActionUnavailableError,
   type ActionStatus,
 } from "../actions/index.js";
 import { ConfirmationFlow, ConfirmLimitError, ConfirmOffError, ConfirmUndeliveredError, PRESS_TEXT } from "../actions/confirm.js";
 import { planAutoReply } from "../actions/autoReplies.js";
 import { ACTION_NAMES, isActionName, isAutoReplyAction, isLabelAction, parseParams, scopeOf, type ActionName } from "../actions/catalog.js";
-import { ALL_SCOPE_ACTIONS, GroupPlanError, isGroupAction, needsAllScope, planGroup } from "../actions/groups.js";
+import { isFriendAction, planFriend } from "../actions/friends.js";
+import { ALL_SCOPE_ACTIONS, isGroupAction, needsAllScope, planGroup } from "../actions/groups.js";
+import { PlanError } from "../actions/plan.js";
 import { ConfirmTooLongError, isHeavy } from "../actions/heavy.js";
 import { lookUpTarget, needsLookup, type StoredTarget } from "../actions/lookup.js";
 import { CONFIRM_OFF, type ConfirmSettings } from "../confirm/settings.js";
 import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
-import type { ZaloClient } from "../zalo/client.js";
+import type { ZaloClient, ZaloReadCall } from "../zalo/client.js";
 import { ApiError, notFound } from "./errors.js";
 import type { ApiKey } from "./keys.js";
 import { resolvePoll } from "./messageFile.js";
@@ -213,13 +215,14 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
         if (looked.labels?.otherLabel && p.replace !== true) throw new ApiError(409, "has_other_label", "This chat already has another label; use replace: true to move it");
         target = looked.target;
       }
-      if (isGroupAction(action)) {
+      if (isGroupAction(action) || isFriendAction(action)) {
         const ownId = zaloClient()?.getOwnId();
         if (!ownId) throw new ApiError(503, "zalo_unavailable", "Zalo session is not ready");
         try {
-          target = (await planGroup(action, p, chat?.id ?? null, { read: (call) => reads(key, call, { fresh: true }), peopleOf: service.peopleOf(key.scope.all), ownId })).target;
+          const deps = { read: (call: ZaloReadCall) => reads(key, call, { fresh: true }), peopleOf: service.peopleOf(key.scope.all), ownId };
+          target = (isGroupAction(action) ? await planGroup(action, p, chat?.id ?? null, deps) : await planFriend(action, p, deps)).target;
         } catch (error) {
-          if (error instanceof GroupPlanError) throw new ApiError(error.code === "invalid_params" ? 400 : 409, error.code, error.message);
+          if (error instanceof PlanError) throw new ApiError(error.code === "invalid_params" ? 400 : 409, error.code, error.message);
           throw error;
         }
       }
@@ -338,6 +341,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
         if (error instanceof ActionNoRecentIncomingError) throw new ApiError(409, "no_recent_incoming", error.message);
         if (error instanceof ActionEveryoneRuleError) throw new ApiError(409, "everyone_rule_on", error.message);
         if (error instanceof ActionAutoRepliesBusyError) throw new ApiError(503, "auto_replies_busy", error.message);
+        if (error instanceof ActionEarlierWriteError) throw new ApiError(503, "earlier_write_pending", error.message);
         if (error instanceof ActionLabelsBusyError) throw new ApiError(503, "labels_busy", error.message);
         if (error instanceof ActionOtherLabelError) throw new ApiError(409, "has_other_label", error.message);
         if (error instanceof ActionRateLimitError) throw new ApiError(429, "rate_limited", error.message);
