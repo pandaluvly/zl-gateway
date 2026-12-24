@@ -80,7 +80,7 @@ type Row = Record<string, unknown> & {
 };
 
 /** Thêm `target`: thứ thao tác sẽ đụng tới, do gateway tự tra (không phải lời app khai), để người bấm biết mình duyệt gì. */
-function present(row: Row): Record<string, unknown> {
+function present(row: Row, key: ApiKey): Record<string, unknown> {
   const { stored_target: stored, m_id, m_type, m_attachment, m_recalled_at, m_text, m_sender_name, m_ts, o_id, o_kind, o_text, o_sent_at, ...item } = row;
   let target: Record<string, unknown> | null = stored;
   if (m_id !== null) {
@@ -92,8 +92,15 @@ function present(row: Row): Record<string, unknown> {
   } else if (o_id !== null) {
     target = { kind: "draft", draft_kind: o_kind, text: o_text, sent_at: o_sent_at };
   }
+  // Nháp nhóm do key khác tạo có thể mang tên chat riêng: key hẹp chỉ thấy mã người.
+  if (target?.kind === "group" && !key.scope.all && item.created_by !== key.name) {
+    const result = item.result as Record<string, unknown> | null;
+    return { ...item, target: { ...target, people: unnamed(target.people) },
+      result: result && { ...result, ...(result.done ? { done: unnamed(result.done) } : {}), ...(result.not_done ? { not_done: unnamed(result.not_done) } : {}) } };
+  }
   return { ...item, target };
 }
+const unnamed = (people: unknown): unknown => Array.isArray(people) ? people.map((person: object) => ({ ...person, name: null })) : people;
 
 /** Thao tác cả tài khoản (thread rỗng), thao tác nhãn, thêm người và link nhóm chỉ hiện cho key phạm vi tất cả; thao tác của cuộc chat theo phạm vi key. */
 const visible = (key: ApiKey, params: unknown[]): string =>
@@ -148,7 +155,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
     const result = await pool.query<Row>(
       `SELECT ${COLUMNS} FROM ${FROM} WHERE a.id = $1::bigint AND ${visible(key, params)}`, params);
     if (!result.rows[0]) throw notFound();
-    return present(result.rows[0]);
+    return present(result.rows[0], key);
   };
 
   /** Tin trong cuộc chat (và cùng cuộc chat) của thao tác; không có hay đã thu hồi: 400 như nhau. */
@@ -253,7 +260,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
         params,
       );
       request.rowsReturned = result.rows.length;
-      return { data: result.rows.map(present) };
+      return { data: result.rows.map((row) => present(row, keyOf(request))) };
     },
   );
 

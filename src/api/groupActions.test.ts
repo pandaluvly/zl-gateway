@@ -252,6 +252,12 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
     const names = async (key: string) => (await create("group.remove_members", { uids: [LAN] }, key)).json<{ target: { people: { name: string }[] } }>().target.people[0]!.name;
     expect(await names(keys.narrow)).toBe("Lan");
     expect(await names(keys.bot)).toBe("Chị Lan");
+    const done = await go("group.remove_members", { uids: [LAN] });
+    expect(done.result).toMatchObject({ done: [{ id: LAN, name: "Chị Lan" }] });
+    const seen = (await call("GET", "/v1/actions", undefined, keys.narrow)).body;
+    expect(seen).toContain('"done":[{"id":"11","name":null}]');
+    expect(seen).not.toContain("Chị Lan");
+    expect((await call("GET", "/v1/actions")).body).toContain("Chị Lan");
   });
 
   it("does not say it turned someone away when they got in", async () => {
@@ -263,10 +269,11 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
   });
 
   it("builds a settings change on what was read last", async () => {
-    let changed = false;
+    let looks = 0;
     client.read = async (what) => {
       const answer = await read(what);
-      if (what.name === "getGroupBlockedMember" && !changed) { changed = true; groups["500"]!.setting.lockSendMsg = 1; }
+      // Lần thứ hai là lúc chạy: chủ nhóm đổi mục khác trên điện thoại đúng lúc đó.
+      if (what.name === "getGroupBlockedMember" && (looks += 1) === 2) groups["500"]!.setting.lockSendMsg = 1;
       return answer;
     };
     expect((await go("group.settings", { lock_name: true })).status).toBe("done");
