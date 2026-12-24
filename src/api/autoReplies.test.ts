@@ -108,8 +108,8 @@ describe.skipIf(!testDatabaseUrl)("API v1 auto-reply actions", () => {
     const item = await drafted("auto_reply.create", base);
     expect(item.target).toMatchObject({ kind: "auto_reply", before: null, after: { enabled: false, from: "08:00", to: "17:30", audience: "strangers" } });
     const done = await approve(item.id);
-    expect(asked().split("\n")).toEqual(["Cần xác nhận việc số 1", "Tạo câu trả lời tự động. Luật mới đang TẮT, chưa nhắn ai.", "Giờ: 08:00 – 17:30 mỗi ngày", "Nhắn cho: người lạ, chưa kết bạn",
-      "Nội dung:", "> Dạ em nhận tin rồi ạ.", "> Em trả lời sau nhé.", "Nơi: cả tài khoản", "App xin: bot", "Hết hạn sau 10 phút."]);
+    expect(asked().split("\n")).toEqual(["Cần xác nhận việc số 1", "", "Tạo câu trả lời tự động. Luật mới đang TẮT, chưa nhắn ai.", "Giờ: 08:00 – 17:30 mỗi ngày", "Nhắn cho: người lạ, chưa kết bạn",
+      "Nội dung:", "> Dạ em nhận tin rồi ạ.", "> Em trả lời sau nhé.", "", "Nơi: cả tài khoản", "App xin: bot", "Hết hạn sau 10 phút."]);
     expect(done).toMatchObject({ status: "done", result: { changed: true, rule_id: 902 } });
     expect(client.acts).toHaveLength(1);
     expect(rules.at(-1)).toMatchObject({ enable: false, content: base.text, scope: 1, uids: [] });

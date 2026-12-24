@@ -53,7 +53,9 @@ export function confirmText(input: Readonly<{ id: string; lines: readonly string
   const place = thread === null ? "cả tài khoản" : `${thread.type === "group" ? "nhóm" : "chat với"} “${oneLine(thread.name ?? "không tên")}” (mã …${oneLine(thread.id).slice(-6)})`;
   return [
     `Cần xác nhận việc số ${input.id}`,
+    "",
     ...lines,
+    "",
     `Nơi: ${place}`,
     `App xin: ${oneLine(input.keyName)}`,
     ...(input.irreversible ? ["Không hoàn tác được."] : []),

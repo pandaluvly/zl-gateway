@@ -1,6 +1,7 @@
 // Kênh xác nhận Telegram: gửi tin có hai nút, đổi tin thành kết quả, và (chế độ poll) đọc lượt bấm. Không quyết định gì:
 // ai được bấm, còn hạn không, chạy hay không đều ở src/actions/confirm.ts.
 // URL chứa token và nút chứa mã dùng một lần: không log URL, không log body, không log message của lỗi fetch.
+import { formatRequest, formatStatus } from "./format.js";
 import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
 import type { TelegramConfirmSettings } from "./settings.js";
@@ -28,19 +29,19 @@ export class TelegramConfirmChannel {
   constructor(private readonly settings: TelegramConfirmSettings, private readonly request: typeof fetch = fetch) {}
 
   /** Trả mã tin. Không thử lại: hỏng thì thao tác về nháp, app xin lại. */
-  async ask(text: string, nonce: string): Promise<number> {
+  async ask(summary: string, nonce: string): Promise<number> {
     const result = record(await this.call("sendMessage", {
-      chat_id: this.settings.chatId, text,
+      chat_id: this.settings.chatId, ...formatRequest(summary),
       reply_markup: { inline_keyboard: [[{ text: "Đồng ý", callback_data: buttonData(nonce, true) }, { text: "Bỏ", callback_data: buttonData(nonce, false) }]] },
     }));
     if (typeof result?.message_id !== "number") throw new TelegramConfirmError("sendMessage", null);
     return result.message_id;
   }
 
-  /** Đổi tin thành kết quả; bỏ luôn hai nút. False: hỏng tạm thời, gọi lại sau. Telegram từ chối hẳn (tin đã xoá, đã đúng nội dung) thì coi như xong. */
-  async settle(messageId: string, text: string): Promise<boolean> {
+  /** Đổi tin thành trạng thái hay kết quả; bỏ luôn hai nút. False: hỏng tạm thời, gọi lại sau. Telegram từ chối hẳn (tin đã xoá, đã đúng nội dung) thì coi như xong. */
+  async settle(messageId: string, summary: string, status: string): Promise<boolean> {
     try {
-      await this.call("editMessageText", { chat_id: this.settings.chatId, message_id: Number(messageId), text });
+      await this.call("editMessageText", { chat_id: this.settings.chatId, message_id: Number(messageId), ...formatStatus(summary, status) });
       return true;
     } catch (error) {
       return error instanceof TelegramConfirmError && error.status === 400;
