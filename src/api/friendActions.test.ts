@@ -235,6 +235,10 @@ describe.skipIf(!testDatabaseUrl)("API v1 friend actions", () => {
     expect(failed).toMatchObject({ status: "failed", error: "friend_mismatch", result: { friend: true } });
     expect(outcomeText(failed)).toContain("Hai bên đã thành bạn");
     zaloState.friends = [LAN];
+    // Mã 222 mà không thấy thành bạn, cũng không thấy lời mời.
+    client.actScript = async () => { throw Object.assign(new Error("already asked"), { code: 222 }); };
+    const unclear = await direct("friend.request", { uid: BA, text: "x" }).catch((error: { item: Item }) => error.item) as Item;
+    expect(outcomeText(unclear)).toContain("Chưa rõ kết quả");
     client.actScript = async () => { throw Object.assign(new Error("blocked you"), { code: 215 }); };
     await expect(direct("friend.request", { uid: BA, text: "x" })).rejects.toMatchObject({ unknown: false, item: { error: "zalo_215" } });
   });
