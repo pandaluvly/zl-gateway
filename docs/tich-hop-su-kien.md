@@ -247,7 +247,7 @@ Luật chạy:
 
 ## Việc nặng: chủ tài khoản phải đồng ý
 
-Việc nặng là việc khó sửa lại hoặc ảnh hưởng nhiều người. App chỉ xin được, còn chủ tài khoản đồng ý ở một chỗ riêng mà app không giả được. Hiện gồm tạo và sửa [câu trả lời tự động](#câu-trả-lời-tự-động), [quản lý nhóm](#quản-lý-nhóm), cùng một việc để thử là `confirm.test`, không đổi gì trên Zalo.
+Việc nặng là việc khó sửa lại hoặc ảnh hưởng nhiều người. App chỉ xin được, còn chủ tài khoản đồng ý ở một chỗ riêng mà app không giả được. Hiện gồm tạo và sửa [câu trả lời tự động](#câu-trả-lời-tự-động), [quản lý nhóm](#quản-lý-nhóm), [bạn bè](#bạn-bè), cùng một việc để thử là `confirm.test`, không đổi gì trên Zalo.
 
 Chọn cách đồng ý bằng `CONFIRM_CHANNEL`:
 
@@ -347,7 +347,7 @@ Mọi thao tác `group.*` là việc nặng: cần key có quyền `manage`, và
 | `group.disperse`, `group.upgrade_community` | không có; không lùi lại được |
 
 - Mỗi lần tối đa 10 người. Người được thêm hay mời phải là người gateway đã biết. Tạo nhóm, thêm người, mời người và bật tắt link chỉ dành cho key phạm vi “tất cả”.
-- Gateway đọc nhóm từ Zalo lúc tạo nháp và đọc lại ngay trước khi chạy. Tên nhóm, vai trò của chủ tài khoản hay người trong yêu cầu đã đổi thì không chạy, báo `target_gone`.
+- Gateway đọc nhóm từ Zalo lúc tạo nháp, lúc gửi tin xác nhận và ngay trước khi chạy. Tên nhóm, vai trò của chủ tài khoản hay người trong yêu cầu đã đổi thì không chạy, báo `target_gone`.
 - Sau khi ghi, gateway đọc lại để so. Lệch hay không đọc được thì báo chưa rõ kết quả (`group_mismatch`, `group_unverified`), không tự làm lại. Với `group.settings`, `result.different` ghi mục nào lệch.
 - Zalo chỉ nhận một số người thì thao tác là `failed` với mã `partial`. `result.done` và `result.not_done` ghi từng người.
 - `group.invite` không có cách đọc lại. Chạy xong thì `result.verified` là `false`.
@@ -355,3 +355,24 @@ Mọi thao tác `group.*` là việc nặng: cần key có quyền `manage`, và
 - Giao chủ nhóm, giải tán và lên cộng đồng chỉ chủ nhóm làm được. Chủ nhóm muốn rời thì phải giao chủ trước, bằng một lần xác nhận riêng. Rời hay giải tán nhóm không xoá tin đã lưu ở gateway.
 - Link mời không nằm trong tin xác nhận hay kết quả. Đọc nó bằng `GET /v1/threads/<id>/link`.
 - Một lần đổi còn treo ở Zalo thì mọi việc nặng khác trên cùng nhóm phải đợi, báo `earlier_write_pending`. Nếu báo mãi thì xem nhóm trong app Zalo trước rồi mới khởi động lại gateway.
+
+## Bạn bè
+
+Các thao tác `friend.*` là của cả tài khoản: không kèm `thread_id`, chỉ key phạm vi “tất cả”. Mọi việc đều cần chủ tài khoản đồng ý, trừ biệt danh, vì chỉ chủ tài khoản thấy biệt danh.
+
+| Thao tác | Tham số | Cần đồng ý |
+|---|---|---|
+| `friend.request` | `uid`, `text` (tối đa 150 ký tự) | có |
+| `friend.cancel_request` | `uid` | có |
+| `friend.accept`, `friend.reject` | `uid` | có |
+| `friend.remove` | `uid` | có |
+| `friend.block`, `friend.unblock` | `uid` | có |
+| `friend.hide_feed`, `friend.show_feed` | `uid` | có |
+| `friend.set_alias` | `uid`, `alias` | không |
+| `friend.remove_alias` | `uid` | không |
+
+- `uid` phải là người gateway đã biết. Gateway không tìm người theo số điện thoại. Riêng nhận và từ chối thì `uid` là người đang gửi lời mời, xem ở `GET /v1/friends/received-requests`.
+- Người kia đã gửi lời mời trước thì `friend.request` báo 409 `not_allowed`: dùng `friend.accept`.
+- Từ chối lời mời và xoá bạn không lùi lại được. Muốn làm bạn lại thì một bên phải mời lại.
+- Gateway đọc lại từ Zalo sau khi ghi. Lệch hay không đọc được thì báo chưa rõ kết quả (`friend_mismatch`, `friend_unverified`).
+- `friend.hide_feed`, `friend.show_feed` không có cách đọc lại, nên `result.verified` là `false`. Chặn và bỏ chặn cũng vậy khi Zalo không trả trạng thái chặn.

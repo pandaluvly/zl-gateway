@@ -2,6 +2,7 @@
 // Không dựa vào is_requested, is_requesting của Zalo vì chưa rõ bên nào mời: lời mời đọc từ hai danh sách đã gửi và đã nhận.
 import { PlanError, record, settle, type Checked, type CheckedPlan, type PeopleOf, type PlanRead } from "./plan.js";
 import { oneLine } from "./text.js";
+import { parseReceived } from "../zalo/friendRequests.js";
 
 export const HEAVY_FRIEND_ACTIONS = ["friend.request", "friend.cancel_request", "friend.accept", "friend.reject", "friend.remove", "friend.block", "friend.unblock", "friend.hide_feed", "friend.show_feed"] as const;
 export type HeavyFriendActionName = (typeof HEAVY_FRIEND_ACTIONS)[number];
@@ -28,20 +29,6 @@ async function readSent(read: PlanRead): Promise<Names | null> {
   const sent = await read({ name: "getSentFriendRequest" });
   if (sent === null || typeof sent !== "object" || Array.isArray(sent)) return null;
   return new Map(Object.entries(sent).map(([uid, item]) => [uid, nameIn(record(item))]));
-}
-
-const RECEIVED = 2;
-export type ReceivedRequest = { uid: string; display_name: string | null; zalo_name: string | null; message: string | null; sent_at: string | null };
-/** Lời mời đang chờ chủ tài khoản. Bỏ gợi ý kết bạn, và bỏ số điện thoại, ngày sinh mà Zalo trả kèm. null: hình dạng lạ. */
-export function parseReceived(value: unknown): ReceivedRequest[] | null {
-  const { recommItems } = record(value);
-  if (!Array.isArray(recommItems)) return null;
-  const text = (item: unknown): string | null => typeof item === "string" && item !== "" ? item : null;
-  return recommItems.map((item) => record(record(item).dataInfo)).filter((info) => info.recommType === RECEIVED && /^\d+$/.test(String(info.userId))).map((info) => {
-    const at = Number(info.recommTime);
-    return { uid: String(info.userId), display_name: text(info.displayName), zalo_name: text(info.zaloName), message: text(record(info.recommInfo).message),
-      sent_at: Number.isFinite(at) && at > 1e12 && at < 8.64e15 ? new Date(at).toISOString() : null };
-  });
 }
 
 async function readReceived(read: PlanRead): Promise<Names | null> {

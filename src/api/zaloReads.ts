@@ -5,10 +5,10 @@
 // (bạn bè, cài đặt hội thoại) chỉ cho key phạm vi "tất cả" (không thì 403). Không log nội dung trả về.
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
-import { parseReceived } from "../actions/friends.js";
 import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
 import type { ZaloReadCall, ZaloThreadKind } from "../zalo/client.js";
+import { parseReceived } from "../zalo/friendRequests.js";
 import { ApiError, notFound } from "./errors.js";
 import type { ApiKey } from "./keys.js";
 import { resolvePoll } from "./messageFile.js";

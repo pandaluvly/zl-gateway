@@ -88,6 +88,7 @@ export class ConfirmationFlow {
     // Biết chắc không chạy được thì đừng làm phiền chủ tài khoản. Lúc chạy kiểm lại đủ.
     if (readSendMode() !== "approve") throw new ActionDisabledError();
     if (!this.zaloClient()) throw new ActionUnavailableError();
+    await this.service.refreshTarget(id, (call) => this.reads(key, call, { fresh: true }), key.scope.all);
     const found = await this.pool.query<ActionItem & { target: unknown; thread_name: string | null; thread_type: string | null }>(
       `SELECT a.id::text AS id, a.action, a.params, a.target, a.thread_id, t.name AS thread_name, t.type AS thread_type FROM zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id WHERE a.id = $1`, [id]);
     const item = found.rows[0];
