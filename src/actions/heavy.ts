@@ -1,6 +1,6 @@
 // Việc nặng: chỉ chạy sau khi chủ tài khoản đồng ý ở kênh riêng (spec 2026-12-23 xác nhận việc nặng).
 // Thêm loại nặng là thêm một dòng ở đây; thiếu câu mô tả thì không biên dịch được.
-import { describeGroup, GROUP_ACTIONS, type GroupActionName, type GroupTarget } from "./groups.js";
+import { describeGroup, GROUP_ACTIONS, IRREVERSIBLE_GROUP_ACTIONS, type GroupActionName, type GroupTarget } from "./groups.js";
 import { oneLine } from "./text.js";
 import { describeAutoReply, type AutoReplyTarget } from "./autoReplies.js";
 import type { ActionName } from "./catalog.js";
@@ -14,7 +14,7 @@ type Heavy = Readonly<{
 
 const autoReply: Heavy = { describe: (_params, target) => describeAutoReply(target as AutoReplyTarget), irreversible: false };
 
-const group = (action: GroupActionName): Heavy => ({ describe: (params, target) => describeGroup(action, params, target as GroupTarget), irreversible: false });
+const group = (action: GroupActionName): Heavy => ({ describe: (params, target) => describeGroup(action, params, target as GroupTarget), irreversible: IRREVERSIBLE_GROUP_ACTIONS.has(action) });
 
 const HEAVY: Readonly<Record<HeavyActionName, Heavy>> = {
   "confirm.test": { describe: () => ["Thử nút xác nhận. Không đổi gì trên Zalo."], irreversible: false },

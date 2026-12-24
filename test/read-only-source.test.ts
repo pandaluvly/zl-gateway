@@ -25,9 +25,10 @@ const ACTION_MEMBERS = new Set(["createPoll", "votePoll", "lockPoll", "addPollOp
   "createNote", "editNote", "addReaction", "undo", "deleteMessage", "setPinnedConversations", "setMute", "updateArchivedChatList", "addUnreadMark",
   "removeUnreadMark", "addQuickMessage", "updateQuickMessage", "removeQuickMessage", "updateLabels",
   "createAutoReply", "updateAutoReply", "deleteAutoReply",
-  // Việc nặng với nhóm (spec 2026-12-24 B4 §3). Rời, giải tán, giao chủ nhóm chưa mở.
+  // Việc nặng với nhóm (spec 2026-12-24 B4 §3, §4).
   "createGroup", "changeGroupName", "updateGroupSettings", "addUserToGroup", "removeUserFromGroup", "inviteUserToGroups", "reviewPendingMemberRequest",
-  "addGroupDeputy", "removeGroupDeputy", "addGroupBlockedMember", "removeGroupBlockedMember", "enableGroupLink", "disableGroupLink"]);
+  "addGroupDeputy", "removeGroupDeputy", "addGroupBlockedMember", "removeGroupBlockedMember", "enableGroupLink", "disableGroupLink",
+  "changeGroupOwner", "leaveGroup", "disperseGroup", "upgradeGroupToCommunity"]);
 const ACTIONS = "src/actions/index.ts";
 const ACTIONS_API = "src/api/actions.ts";
 const ACT_CALL = /\.act\s*\(/g;
@@ -192,7 +193,7 @@ describe("read-only Zalo boundary", () => {
   it("allows action members only inside RealZaloClient.act", () => {
     expect(violations(CLIENT, "class RealZaloClient { async act() { return this.api.createPoll(a, b); } }")).toEqual([]);
     expect(violations(CLIENT, "class RealZaloClient { async read() { return this.api.undo(a, b, c); } }")).not.toEqual([]);
-    expect(violations(CLIENT, "class RealZaloClient { async act() { return this.api.leaveGroup(a); } }")).not.toEqual([]);
+    expect(violations(CLIENT, "class RealZaloClient { async act() { return this.api.removeFriend(a); } }")).not.toEqual([]);
     expect(violations("src/actions/index.ts", "class RealZaloClient { async act() { return this.api.addReaction(a, b); } }")).not.toEqual([]);
   });
 

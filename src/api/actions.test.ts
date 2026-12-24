@@ -140,7 +140,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 actions", () => {
       { action: "conversation.pin" },
       { action: "quick_message.add", thread_id: "g-bep", params: { keyword: "chao", text: "x" } },
       { action: "message.undo", thread_id: "g-bep", params: { outbox_id: "1" } },
-      { action: "group.leave", thread_id: "g-bep" },
+      { action: "account.logout", thread_id: "g-bep" },
     ]) {
       const response = await create(body);
       expect(response.statusCode, JSON.stringify(body)).toBe(400);

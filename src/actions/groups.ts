@@ -1,4 +1,4 @@
-// Quản lý nhóm, phần sửa lại được (spec 2026-12-24 B4 §3). Mọi việc ở đây là việc nặng: chủ tài khoản đồng ý rồi mới chạy.
+// Quản lý nhóm (spec 2026-12-24 B4 §3 và §4). Mọi việc ở đây là việc nặng: chủ tài khoản đồng ý rồi mới chạy.
 // Đọc nhóm từ Zalo lúc tạo nháp và ngay trước khi chạy; sau khi ghi thì đọc lại để so. Hình dạng lạ hay thiếu thì không ghi.
 import { isCompleteMemberList, listedMemberUids } from "../listener/groupMembers.js";
 import type { ZaloActionCall, ZaloReadCall } from "../zalo/client.js";
@@ -6,8 +6,11 @@ import type { GroupInfo } from "../zalo/zcaTypes.js";
 import { oneLine } from "./text.js";
 
 export const GROUP_ACTIONS = ["group.create", "group.rename", "group.settings", "group.add_members", "group.invite", "group.remove_members", "group.review_pending",
-  "group.add_deputies", "group.remove_deputies", "group.block_members", "group.unblock_members", "group.enable_link", "group.disable_link"] as const;
+  "group.add_deputies", "group.remove_deputies", "group.block_members", "group.unblock_members", "group.enable_link", "group.disable_link",
+  "group.transfer_owner", "group.leave", "group.disperse", "group.upgrade_community"] as const;
 export type GroupActionName = (typeof GROUP_ACTIONS)[number];
+/** Không tự lùi lại được: tin xác nhận ghi rõ. */
+export const IRREVERSIBLE_GROUP_ACTIONS: ReadonlySet<GroupActionName> = new Set<GroupActionName>(["group.transfer_owner", "group.leave", "group.disperse", "group.upgrade_community"]);
 export const isGroupAction = (action: string): action is GroupActionName => (GROUP_ACTIONS as readonly string[]).includes(action);
 /** Chỉ key thấy tất cả: việc nhận mã người ngoài cuộc chat (key hẹp không được dò tên họ), và link mời (như route đọc link). */
 export const ALL_SCOPE_ACTIONS: readonly GroupActionName[] = ["group.create", "group.add_members", "group.invite", "group.enable_link", "group.disable_link"];
@@ -29,7 +32,7 @@ const RESET = ["bannFeature", "dirtyMedia", "banDuration"] as const;
 type Role = "owner" | "deputy" | "member";
 type Person = { id: string; name: string | null; role: Role | null };
 /** Lưu ở `target`: nhóm và người như Zalo đang ghi. `changes` là giá trị cũ → mới của tên, cài đặt, link. */
-export type GroupTarget = { kind: "group"; name: string | null; role: Role | null; people: Person[]; changes: { field: string; before: string | boolean; after: string | boolean }[] };
+export type GroupTarget = { kind: "group"; name: string | null; role: Role | null; member_count?: number | null; people: Person[]; changes: { field: string; before: string | boolean; after: string | boolean }[] };
 export type GroupResult = { changed: boolean; verified?: boolean; group_id?: string; link_enabled?: boolean; different?: string[]; requested_ok?: boolean; done?: { id: string; name: string | null }[]; not_done?: { id: string; name: string | null }[] };
 export type GroupCheck = Readonly<{ error: "partial" | "refused" | "group_mismatch" | "group_unverified" | null; result: GroupResult }>;
 export type GroupPlan = Readonly<{ target: GroupTarget; call: ZaloActionCall | null; writeKey: string; check: (response: unknown) => Promise<GroupCheck> }>;
@@ -43,7 +46,7 @@ export class GroupPlanError extends Error {
   constructor(readonly code: "invalid_params" | "not_allowed" | "not_supported" | "nothing_to_do", message: string) { super(message); }
 }
 
-type Group = Readonly<{ name: string; ownerId: string; deputies: ReadonlySet<string>; members: ReadonlySet<string>; complete: boolean; community: boolean; settings: Readonly<Record<string, unknown>> }>;
+type Group = Readonly<{ name: string; ownerId: string; deputies: ReadonlySet<string>; members: ReadonlySet<string>; complete: boolean; total: number | null; community: boolean; settings: Readonly<Record<string, unknown>> }>;
 
 const record = (value: unknown): Record<string, unknown> => value !== null && typeof value === "object" ? value as Record<string, unknown> : {};
 
@@ -51,7 +54,7 @@ export function parseGroup(value: unknown, groupId: string): Group | null {
   const info = record(record(value).gridInfoMap)[groupId] as (GroupInfo & Record<string, unknown>) | undefined;
   if (!info || typeof info !== "object" || typeof info.name !== "string" || !info.creatorId || !Array.isArray(info.adminIds)) return null;
   return { name: info.name, ownerId: String(info.creatorId), deputies: new Set(info.adminIds.map(String).filter((id) => id !== String(info.creatorId))),
-    members: listedMemberUids(info), complete: isCompleteMemberList(info), community: Number(info.type) === 2, settings: record(info.setting) };
+    members: listedMemberUids(info), complete: isCompleteMemberList(info), total: typeof info.totalMember === "number" ? info.totalMember : null, community: Number(info.type) === 2, settings: record(info.setting) };
 }
 
 const readGroup = async (read: GroupRead, groupId: string): Promise<Group | null> => parseGroup(await read({ name: "getGroupInfo", groupId }), groupId);
@@ -90,6 +93,13 @@ const readLink = async (read: GroupRead, groupId: string): Promise<boolean | nul
   return enabled === 1 ? true : enabled === 0 ? false : null;
 };
 
+/** Tài khoản còn nhóm này không, theo danh sách mọi nhóm. null: không đọc được. Danh sách rỗng cũng coi là không đọc được, để câu trả lời hỏng không thành "đã rời". */
+const readStillIn = async (read: GroupRead, groupId: string): Promise<boolean | null> => {
+  const { gridVerMap } = record(await read({ name: "getAllGroups" }));
+  if (gridVerMap === null || typeof gridVerMap !== "object" || Array.isArray(gridVerMap) || Object.keys(gridVerMap).length === 0) return null;
+  return Object.hasOwn(gridVerMap, groupId);
+};
+
 /** Người Zalo nói thẳng là không làm cho. Chỉ dùng để giải thích; đã làm hay chưa thì đọc lại mới biết. */
 function refusedIn(response: unknown): Set<string> {
   const { errorMembers } = record(response);
@@ -108,7 +118,7 @@ const UNVERIFIED: GroupCheck = { error: "group_unverified", result: { changed: t
  */
 export async function planGroup(action: GroupActionName, params: Record<string, unknown>, groupId: string | null, deps: Readonly<{ read: GroupRead; peopleOf: PeopleOf; ownId: string; running?: boolean; recheckMs?: number }>): Promise<GroupPlan> {
   const { read, ownId, running = false, recheckMs = 5_000 } = deps;
-  const uids = action === "group.invite" ? [params.uid as string] : (params.uids as string[] | undefined) ?? [];
+  const uids = action === "group.invite" || action === "group.transfer_owner" ? [params.uid as string] : (params.uids as string[] | undefined) ?? [];
   if (uids.includes(ownId)) throw new GroupPlanError("invalid_params", "uids must not include the account owner");
   const known = uids.length > 0 ? await deps.peopleOf(uids) : new Map<string, string | null>();
   const nameOf = (uid: string, live?: ReadonlyMap<string, string | null>): string | null => {
@@ -197,6 +207,14 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
   const refuseOwner = (): void => { if (uids.includes(group.ownerId)) throw new GroupPlanError("not_allowed", "The group owner cannot be removed, blocked or made a deputy"); };
   const refuseUnsure = (): void => { if (!group.complete) throw new GroupPlanError("not_supported", "Zalo did not return the full member list of this group"); };
 
+  const requireOwner = (): void => { if (role !== "owner") throw new GroupPlanError("not_allowed", "Only the group owner can do this"); };
+  /** Rời và giải tán: xong là khi nhóm không còn trong danh sách nhóm của tài khoản. */
+  const goneCheck = async (): Promise<GroupCheck> => {
+    const still = await settle(() => readStillIn(read, groupId), (state) => !state);
+    return still === null ? UNVERIFIED : { error: still ? "group_mismatch" : null, result: { changed: true } };
+  };
+  const wholeTarget = (people: Person[] = []): GroupTarget => ({ ...targetOf(people), member_count: group.total });
+
   switch (action) {
     case "group.rename": {
       const name = params.name as string;
@@ -224,6 +242,8 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
       for (const name of wanted) settings[GROUP_SETTINGS[name]] = params[name] === true;
       // So mọi mục Zalo trả, kể cả mục không gửi: đổi nhầm mục khác cũng phải thấy.
       const expected: Record<string, unknown> = { ...before, ...Object.fromEntries(Object.entries(settings).map(([field, on]) => [field, on ? 1 : 0])) };
+      // Zalo tự đổi addMemberOnly theo mục duyệt người vào (thử thật 24/12/2026: đổi mục khác thì nó đứng yên).
+      if (params.approve_members !== undefined) delete expected.addMemberOnly;
       const differentIn = (state: Group): string[] => Object.keys(expected).filter((field) => state.settings[field] !== expected[field]);
       const matches = (state: Group): boolean => differentIn(state).length === 0;
       return { target: targetOf([], changes), call: same.length === changes.length ? null : { name: "updateGroupSettings", groupId, settings }, writeKey,
@@ -318,6 +338,34 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
           return after === null ? UNVERIFIED : { error: after === enable ? null : "group_mismatch", result: { changed: true } };
         } };
     }
+    case "group.transfer_owner": {
+      const [uid] = uids as [string];
+      // Đang chạy mà người này đã là chủ: không còn gì để làm.
+      const already = running && group.ownerId === uid;
+      if (!already) {
+        requireOwner();
+        requireMembers();
+      }
+      return { target: wholeTarget([person()(uid)]), call: already ? null : { name: "changeGroupOwner", groupId, userId: uid }, writeKey,
+        check: async () => {
+          const now = await settle(look, (state) => state.ownerId === uid);
+          return now === null ? UNVERIFIED : { error: now.ownerId === uid ? null : "group_mismatch", result: { changed: true } };
+        } };
+    }
+    case "group.leave":
+      if (role === "owner") throw new GroupPlanError("not_allowed", "The owner must hand the group to someone else before leaving");
+      return { target: wholeTarget(), call: { name: "leaveGroup", groupId, silent: params.silent === true }, writeKey, check: goneCheck };
+    case "group.disperse":
+      requireOwner();
+      return { target: wholeTarget(), call: { name: "disperseGroup", groupId }, writeKey, check: goneCheck };
+    case "group.upgrade_community":
+      requireOwner();
+      if (!running && group.community) throw new GroupPlanError("nothing_to_do", "This group is already a community");
+      return { target: wholeTarget(), call: group.community ? null : { name: "upgradeGroupToCommunity", groupId }, writeKey,
+        check: async () => {
+          const now = await settle(look, (state) => state.community);
+          return now === null ? UNVERIFIED : { error: now.community ? null : "group_mismatch", result: { changed: true } };
+        } };
   }
 }
 
@@ -340,6 +388,8 @@ const ROLE_TEXT = { owner: ", chủ nhóm", deputy: ", phó nhóm", member: "" }
 export function describeGroup(action: GroupActionName, params: Record<string, unknown>, target: GroupTarget): string[] {
   const people = target.people.map(({ id, name, role }) => `- ${name ?? "không rõ tên"} (mã …${id.slice(-6)}${role ? ROLE_TEXT[role] : ""})`);
   const [change] = target.changes;
+  const size = typeof target.member_count === "number" ? `${target.member_count} thành viên` : "không rõ số thành viên";
+  const kept = "Tin đã lưu ở gateway vẫn còn.";
   switch (action) {
     case "group.create": return [`Tạo nhóm mới tên “${String(change?.after)}”, thêm ${people.length} người:`, ...people];
     case "group.rename": return ["Đổi tên nhóm, cả nhóm đều thấy.", `Tên cũ: ${String(change?.before)}`, `Tên mới: ${String(change?.after)}`];
@@ -354,6 +404,10 @@ export function describeGroup(action: GroupActionName, params: Record<string, un
     case "group.block_members": return ["CHẶN khỏi nhóm, có thể bị xoá khỏi nhóm luôn:", ...people];
     case "group.unblock_members": return ["Bỏ chặn, họ vào lại nhóm được:", ...people];
     case "group.enable_link": return ["BẬT link mời của nhóm. Ai có link đều xin vào được."];
+    case "group.transfer_owner": return ["GIAO CHỦ NHÓM. Tài khoản này không còn là chủ nhóm.", "Chủ mới:", ...people, `Nhóm có ${size}. Chỉ chủ mới trả lại được.`];
+    case "group.leave": return ["RỜI NHÓM.", `Nhóm có ${size}. Muốn vào lại thì phải có người thêm hay có link.`, params.silent === true ? "Rời im lặng, không báo cả nhóm." : "Cả nhóm sẽ thấy thông báo rời nhóm.", kept];
+    case "group.disperse": return ["GIẢI TÁN NHÓM. Mọi người đều mất nhóm này.", `Nhóm có ${size}.`, kept];
+    case "group.upgrade_community": return ["NÂNG NHÓM THÀNH CỘNG ĐỒNG. Không đổi lại thành nhóm thường được.", `Nhóm có ${size}.`];
     case "group.disable_link": return ["Tắt link mời của nhóm. Link đang có ngừng dùng được."];
   }
 }

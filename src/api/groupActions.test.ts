@@ -14,7 +14,7 @@ const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 const OWNER = "777";
 const ME = "1", LAN = "11", BA = "12", TU = "13", HOA = "14", STRANGER = "99";
 type Item = { id: string; status: string; error: string | null; result: Record<string, unknown> | null; target: Record<string, unknown> };
-type Group = { name: string; owner: string; admins: string[]; members: string[]; pending: string[]; blocked: string[]; link: number; setting: Record<string, number>; total?: number };
+type Group = { name: string; owner: string; admins: string[]; members: string[]; pending: string[]; blocked: string[]; link: number; setting: Record<string, number>; total?: number; community?: boolean };
 const SETTING = { blockName: 0, signAdminMsg: 1, addMemberOnly: 0, setTopicOnly: 1, enableMsgHistory: 0, joinAppr: 0, lockCreatePost: 0, lockCreatePoll: 0, lockSendMsg: 0, lockViewMember: 0, bannFeature: 0, dirtyMedia: 0, banDuration: 0 };
 
 describe("group actions", () => {
@@ -43,12 +43,13 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
   const query = (sql: string, params?: unknown[]) => database.pool.query(sql, params);
 
   const read = async (call: ZaloReadCall): Promise<unknown> => {
+    if (call.name === "getAllGroups") return { version: "1", gridVerMap: Object.fromEntries(Object.keys(groups).map((id) => [id, "1"])) };
     if (!("groupId" in call)) throw new Error("unexpected read");
     const group = groups[call.groupId];
     if (!group) return { gridInfoMap: {} };
     const people = (ids: string[]) => ids.map((id) => ({ id, uid: id, dName: `Zalo ${id}`, dpn: `Zalo ${id}` }));
     switch (call.name) {
-      case "getGroupInfo": return { gridInfoMap: { [call.groupId]: { name: group.name, type: 1, creatorId: group.owner, adminIds: [...group.admins], memVerList: group.members.map((id) => `${id}_0`), memberIds: [], currentMems: [],
+      case "getGroupInfo": return { gridInfoMap: { [call.groupId]: { name: group.name, type: group.community ? 2 : 1, creatorId: group.owner, adminIds: [...group.admins], memVerList: group.members.map((id) => `${id}_0`), memberIds: [], currentMems: [],
         totalMember: group.total ?? group.members.length, setting: { ...group.setting } } } };
       case "getPendingGroupMembers": return { time: 1, users: group.pending.length > 0 ? people(group.pending) : null };
       case "getGroupBlockedMember": return { blocked_members: people(group.blocked), has_more: 0 };
@@ -68,7 +69,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
     const without = (from: string[], ids: readonly string[]) => from.filter((id) => !ids.includes(id));
     switch (call.name) {
       case "changeGroupName": group.name = call.groupName; return { status: 0 };
-      case "updateGroupSettings": for (const [field, on] of Object.entries(call.settings)) group.setting[field] = on ? 1 : 0; return "";
+      case "updateGroupSettings": if (call.settings.joinAppr !== (group.setting.joinAppr === 1)) group.setting.addMemberOnly = call.settings.joinAppr ? 1 : 0; for (const [field, on] of Object.entries(call.settings)) group.setting[field] = on ? 1 : 0; return "";
       case "addUserToGroup": group.members.push(...without([...call.members], refuses)); return { errorMembers: refuses };
       case "removeUserFromGroup": group.members = without(group.members, without([...call.members], refuses)); return { errorMembers: refuses };
       case "inviteUserToGroup": return { grid_message_map: { [call.groupId]: { error_code: refuses.length > 0 ? 240 : 0 } } };
@@ -79,6 +80,10 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
       case "removeGroupBlockedMember": group.blocked = without(group.blocked, call.members); return "";
       case "enableGroupLink": group.link = 1; return { link: "https://zalo.me/g/bi-mat", enabled: 1 };
       case "disableGroupLink": group.link = 0; return "";
+      case "changeGroupOwner": group.owner = call.userId; return { time: 1 };
+      case "leaveGroup":
+      case "disperseGroup": delete groups[call.groupId]; return "";
+      case "upgradeGroupToCommunity": group.community = true; return "";
       default: throw new Error("unexpected call");
     }
   };
@@ -172,7 +177,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
   it("changes only the settings asked for and sends all the others as they are", async () => {
     expect((await go("group.settings", { approve_members: true, highlight_admin: false })).status).toBe("done");
     expect(asked()).toContain("- Làm nổi tin của quản trị: bật → TẮT\n- Duyệt người vào nhóm: tắt → BẬT");
-    expect(groups["500"]!.setting).toEqual({ ...SETTING, joinAppr: 1, signAdminMsg: 0 });
+    expect(groups["500"]!.setting).toEqual({ ...SETTING, joinAppr: 1, signAdminMsg: 0, addMemberOnly: 1 });
     expect((client.acts[0] as { settings: object }).settings).toHaveProperty("setTopicOnly", true);
   });
 
@@ -338,6 +343,44 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
       expect(await approve(item.id), action).toMatchObject({ status: "draft", error: "target_gone" });
     }
     expect(client.acts).toEqual([]);
+  });
+
+  it("hands over, disbands and upgrades only as the owner, and warns there is no way back", async () => {
+    groups["501"] = { ...groups["500"]!, name: "Nhóm khác", members: [ME] };
+    expect((await go("group.upgrade_community")).status).toBe("done");
+    expect(asked()).toContain("Không hoàn tác được.");
+    expect(codeOf(await create("group.upgrade_community"))).toBe("nothing_to_do");
+    expect((await create("group.transfer_owner", { uid: LAN })).statusCode).toBe(400);
+    expect((await go("group.transfer_owner", { uid: TU })).status).toBe("done");
+    expect(asked()).toContain("GIAO CHỦ NHÓM. Tài khoản này không còn là chủ nhóm.\nChủ mới:\n- Tú (mã …13, phó nhóm)\nNhóm có 3 thành viên.");
+    expect(groups["500"]!.owner).toBe(TU);
+    for (const [action, params] of [["group.transfer_owner", { uid: BA }], ["group.disperse", {}], ["group.upgrade_community", {}]] as const) expect(codeOf(await create(action, params)), action).toBe("not_allowed");
+    groups["500"]!.owner = ME;
+    expect((await go("group.disperse")).status).toBe("done");
+    expect(asked()).toContain("GIẢI TÁN NHÓM. Mọi người đều mất nhóm này.\nNhóm có 3 thành viên.\nTin đã lưu ở gateway vẫn còn.");
+    expect(client.acts.at(-1)).toEqual({ name: "disperseGroup", groupId: "500" });
+    expect(Object.keys(groups)).toEqual(["501"]);
+  });
+
+  it("leaves only when someone else owns the group", async () => {
+    groups["501"] = { ...groups["500"]!, members: [ME] };
+    expect(codeOf(await create("group.leave"))).toBe("not_allowed");
+    Object.assign(groups["500"]!, { owner: BA, admins: [] });
+    expect((await go("group.leave", { silent: true })).status).toBe("done");
+    expect(asked()).toContain("Rời im lặng");
+    expect(client.acts).toEqual([{ name: "leaveGroup", groupId: "500", silent: true }]);
+  });
+
+  it("does not disband a group that changed hands, and does not take silence for done", async () => {
+    const item = await drafted("group.disperse");
+    Object.assign(groups["500"]!, { owner: TU, admins: [ME] });
+    expect(await approve(item.id)).toMatchObject({ status: "draft", error: "target_gone" });
+    groups["500"]!.owner = ME;
+    client.actScript = async () => "";
+    await expect(direct(quick(), "group.disperse")).rejects.toMatchObject({ unknown: true, item: { error: "group_mismatch" } });
+    // Danh sách nhóm rỗng có thể là câu trả lời hỏng.
+    client.actScript = zalo;
+    await expect(direct(quick(), "group.disperse")).rejects.toMatchObject({ unknown: true, item: { error: "group_unverified" } });
   });
 
   it("is done without calling Zalo when it is already so, and ignores other people coming and going", async () => {

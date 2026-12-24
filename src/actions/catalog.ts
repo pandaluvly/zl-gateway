@@ -106,6 +106,11 @@ export const ACTIONS = {
   "group.unblock_members": { scope: "group", params: people },
   "group.enable_link": { scope: "group", params: none },
   "group.disable_link": { scope: "group", params: none },
+  // Không lùi lại được (spec B4 §4).
+  "group.transfer_owner": { scope: "group", params: z.strictObject({ uid }) },
+  "group.leave": { scope: "group", params: z.strictObject({ silent: z.boolean().default(false) }) },
+  "group.disperse": { scope: "group", params: none },
+  "group.upgrade_community": { scope: "group", params: none },
   // Việc nặng (src/actions/heavy.ts). `confirm.test` không đổi gì trên Zalo: để người cài thử kênh xác nhận.
   "confirm.test": { scope: "account", params: none },
 } as const satisfies Record<string, Definition>;
