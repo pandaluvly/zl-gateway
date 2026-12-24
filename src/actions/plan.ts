@@ -6,8 +6,8 @@ export type PlanRead = (call: ZaloReadCall) => Promise<unknown>;
 export type PeopleOf = (uids: readonly string[]) => Promise<ReadonlyMap<string, string | null>>;
 export type CheckError = "partial" | "refused" | "group_mismatch" | "group_unverified" | "friend_mismatch" | "friend_unverified";
 export type Checked<R> = Readonly<{ error: CheckError | null; result: R }>;
-/** `call` null: Zalo đã đúng như muốn. `writeKey`: thứ bị đổi, để lần ghi treo chặn các lần sau. */
-export type CheckedPlan<T, R = object> = Readonly<{ target: T; call: ZaloActionCall | null; writeKey: string; check: (response: unknown) => Promise<Checked<R>> }>;
+/** `call` null: Zalo đã đúng như muốn. `accepted` false: lệnh ghi lỗi mà chưa rõ Zalo đã làm chưa, nên chỉ được báo xong khi đọc lại thấy đúng. `writeKey`: thứ bị đổi, để lần ghi treo chặn các lần sau. */
+export type CheckedPlan<T, R = object> = Readonly<{ target: T; call: ZaloActionCall | null; writeKey: string; check: (response: unknown, accepted: boolean) => Promise<Checked<R>> }>;
 
 /** Không làm được với nhóm hay người này; chưa gọi lệnh ghi nào. */
 export class PlanError extends Error {

@@ -6,6 +6,7 @@ import { isHeavy } from "../actions/heavy.js";
 import { ActionService } from "../actions/index.js";
 import { createKey } from "../admin.js";
 import { createTestDatabase } from "../test/database.js";
+import { outcomeText } from "../confirm/outcome.js";
 import { FakeZaloClient, type ZaloActionCall, type ZaloReadCall } from "../zalo/client.js";
 import { parseReceived } from "../zalo/friendRequests.js";
 import { buildServer } from "./server.js";
@@ -136,15 +137,16 @@ describe.skipIf(!testDatabaseUrl)("API v1 friend actions", () => {
     zaloState.received = [STRANGER, BA];
     expect(codeOf(await create("friend.request", { uid: BA, text: "x" }))).toBe("not_allowed");
     expect((await go("friend.accept", { uid: STRANGER })).status).toBe("done");
-    expect(asked()).toContain("- Zalo 99 (mã …99)");
+    expect(asked()).toContain("- Zalo 99 (mã …99)\nGateway chưa biết người này");
     expect((await go("friend.reject", { uid: BA })).status).toBe("done");
     expect(asked()).toContain("Không hoàn tác được.");
     expect(zaloState).toMatchObject({ friends: [LAN, STRANGER], received: [] });
   });
 
   it("removes, blocks and unblocks, and says so when Zalo does not show the block", async () => {
-    expect((await go("friend.block", { uid: LAN })).result).toEqual({ changed: true });
-    expect((await go("friend.unblock", { uid: LAN })).result).toEqual({ changed: true });
+    expect((await go("friend.block", { uid: LAN })).result).toEqual({ changed: true, verified: false });
+    expect(zaloState.blocked).toEqual([LAN]);
+    expect((await go("friend.unblock", { uid: LAN })).result).toEqual({ changed: true, verified: false });
     zaloState.blocked = null;
     expect(await direct("friend.block", { uid: LAN })).toMatchObject({ status: "done", result: { verified: false } });
     expect(await go("friend.hide_feed", { uid: LAN })).toMatchObject({ status: "done", result: { verified: false } });
@@ -207,9 +209,59 @@ describe.skipIf(!testDatabaseUrl)("API v1 friend actions", () => {
     expect(await direct("friend.unblock", { uid: LAN }, service)).toMatchObject({ status: "done" });
   });
 
+  it("does not call it done when the write broke and nothing can be checked", async () => {
+    client.actScript = async () => { throw new Error("Request failed with status code 500"); };
+    for (const action of ["friend.hide_feed", "friend.show_feed", "friend.block", "friend.unblock"]) {
+      await expect(direct(action, { uid: LAN }), action).rejects.toMatchObject({ unknown: true, item: { error: "friend_unverified" } });
+    }
+    // Lệnh lỗi sau khi Zalo đã làm: đọc lại thấy đúng thì là xong.
+    client.actScript = async (action) => { await zalo(action); throw new Error("bad body"); };
+    expect(await direct("friend.remove", { uid: LAN })).toMatchObject({ status: "done" });
+  });
+
+  it("does not call it done when Zalo cannot be read afterwards", async () => {
+    let written = false;
+    client.actScript = async (action) => { written = true; return zalo(action); };
+    client.read = async (what) => { if (written) throw new Error("no answer"); return read(what); };
+    const item = await drafted("friend.remove", { uid: LAN });
+    expect((await run(item.id)).statusCode).toBe(202);
+    const { params_hash: paramsHash } = (await query("SELECT params_hash FROM action_confirmations WHERE action_id = $1", [item.id])).rows[0] as { params_hash: string };
+    await expect(new ActionService(database.pool, () => client, process.env, 1000, 5).run(item.id, "bot", client.read, { paramsHash })).rejects.toMatchObject({ item: { error: "friend_unverified" } });
+  });
+
+  it("says so when a request made them friends, and trusts a clear refusal", async () => {
+    client.actScript = async () => { zaloState.friends.push(BA); throw Object.assign(new Error("already asked"), { code: 222 }); };
+    const failed = await direct("friend.request", { uid: BA, text: "x" }).catch((error: { item: Item }) => error.item) as Item;
+    expect(failed).toMatchObject({ status: "failed", error: "friend_mismatch", result: { friend: true } });
+    expect(outcomeText(failed)).toContain("Hai bên đã thành bạn");
+    zaloState.friends = [LAN];
+    client.actScript = async () => { throw Object.assign(new Error("blocked you"), { code: 215 }); };
+    await expect(direct("friend.request", { uid: BA, text: "x" })).rejects.toMatchObject({ unknown: false, item: { error: "zalo_215" } });
+  });
+
+  it("does not guess from a list it cannot read, and does not remove someone without a name", async () => {
+    client.read = async (what) => what.name === "getFriendRecommendations" ? { recommItems: [{ dataInfo: { userId: BA } }] } : read(what);
+    expect(codeOf(await create("friend.reject", { uid: BA }))).toBe("not_supported");
+    client.read = read;
+    await query("INSERT INTO people (uid) VALUES ('13') ON CONFLICT DO NOTHING");
+    zaloState.friends.push("13");
+    for (const action of ["friend.remove", "friend.block"]) expect(codeOf(await create(action, { uid: "13" })), action).toBe("not_supported");
+  });
+
+  it("hides existing drafts from a narrow key, and runs two aliases one after the other", async () => {
+    const heavy = await drafted("friend.remove", { uid: LAN });
+    expect((await call("GET", `/v1/actions/${heavy.id}`, undefined, keys.narrow)).statusCode).toBe(404);
+    expect((await run(heavy.id, keys.narrow)).statusCode).toBe(404);
+    expect((await call("GET", "/v1/actions", undefined, keys.narrow)).body).not.toContain("friend.remove");
+    const [one, two] = [await drafted("friend.set_alias", { uid: LAN, alias: "Một" }), await drafted("friend.set_alias", { uid: LAN, alias: "Hai" })];
+    const codes = (await Promise.all([run(one.id), run(two.id)])).map((response) => response.statusCode);
+    expect(codes.sort()).toEqual([200, 409]);
+    expect(client.acts).toHaveLength(1);
+  });
+
   it("does not call it done when Zalo shows otherwise", async () => {
     client.actScript = async () => "";
-    for (const [action, params] of [["friend.remove", { uid: LAN }], ["friend.block", { uid: LAN }], ["friend.request", { uid: BA, text: "x" }]] as const) {
+    for (const [action, params] of [["friend.remove", { uid: LAN }], ["friend.request", { uid: BA, text: "x" }]] as const) {
       await expect(direct(action, params), action).rejects.toMatchObject({ unknown: true, item: { error: "friend_mismatch" } });
     }
     // Từ chối mà người đó đã thành bạn từ nơi khác.

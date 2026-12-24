@@ -375,4 +375,6 @@ Các thao tác `friend.*` là của cả tài khoản: không kèm `thread_id`, 
 - Người kia đã gửi lời mời trước thì `friend.request` báo 409 `not_allowed`: dùng `friend.accept`.
 - Từ chối lời mời và xoá bạn không lùi lại được. Muốn làm bạn lại thì một bên phải mời lại.
 - Gateway đọc lại từ Zalo sau khi ghi. Lệch hay không đọc được thì báo chưa rõ kết quả (`friend_mismatch`, `friend_unverified`).
-- `friend.hide_feed`, `friend.show_feed` không có cách đọc lại, nên `result.verified` là `false`. Chặn và bỏ chặn cũng vậy khi Zalo không trả trạng thái chặn.
+- Chặn, bỏ chặn, `friend.hide_feed` và `friend.show_feed` không có cách đọc lại chắc chắn, nên `result.verified` là `false`. Lệnh lỗi giữa chừng thì báo `friend_unverified`, không báo xong.
+- `friend.request` mà hai bên đã thành bạn (người kia mời trước) thì báo `friend_mismatch` với `result.friend` là `true`.
+- Không xoá hay chặn người mà gateway không biết tên: 409 `not_supported`.

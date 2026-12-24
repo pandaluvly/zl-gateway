@@ -8,7 +8,10 @@ export function parseReceived(value: unknown): ReceivedRequest[] | null {
   const { recommItems } = record(value);
   if (!Array.isArray(recommItems)) return null;
   const text = (item: unknown): string | null => typeof item === "string" && item !== "" ? item : null;
-  return recommItems.map((item) => record(record(item).dataInfo)).filter((info) => info.recommType === RECEIVED && /^\d+$/.test(String(info.userId))).map((info) => {
+  const infos = recommItems.map((item) => record(record(item).dataInfo));
+  // Bỏ qua mục lạ thì một lời mời có thể biến mất và bị hiểu là đã xử lý xong.
+  if (infos.some((info) => typeof info.recommType !== "number" || (info.recommType === RECEIVED && !/^\d+$/.test(String(info.userId))))) return null;
+  return infos.filter((info) => info.recommType === RECEIVED).map((info) => {
     const at = Number(info.recommTime);
     return { uid: String(info.userId), display_name: text(info.displayName), zalo_name: text(info.zaloName), message: text(record(info.recommInfo).message),
       sent_at: Number.isFinite(at) && at > 1e12 && at < 8.64e15 ? new Date(at).toISOString() : null };

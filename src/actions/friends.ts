@@ -11,8 +11,9 @@ export const isFriendAction = (action: string): action is FriendActionName => ac
 export const IRREVERSIBLE_FRIEND_ACTIONS: ReadonlySet<HeavyFriendActionName> = new Set<HeavyFriendActionName>(["friend.reject", "friend.remove"]);
 
 /** `state`: những gì Zalo đang ghi mà thao tác này dựa vào; đổi trước khi chạy thì không chạy. */
-export type FriendTarget = { kind: "friend"; person: { id: string; name: string | null }; state: { friend?: boolean; sent?: boolean; received?: boolean; blocked?: boolean | null; alias?: string | null } };
-export type FriendResult = { changed: boolean; verified?: boolean };
+export type FriendTarget = { kind: "friend"; person: { id: string; name: string | null; known: boolean }; state: { friend?: boolean; sent?: boolean; received?: boolean; blocked?: boolean | null; alias?: string | null } };
+/** `friend`: hai bên đã thành bạn, dù chỉ xin gửi lời mời. */
+export type FriendResult = { changed: boolean; verified?: boolean; friend?: boolean };
 type Names = ReadonlyMap<string, string | null>;
 
 const nameIn = (item: Record<string, unknown>): string | null => {
@@ -62,7 +63,8 @@ async function readAlias(read: PlanRead, uid: string): Promise<string | null> {
 
 const UNVERIFIED: Checked<FriendResult> = { error: "friend_unverified", result: { changed: true } };
 const DONE: Checked<FriendResult> = { error: null, result: { changed: true } };
-const NOT_CHECKED: Checked<FriendResult> = { error: null, result: { changed: true, verified: false } };
+/** Việc không có cách đọc lại: xong khi Zalo đã nhận lệnh, và nói rõ là chưa kiểm. Lệnh lỗi thì chưa rõ. */
+const onlyAccepted = async (_: unknown, accepted: boolean): Promise<Checked<FriendResult>> => accepted ? { error: null, result: { changed: true, verified: false } } : UNVERIFIED;
 
 export async function planFriend(action: FriendActionName, params: Record<string, unknown>, deps: Readonly<{ read: PlanRead; peopleOf: PeopleOf; ownId: string; running?: boolean; recheckMs?: number }>): Promise<CheckedPlan<FriendTarget, FriendResult>> {
   const { read, ownId, running = false, recheckMs = 5_000 } = deps;
@@ -73,10 +75,11 @@ export async function planFriend(action: FriendActionName, params: Record<string
     if (value === null) throw new PlanError("not_supported", "Zalo did not answer in a form the gateway understands");
     return value;
   };
+  const requireNamed = (): void => { if (!oneLine(known.get(uid) ?? "", 60)) throw new PlanError("not_supported", "The gateway does not know this person's name, so the owner could not tell who it is"); };
   const requireKnown = (): void => { if (!known.has(uid)) throw new PlanError("invalid_params", "The gateway does not know this person"); };
   const plan = (state: FriendTarget["state"], call: CheckedPlan<FriendTarget>["call"], check: CheckedPlan<FriendTarget, FriendResult>["check"], live?: Names): CheckedPlan<FriendTarget, FriendResult> => {
     const name = known.get(uid) ?? live?.get(uid) ?? null;
-    return { target: { kind: "friend", person: { id: uid, name: name === null ? null : oneLine(name, 60) || null }, state }, call, writeKey: `friend:${uid}`, check };
+    return { target: { kind: "friend", person: { id: uid, name: name === null ? null : oneLine(name, 60) || null, known: known.has(uid) }, state }, call, writeKey: `friend:${uid}`, check };
   };
   /** Đã đúng như muốn: lúc chạy thì thôi, lúc tạo nháp thì báo. */
   const already = (done: boolean, message: string): boolean => {
@@ -99,7 +102,13 @@ export async function planFriend(action: FriendActionName, params: Record<string
       if (!friend && received.has(uid)) throw new PlanError("not_allowed", "This person already sent a friend request; use friend.accept");
       const done = already(friend || sent.has(uid), friend ? "Already friends" : "A friend request is already waiting");
       return plan({ friend, sent: sent.has(uid) }, done ? null : { name: "sendFriendRequest", uid, text: params.text as string },
-        checkWith(() => readSent(read), (now) => now.has(uid)));
+        async () => {
+          const now = await settle(async () => { const waiting = await readSent(read), friends = await isFriend(); return waiting === null || friends === null ? null : { waiting: waiting.has(uid), friends }; }, (state) => state.waiting || state.friends, recheckMs);
+          if (now === null) return UNVERIFIED;
+          // Chủ tài khoản chỉ đồng ý gửi lời mời: đã thành bạn thì phải nói rõ.
+          if (now.friends) return { error: "friend_mismatch", result: { changed: true, friend: true } };
+          return now.waiting ? DONE : { error: "friend_mismatch", result: { changed: true } };
+        });
     }
     case "friend.cancel_request": {
       const sent = need(await readSent(read));
@@ -122,6 +131,7 @@ export async function planFriend(action: FriendActionName, params: Record<string
     }
     case "friend.remove": {
       requireKnown();
+      requireNamed();
       const friend = need(await isFriend());
       const done = already(!friend, "Not friends");
       return plan({ friend }, done ? null : { name: "removeFriend", uid }, checkWith(isFriend, (now) => !now));
@@ -130,19 +140,17 @@ export async function planFriend(action: FriendActionName, params: Record<string
     case "friend.unblock": {
       requireKnown();
       const block = action === "friend.block";
+      if (block) requireNamed();
       const blocked = await readBlocked(read, uid);
-      // Chưa rõ isBlocked là mình chặn họ hay họ chặn mình, nên không dựa vào nó để bỏ qua lệnh.
-      return plan({ blocked }, { name: block ? "blockUser" : "unblockUser", uid }, async () => {
-        const now = await settle(() => readBlocked(read, uid), (state) => state === block, recheckMs);
-        return now === null ? NOT_CHECKED : now === block ? DONE : { error: "friend_mismatch", result: { changed: true } };
-      });
+      // Chưa rõ isBlocked là mình chặn họ hay họ chặn mình (spec §9): không dựa vào nó để bỏ qua lệnh hay để báo đã kiểm.
+      return plan({ blocked }, { name: block ? "blockUser" : "unblockUser", uid }, onlyAccepted);
     }
     case "friend.hide_feed":
     case "friend.show_feed": {
       requireKnown();
       const friend = need(await isFriend());
       if (!friend) throw new PlanError("not_allowed", "Only for friends");
-      return plan({ friend }, { name: "blockViewFeed", uid, hide: action === "friend.hide_feed" }, async () => NOT_CHECKED);
+      return plan({ friend }, { name: "blockViewFeed", uid, hide: action === "friend.hide_feed" }, onlyAccepted);
     }
     case "friend.set_alias":
     case "friend.remove_alias": {
@@ -168,13 +176,14 @@ export function sameFriendTarget(stored: unknown, current: FriendTarget): boolea
 
 /** Các dòng cho tin xác nhận. */
 export function describeFriend(action: HeavyFriendActionName, params: Record<string, unknown>, target: FriendTarget): string[] {
-  const { id, name } = target.person;
+  const { id, name, known } = target.person;
   const who = `- ${name ?? "không rõ tên"} (mã …${id.slice(-6)})`;
+  const stranger = known ? [] : ["Gateway chưa biết người này, tên do họ tự đặt."];
   switch (action) {
     case "friend.request": return ["Gửi lời mời kết bạn tới:", who, "Lời nhắn:", ...String(params.text).split("\n").map((line) => `> ${line}`)];
-    case "friend.cancel_request": return ["Huỷ lời mời kết bạn đã gửi cho:", who];
-    case "friend.accept": return ["Nhận lời mời kết bạn của:", who];
-    case "friend.reject": return ["TỪ CHỐI lời mời kết bạn của:", who, "Muốn kết bạn thì phải mời lại."];
+    case "friend.cancel_request": return ["Huỷ lời mời kết bạn đã gửi cho:", who, ...stranger];
+    case "friend.accept": return ["Nhận lời mời kết bạn của:", who, ...stranger];
+    case "friend.reject": return ["TỪ CHỐI lời mời kết bạn của:", who, ...stranger, "Muốn kết bạn thì phải mời lại."];
     case "friend.remove": return ["XOÁ KHỎI BẠN BÈ:", who, "Muốn làm bạn lại thì phải mời lại."];
     case "friend.block": return ["CHẶN người này, họ không nhắn được cho tài khoản này:", who];
     case "friend.unblock": return ["Bỏ chặn, người này nhắn được trở lại:", who];

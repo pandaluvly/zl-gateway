@@ -151,6 +151,7 @@ export class ActionService {
   private labelWrite: Promise<unknown> | null = null;
   /** Như trên, cho trả lời tự động: trần một luật `everyone` chỉ đúng khi các lần ghi không chồng nhau. Là tập hợp vì tắt và xoá được ghi khi lần trước còn treo. */
   private autoReplyQueue: Promise<unknown> = Promise.resolve();
+  private aliasQueue: Promise<unknown> = Promise.resolve();
   private readonly autoReplyWrites = new Set<Promise<unknown>>();
 
   /** Lần ghi nặng chưa ngã ngũ, theo thứ nó đổi (`group:<mã>`, `friend:<mã>`). */
@@ -280,6 +281,12 @@ export class ActionService {
       this.autoReplyQueue = turn.catch(() => undefined);
       return turn;
     }
+    if (found.rows[0]?.action === "friend.set_alias" || found.rows[0]?.action === "friend.remove_alias") {
+      // Lần lượt từng cái: cái sau đọc lại và thấy biệt danh vừa đổi, thay vì cùng ghi.
+      const turn = this.aliasQueue.then(() => this.runNow(id, approvedBy, read, confirmed));
+      this.aliasQueue = turn.catch(() => undefined);
+      return turn;
+    }
     if (!found.rows[0] || !isLabelAction(found.rows[0].action)) return this.runNow(id, approvedBy, read, confirmed);
     const turn = this.labelQueue.then(() => {
       if (this.labelWrite) throw new ActionLabelsBusyError();
@@ -365,7 +372,9 @@ export class ActionService {
           ]));
         } catch (error) {
           // zca-js đọc phần trả lời SAU khi Zalo đã nhận: lỗi không có mã Zalo thì chưa chắc là bị từ chối. Đọc lại bên dưới mới biết.
-          if ((call.name !== "updateLabels" && !looked?.autoReply && !looked?.checked) || actionErrorCode(error) !== "action_failed") throw error;
+          // Mã 222: người kia đã mời trước nên Zalo có thể coi lời mời này là đồng ý (ghi chú của zca-js). Không phải bị từ chối.
+          const alreadyAsked = call.name === "sendFriendRequest" && actionErrorCode(error) === "zalo_222";
+          if (!alreadyAsked && ((call.name !== "updateLabels" && !looked?.autoReply && !looked?.checked) || actionErrorCode(error) !== "action_failed")) throw error;
         } finally {
           if (timer) clearTimeout(timer);
         }
@@ -385,9 +394,10 @@ export class ActionService {
       if (looked?.checked) {
         // Zalo trả cả link và lý do từng người: chỉ lưu phần gateway tự kết luận.
         const [response] = results;
+        const accepted = results.length > 0;
         results.length = 0;
         if (looked.checked.call) {
-          const { error, result } = await looked.checked.check(response);
+          const { error, result } = await looked.checked.check(response, accepted);
           results.push(result);
           if (error) throw new ReadBackError(error);
         } else results.push({ changed: false });
