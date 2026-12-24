@@ -188,7 +188,8 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
   if (!group) throw unreadable();
   const roleOf = (uid: string): Role | null => uid === group.ownerId ? "owner" : group.deputies.has(uid) ? "deputy" : group.members.has(uid) ? "member" : null;
   const role = roleOf(ownId);
-  if (role === null) throw new GroupPlanError("not_allowed", "The account is not in this group");
+  // Nhóm lớn Zalo có thể không trả đủ thành viên; rời nhóm thì có danh sách nhóm để kiểm thay.
+  if (role === null && !(action === "group.leave" && !group.complete)) throw new GroupPlanError("not_allowed", "The account is not in this group");
   const requireManager = (): void => { if (role === "member") throw new GroupPlanError("not_allowed", "Only the owner or a deputy of this group can do this"); };
   const look = () => readGroup(read, groupId);
   const writeKey = `group:${groupId}`;
@@ -213,6 +214,8 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
     const still = await settle(() => readStillIn(read, groupId), (state) => !state);
     return still === null ? UNVERIFIED : { error: still ? "group_mismatch" : null, result: { changed: true } };
   };
+  /** Phải thấy nhóm trong danh sách trước khi ghi, không thì "không còn trong danh sách" sau đó chẳng nói lên gì. */
+  const requireListed = async (): Promise<void> => { if (await readStillIn(read, groupId) !== true) throw new GroupPlanError("not_supported", "Zalo does not list this group for the account"); };
   const wholeTarget = (people: Person[] = []): GroupTarget => ({ ...targetOf(people), member_count: group.total });
 
   switch (action) {
@@ -345,6 +348,8 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
       if (!already) {
         requireOwner();
         requireMembers();
+        requireKnown();
+        if (nameOf(uid) === null) throw new GroupPlanError("not_supported", "The gateway does not know this person's name, so the owner could not tell who it is");
       }
       return { target: wholeTarget([person()(uid)]), call: already ? null : { name: "changeGroupOwner", groupId, userId: uid }, writeKey,
         check: async () => {
@@ -354,9 +359,11 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
     }
     case "group.leave":
       if (role === "owner") throw new GroupPlanError("not_allowed", "The owner must hand the group to someone else before leaving");
+      await requireListed();
       return { target: wholeTarget(), call: { name: "leaveGroup", groupId, silent: params.silent === true }, writeKey, check: goneCheck };
     case "group.disperse":
       requireOwner();
+      await requireListed();
       return { target: wholeTarget(), call: { name: "disperseGroup", groupId }, writeKey, check: goneCheck };
     case "group.upgrade_community":
       requireOwner();

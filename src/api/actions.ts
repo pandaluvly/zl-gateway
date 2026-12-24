@@ -292,6 +292,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
       if (error instanceof ConfirmOffError) throw new ApiError(409, "confirm_off", error.message);
       if (error instanceof ActionDisabledError) throw new ApiError(409, "send_disabled", "Zalo actions are turned off; the action is unchanged");
       if (error instanceof ActionStateError) throw new ApiError(409, "invalid_state", "Only a draft action can run");
+      if (error instanceof ActionTargetError) throw new ApiError(409, "target_gone", error.message);
       if (error instanceof ConfirmTooLongError) throw new ApiError(409, "too_long_to_confirm", error.message);
       if (error instanceof ConfirmLimitError) throw new ApiError(429, "rate_limited", error.message);
       if (error instanceof ActionUnavailableError) throw new ApiError(503, "zalo_unavailable", error.message);

@@ -227,6 +227,25 @@ export class ActionService {
     return now;
   }
 
+  /**
+   * Đọc lại nhóm ngay trước khi hỏi chủ tài khoản: nháp có thể đã nằm đó nhiều ngày, mà tin xác nhận phải nói đúng lúc này.
+   * Chỉ đổi `target`, và chỉ khi còn là nháp.
+   */
+  async refreshTarget(id: string, read: ZaloLookup, chatNames: boolean): Promise<void> {
+    const found = await this.database.query<{ action: ActionName; params: Record<string, unknown>; thread_id: string | null }>("SELECT action, params, thread_id FROM zalo_actions WHERE id = $1 AND status = 'draft'", [id]);
+    const row = found.rows[0];
+    if (!row || !isGroupAction(row.action)) return;
+    const ownId = this.client()?.getOwnId();
+    if (!ownId) throw new ActionUnavailableError();
+    try {
+      const { target } = await planGroup(row.action, row.params, row.thread_id, { read, peopleOf: this.peopleOf(chatNames), ownId });
+      await this.database.query("UPDATE zalo_actions SET target = $2 WHERE id = $1 AND status = 'draft'", [id, JSON.stringify(target)]);
+    } catch (error) {
+      if (error instanceof GroupPlanError) throw new ActionTargetError(error.message);
+      throw error;
+    }
+  }
+
   async reject(id: string): Promise<ActionItem> {
     const result = await this.database.query<ActionItem>(`UPDATE zalo_actions SET status='rejected' WHERE id=$1 AND status IN ('draft', 'waiting_confirm') RETURNING ${RETURNING}`, [id]);
     if (!result.rows[0]) throw new ActionStateError(id, "reject");

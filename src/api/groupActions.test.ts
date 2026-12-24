@@ -102,8 +102,10 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
     const response = await call("POST", `/v1/actions/${id}/run`, { confirm: true });
     expect(response.statusCode, response.body).toBe(202);
   };
-  const approve = async (id: string): Promise<Item> => {
+  const approve = async (id: string, meanwhile: () => void = () => undefined): Promise<Item> => {
     await ask(id);
+    // Việc xảy ra trên Zalo trong lúc chờ chủ tài khoản bấm.
+    meanwhile();
     const markup = sent.filter(({ method }) => method === "sendMessage").at(-1)!.body.reply_markup as { inline_keyboard: { callback_data: string }[][] };
     const pressed = await call("POST", "/v1/confirmations", { callback_query_id: "1", callback_data: markup.inline_keyboard[0]![0]!.callback_data, user_id: OWNER, chat_id: OWNER });
     expect(pressed.json()).toMatchObject({ result: "accepted" });
@@ -339,8 +341,8 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
     for (const [action, params, change] of changes) {
       groups["500"] = { name: "Nhóm bếp", owner: ME, admins: [TU], members: [ME, BA, TU], pending: [HOA], blocked: [], link: 0, setting: { ...SETTING } };
       const item = await drafted(action, params);
-      change(groups["500"]);
-      expect(await approve(item.id), action).toMatchObject({ status: "draft", error: "target_gone" });
+      const group = groups["500"];
+      expect(await approve(item.id, () => change(group)), action).toMatchObject({ status: "draft", error: "target_gone" });
     }
     expect(client.acts).toEqual([]);
   });
@@ -362,6 +364,36 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
     expect(Object.keys(groups)).toEqual(["501"]);
   });
 
+  it("tells the owner how the group is now, not how it was when the draft was made", async () => {
+    groups["501"] = { ...groups["500"]!, members: [ME] };
+    const old = await drafted("group.disperse");
+    groups["500"]!.members.push(LAN, HOA);
+    groups["500"]!.name = "Tên mới";
+    expect((await approve(old.id)).status).toBe("done");
+    expect(asked()).toContain("Nhóm có 5 thành viên.");
+    expect(asked()).toContain("Nơi: nhóm “Tên mới”");
+  });
+
+  it("does not ask when the draft no longer makes sense, and the draft stays", async () => {
+    const item = await drafted("group.remove_members", { uids: [BA] });
+    groups["500"]!.members = [ME, TU];
+    const response = await call("POST", `/v1/actions/${item.id}/run`, { confirm: true });
+    expect([response.statusCode, codeOf(response)]).toEqual([409, "target_gone"]);
+    expect((await itemOf(item.id)).status).toBe("draft");
+    expect(sent).toEqual([]);
+  });
+
+  it("will not hand a group to someone without a name, or leave one Zalo does not list", async () => {
+    groups["500"]!.members.push(HOA);
+    expect(codeOf(await create("group.transfer_owner", { uid: HOA }))).toBe("not_supported");
+    client.read = async (what) => what.name === "getAllGroups" ? { gridVerMap: { "999": "1" } } : read(what);
+    expect(codeOf(await create("group.disperse"))).toBe("not_supported");
+    // Nhóm lớn: Zalo không liệt kê chính mình trong thành viên, vẫn rời được.
+    client.read = read;
+    groups["501"] = { ...groups["500"]!, members: [BA], owner: BA, admins: [], total: 900 };
+    expect((await create("group.leave", {}, keys.bot, "501")).statusCode).toBe(201);
+  });
+
   it("leaves only when someone else owns the group", async () => {
     groups["501"] = { ...groups["500"]!, members: [ME] };
     expect(codeOf(await create("group.leave"))).toBe("not_allowed");
@@ -373,8 +405,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
 
   it("does not disband a group that changed hands, and does not take silence for done", async () => {
     const item = await drafted("group.disperse");
-    Object.assign(groups["500"]!, { owner: TU, admins: [ME] });
-    expect(await approve(item.id)).toMatchObject({ status: "draft", error: "target_gone" });
+    expect(await approve(item.id, () => { Object.assign(groups["500"]!, { owner: TU, admins: [ME] }); })).toMatchObject({ status: "draft", error: "target_gone" });
     groups["500"]!.owner = ME;
     client.actScript = async () => "";
     await expect(direct(quick(), "group.disperse")).rejects.toMatchObject({ unknown: true, item: { error: "group_mismatch" } });
@@ -385,8 +416,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
 
   it("is done without calling Zalo when it is already so, and ignores other people coming and going", async () => {
     const item = await drafted("group.remove_members", { uids: [BA] });
-    groups["500"]!.members = [ME, TU];
-    expect(await approve(item.id)).toMatchObject({ status: "done", result: { changed: false } });
+    expect(await approve(item.id, () => { groups["500"]!.members = [ME, TU]; })).toMatchObject({ status: "done", result: { changed: false } });
     expect(client.acts).toEqual([]);
     const next = await drafted("group.add_members", { uids: [LAN] });
     groups["500"]!.members.push(HOA);

@@ -347,7 +347,7 @@ Mọi thao tác `group.*` là việc nặng: cần key có quyền `manage`, và
 | `group.disperse`, `group.upgrade_community` | không có; không lùi lại được |
 
 - Mỗi lần tối đa 10 người. Người được thêm hay mời phải là người gateway đã biết. Tạo nhóm, thêm người, mời người và bật tắt link chỉ dành cho key phạm vi “tất cả”.
-- Gateway đọc nhóm từ Zalo lúc tạo nháp và đọc lại ngay trước khi chạy. Tên nhóm, vai trò của chủ tài khoản hay người trong yêu cầu đã đổi thì không chạy, báo `target_gone`.
+- Gateway đọc nhóm từ Zalo lúc tạo nháp, lúc gửi tin xác nhận và ngay trước khi chạy. Tên nhóm, vai trò của chủ tài khoản hay người trong yêu cầu đã đổi thì không chạy, báo `target_gone`.
 - Sau khi ghi, gateway đọc lại để so. Lệch hay không đọc được thì báo chưa rõ kết quả (`group_mismatch`, `group_unverified`), không tự làm lại. Với `group.settings`, `result.different` ghi mục nào lệch.
 - Zalo chỉ nhận một số người thì thao tác là `failed` với mã `partial`. `result.done` và `result.not_done` ghi từng người.
 - `group.invite` không có cách đọc lại. Chạy xong thì `result.verified` là `false`.
