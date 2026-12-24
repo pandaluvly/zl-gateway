@@ -5,6 +5,7 @@ import { ActionNeedsConfirmError, ActionService } from "../actions/index.js";
 import { GROUP_ACTIONS } from "../actions/groups.js";
 import { isHeavy, oneLine } from "../actions/heavy.js";
 import { createKey } from "../admin.js";
+import { openConfirmation, PARAMS_HASH_SQL } from "../confirm/store.js";
 import { outcomeText } from "../confirm/outcome.js";
 import { createTestDatabase } from "../test/database.js";
 import { FakeZaloClient, type ZaloActionCall, type ZaloReadCall } from "../zalo/client.js";
@@ -372,6 +373,27 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
     expect((await approve(old.id)).status).toBe("done");
     expect(asked()).toContain("Nhóm có 5 thành viên.");
     expect(asked()).toContain("Nơi: nhóm “Tên mới”");
+  });
+
+  it("does not put a private chat name in a narrow key's draft when a wide key asks", async () => {
+    groups["500"]!.members.push(LAN);
+    const item = (await create("group.remove_members", { uids: [LAN] }, keys.narrow)).json<{ id: string; target: { people: { name: string }[] } }>();
+    const before = item.target.people[0]!.name;
+    await ask(item.id);
+    const after = (await call("GET", `/v1/actions/${item.id}`, undefined, keys.narrow)).json<{ target: { people: { name: string }[] } }>();
+    expect(after.target.people[0]!.name).toBe(before);
+  });
+
+  it("does not ask with a text built from another version of the draft", async () => {
+    const item = await drafted("group.remove_members", { uids: [BA] });
+    const key = (await query("SELECT id::text AS id FROM api_keys WHERE name = 'bot'")).rows[0] as { id: string };
+    const hash = async () => ((await query(`SELECT ${PARAMS_HASH_SQL} AS hash FROM zalo_actions a WHERE a.id = $1`, [item.id])).rows[0] as { hash: string }).hash;
+    const open = (shownHash: string) => openConfirmation(database.pool, { actionId: item.id, keyId: key.id, channel: "cli", nonceHash: null, summary: "x", shownHash });
+    const old = await hash();
+    await query(`UPDATE zalo_actions SET target = target || '{"name":"Tên khác"}' WHERE id = $1`, [item.id]);
+    expect(await open(old)).toEqual({ ok: false, reason: "not_draft" });
+    expect((await query("SELECT status FROM zalo_actions WHERE id = $1", [item.id])).rows).toEqual([{ status: "draft" }]);
+    expect(await open(await hash())).toMatchObject({ ok: true });
   });
 
   it("does not ask when the draft no longer makes sense, and the draft stays", async () => {
