@@ -33,12 +33,12 @@ async function inTransaction<T>(pool: Pool, work: (db: PoolClient) => Promise<T>
   }
 }
 
-/** Nháp → `waiting_confirm`, kèm một yêu cầu mới. Yêu cầu chưa tới được chủ tài khoản thì không tính vào trần ngày. */
-export async function openConfirmation(pool: Pool, input: { actionId: string; keyId: string; channel: ConfirmChannel; nonceHash: string | null; summary: string }): Promise<OpenResult> {
+/** Nháp → `waiting_confirm`, kèm một yêu cầu mới. `shownHash`: băm của đúng bản đã dựng `summary`; nháp đổi từ lúc đó thì không xin. Yêu cầu chưa tới được chủ tài khoản thì không tính vào trần ngày. */
+export async function openConfirmation(pool: Pool, input: { actionId: string; keyId: string; channel: ConfirmChannel; nonceHash: string | null; summary: string; shownHash: string }): Promise<OpenResult> {
   return inTransaction(pool, async (db) => {
     await db.query("SELECT pg_advisory_xact_lock(hashtext($1))", [CONFIRM_LOCK]);
     const moved = await db.query<{ params_hash: string }>(
-      `UPDATE zalo_actions a SET status = 'waiting_confirm', error = NULL WHERE a.id = $1 AND a.status = 'draft' RETURNING ${PARAMS_HASH_SQL} AS params_hash`, [input.actionId]);
+      `UPDATE zalo_actions a SET status = 'waiting_confirm', error = NULL WHERE a.id = $1 AND a.status = 'draft' AND ${PARAMS_HASH_SQL} = $2 RETURNING ${PARAMS_HASH_SQL} AS params_hash`, [input.actionId, input.shownHash]);
     const row = moved.rows[0];
     if (!row) return { ok: false, reason: "not_draft" };
     const inserted = await db.query<Confirmation>(

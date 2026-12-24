@@ -9,7 +9,7 @@ import { readSendMode } from "../config.js";
 import type { ConfirmSettings } from "../confirm/settings.js";
 import {
   answerConfirmation, cancelConfirmations, claimApproved, CONFIRM_LIMITS, expireConfirmations, hashNonce, markSettled, markUndelivered, newNonce, openConfirmation,
-  pendingConfirmations, saveMessageId, saveOutcome, takeEnded, type Confirmation,
+  PARAMS_HASH_SQL, pendingConfirmations, saveMessageId, saveOutcome, takeEnded, type Confirmation,
 } from "../confirm/store.js";
 import { outcomeText, UNKNOWN_TEXT } from "../confirm/outcome.js";
 import { parseButton, TelegramConfirmChannel, TelegramConfirmError } from "../confirm/telegram.js";
@@ -88,12 +88,13 @@ export class ConfirmationFlow {
     // Biết chắc không chạy được thì đừng làm phiền chủ tài khoản. Lúc chạy kiểm lại đủ.
     if (readSendMode() !== "approve") throw new ActionDisabledError();
     if (!this.zaloClient()) throw new ActionUnavailableError();
-    const found = await this.pool.query<ActionItem & { target: unknown; thread_name: string | null; thread_type: string | null }>(
-      `SELECT a.id::text AS id, a.action, a.params, a.target, a.thread_id, t.name AS thread_name, t.type AS thread_type FROM zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id WHERE a.id = $1`, [id]);
+    await this.service.refreshTarget(id, (call) => this.reads(key, call, { fresh: true }), key.scope.all);
+    const found = await this.pool.query<ActionItem & { target: unknown; thread_name: string | null; thread_type: string | null; params_hash: string }>(
+      `SELECT a.id::text AS id, a.action, a.params, a.target, a.thread_id, t.name AS thread_name, t.type AS thread_type, ${PARAMS_HASH_SQL} AS params_hash FROM zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id WHERE a.id = $1`, [id]);
     const item = found.rows[0];
     if (!item || !isHeavy(item.action)) throw new ActionStateError(id, "run");
     const nonce = this.telegram ? newNonce() : null;
-    const opened = await openConfirmation(this.pool, { actionId: id, keyId: key.id, channel: this.settings.channel, nonceHash: nonce === null ? null : hashNonce(nonce),
+    const opened = await openConfirmation(this.pool, { actionId: id, keyId: key.id, channel: this.settings.channel, nonceHash: nonce === null ? null : hashNonce(nonce), shownHash: item.params_hash,
       summary: summarize({ ...item, action: item.action }, key.name, CONFIRM_LIMITS.minutes) });
     if (!opened.ok) throw opened.reason === "daily_limit" ? new ConfirmLimitError() : new ActionStateError(id, "run");
     const { confirmation } = opened;

@@ -65,6 +65,7 @@ export type ZaloReadCall =
   | Readonly<{ name: "getGroupBlockedMember"; groupId: string; page: number; count: number }>
   | Readonly<{ name: "getGroupLinkDetail"; groupId: string }>
   | Readonly<{ name: "getGroupInfo"; groupId: string }>
+  | Readonly<{ name: "getAllGroups" }>
   | Readonly<{ name: "getAllFriends"; page: number; count: number }>
   | Readonly<{ name: "getAliasList"; page: number; count: number }>
   | Readonly<{ name: "getSentFriendRequest" }>
@@ -120,7 +121,9 @@ export type ZaloActionCall =
   | Readonly<{ name: "addUserToGroup" | "removeUserFromGroup" | "addGroupDeputy" | "removeGroupDeputy" | "addGroupBlockedMember" | "removeGroupBlockedMember"; groupId: string; members: readonly string[] }>
   | Readonly<{ name: "inviteUserToGroup"; groupId: string; userId: string }>
   | Readonly<{ name: "reviewPendingMembers"; groupId: string; members: readonly string[]; approve: boolean }>
-  | Readonly<{ name: "enableGroupLink" | "disableGroupLink"; groupId: string }>;
+  | Readonly<{ name: "enableGroupLink" | "disableGroupLink" | "disperseGroup" | "upgradeGroupToCommunity"; groupId: string }>
+  | Readonly<{ name: "changeGroupOwner"; groupId: string; userId: string }>
+  | Readonly<{ name: "leaveGroup"; groupId: string; silent: boolean }>;
 export type ZaloActionName = ZaloActionCall["name"];
 
 export interface ZaloClient {
@@ -239,6 +242,7 @@ export class RealZaloClient implements ZaloClient {
       case "getPendingGroupMembers": return this.api.getPendingGroupMembers(call.groupId);
       case "getGroupBlockedMember": return this.api.getGroupBlockedMember({ page: call.page, count: call.count }, call.groupId);
       case "getGroupLinkDetail": return this.api.getGroupLinkDetail(call.groupId);
+      case "getAllGroups": return this.api.getAllGroups();
       case "getGroupInfo": return this.api.getGroupInfo(call.groupId);
       case "getAllFriends": return this.api.getAllFriends(call.count, call.page);
       case "getAliasList": return this.api.getAliasList(call.count, call.page);
@@ -373,6 +377,10 @@ export class RealZaloClient implements ZaloClient {
       case "reviewPendingMembers": return this.api.reviewPendingMemberRequest({ members: [...call.members], isApprove: call.approve }, call.groupId);
       case "enableGroupLink": return this.api.enableGroupLink(call.groupId);
       case "disableGroupLink": return this.api.disableGroupLink(call.groupId);
+      case "changeGroupOwner": return this.api.changeGroupOwner(call.userId, call.groupId);
+      case "leaveGroup": return this.api.leaveGroup(call.groupId, call.silent);
+      case "disperseGroup": return this.api.disperseGroup(call.groupId);
+      case "upgradeGroupToCommunity": return this.api.upgradeGroupToCommunity(call.groupId);
     }
   }
 

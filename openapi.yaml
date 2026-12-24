@@ -2196,7 +2196,7 @@ components:
       properties:
         action:
           type: string
-          enum: [poll.create, poll.vote, poll.lock, poll.add_options, poll.share, reminder.create, reminder.edit, reminder.remove, note.create, note.edit, reaction.add, message.undo, message.delete_for_me, conversation.pin, conversation.unpin, conversation.mute, conversation.unmute, conversation.archive, conversation.unarchive, conversation.mark_unread, conversation.mark_read, label.add, label.remove, quick_message.add, quick_message.update, quick_message.remove, auto_reply.create, auto_reply.update, auto_reply.disable, auto_reply.delete, group.create, group.rename, group.settings, group.add_members, group.invite, group.remove_members, group.review_pending, group.add_deputies, group.remove_deputies, group.block_members, group.unblock_members, group.enable_link, group.disable_link, confirm.test]
+          enum: [poll.create, poll.vote, poll.lock, poll.add_options, poll.share, reminder.create, reminder.edit, reminder.remove, note.create, note.edit, reaction.add, message.undo, message.delete_for_me, conversation.pin, conversation.unpin, conversation.mute, conversation.unmute, conversation.archive, conversation.unarchive, conversation.mark_unread, conversation.mark_read, label.add, label.remove, quick_message.add, quick_message.update, quick_message.remove, auto_reply.create, auto_reply.update, auto_reply.disable, auto_reply.delete, group.create, group.rename, group.settings, group.add_members, group.invite, group.remove_members, group.review_pending, group.add_deputies, group.remove_deputies, group.block_members, group.unblock_members, group.enable_link, group.disable_link, group.transfer_owner, group.leave, group.disperse, group.upgrade_community, confirm.test]
         thread_id: { $ref: "#/components/schemas/Text" }
         params:
           type: object
@@ -2218,6 +2218,7 @@ components:
             `group.block_members`, `group.unblock_members`: `uids`. `group.invite`: `uid`. `group.review_pending`: `uids`, `approve` (true cho vào, false từ chối).
             `group.settings`: một hay nhiều trong `lock_name`, `highlight_admin`, `history_for_new`, `approve_members`, `lock_notes`, `lock_polls`, `lock_messages`, `hide_members` (chỉ cộng đồng), mỗi mục true hay false.
             `group.enable_link`, `group.disable_link`: không có tham số; đọc link bằng `GET /v1/threads/{id}/link`.
+            Không lùi lại được: `group.transfer_owner`: `uid` (thành viên của nhóm). `group.leave`: `silent` (mặc định false; chủ nhóm phải giao chủ trước). `group.disperse`, `group.upgrade_community`: không có tham số. Trừ `group.leave`, chỉ chủ nhóm làm được.
     Action:
       type: object
       required: [id, thread_id, thread_name, thread_type, action, params, status, created_by, approved_by, approved_at, done_at, result, error, created_at, target]
@@ -2240,7 +2241,7 @@ components:
             Thứ thao tác sẽ đụng tới, gateway tự tra, để người bấm xem trước. `kind`: `message` (`text` cắt 500 ký tự, `sender_name`, `ts`, `recalled`),
             `poll` (`question`, `options` được chọn), `draft` (chữ của nháp sẽ thu hồi), `reminder` (`title`, `start_at`), `note` (`title`), `label` (`label` sẽ gắn hay gỡ, `current_label` đang có),
             `auto_reply` (`rule_id`, `before` và `after`: `enabled`, `text`, `from`, `to`, `audience`, `people`; `after` null khi xoá),
-            `group` (`name`, `role` của chủ tài khoản: owner, deputy, member; `people`: `id`, `name`, `role`; `changes`: `field`, `before`, `after`).
+            `group` (`name`, `role` của chủ tài khoản: owner, deputy, member; `member_count` với việc không lùi lại được; `people`: `id`, `name`, `role`; `changes`: `field`, `before`, `after`).
             null khi thao tác không trỏ tới thứ gì, và với `quick_message.update`, `quick_message.remove` (chưa tra được).
         error: { type: [string, "null"], description: "Mã lỗi ngắn khi failed (vd zalo_114, network, timeout_unknown, interrupted_unknown khi gateway sập giữa chừng, labels_mismatch và labels_unverified khi đọc lại bộ nhãn thấy lệch hay không đọc được, auto_reply_mismatch và auto_reply_unverified cũng vậy với trả lời tự động, group_mismatch và group_unverified cũng vậy với nhóm, partial khi Zalo chỉ nhận một số người (xem `result.done`, `result.not_done`), refused khi Zalo không nhận ai, action_failed). Việc nặng: `confirm_declined`, `confirm_expired`, `confirm_interrupted` khi rejected; khi quay về draft sau lúc chủ tài khoản đồng ý thì là lý do chưa chạy (vd send_disabled, zalo_unavailable, target_gone, key_gone, earlier_write_pending)." }
         confirm:

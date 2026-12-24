@@ -5,6 +5,7 @@ import { ActionNeedsConfirmError, ActionService } from "../actions/index.js";
 import { GROUP_ACTIONS } from "../actions/groups.js";
 import { isHeavy, oneLine } from "../actions/heavy.js";
 import { createKey } from "../admin.js";
+import { openConfirmation, PARAMS_HASH_SQL } from "../confirm/store.js";
 import { outcomeText } from "../confirm/outcome.js";
 import { createTestDatabase } from "../test/database.js";
 import { FakeZaloClient, type ZaloActionCall, type ZaloReadCall } from "../zalo/client.js";
@@ -14,7 +15,7 @@ const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 const OWNER = "777";
 const ME = "1", LAN = "11", BA = "12", TU = "13", HOA = "14", STRANGER = "99";
 type Item = { id: string; status: string; error: string | null; result: Record<string, unknown> | null; target: Record<string, unknown> };
-type Group = { name: string; owner: string; admins: string[]; members: string[]; pending: string[]; blocked: string[]; link: number; setting: Record<string, number>; total?: number };
+type Group = { name: string; owner: string; admins: string[]; members: string[]; pending: string[]; blocked: string[]; link: number; setting: Record<string, number>; total?: number; community?: boolean };
 const SETTING = { blockName: 0, signAdminMsg: 1, addMemberOnly: 0, setTopicOnly: 1, enableMsgHistory: 0, joinAppr: 0, lockCreatePost: 0, lockCreatePoll: 0, lockSendMsg: 0, lockViewMember: 0, bannFeature: 0, dirtyMedia: 0, banDuration: 0 };
 
 describe("group actions", () => {
@@ -43,12 +44,13 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
   const query = (sql: string, params?: unknown[]) => database.pool.query(sql, params);
 
   const read = async (call: ZaloReadCall): Promise<unknown> => {
+    if (call.name === "getAllGroups") return { version: "1", gridVerMap: Object.fromEntries(Object.keys(groups).map((id) => [id, "1"])) };
     if (!("groupId" in call)) throw new Error("unexpected read");
     const group = groups[call.groupId];
     if (!group) return { gridInfoMap: {} };
     const people = (ids: string[]) => ids.map((id) => ({ id, uid: id, dName: `Zalo ${id}`, dpn: `Zalo ${id}` }));
     switch (call.name) {
-      case "getGroupInfo": return { gridInfoMap: { [call.groupId]: { name: group.name, type: 1, creatorId: group.owner, adminIds: [...group.admins], memVerList: group.members.map((id) => `${id}_0`), memberIds: [], currentMems: [],
+      case "getGroupInfo": return { gridInfoMap: { [call.groupId]: { name: group.name, type: group.community ? 2 : 1, creatorId: group.owner, adminIds: [...group.admins], memVerList: group.members.map((id) => `${id}_0`), memberIds: [], currentMems: [],
         totalMember: group.total ?? group.members.length, setting: { ...group.setting } } } };
       case "getPendingGroupMembers": return { time: 1, users: group.pending.length > 0 ? people(group.pending) : null };
       case "getGroupBlockedMember": return { blocked_members: people(group.blocked), has_more: 0 };
@@ -68,7 +70,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
     const without = (from: string[], ids: readonly string[]) => from.filter((id) => !ids.includes(id));
     switch (call.name) {
       case "changeGroupName": group.name = call.groupName; return { status: 0 };
-      case "updateGroupSettings": for (const [field, on] of Object.entries(call.settings)) group.setting[field] = on ? 1 : 0; return "";
+      case "updateGroupSettings": if (call.settings.joinAppr !== (group.setting.joinAppr === 1)) group.setting.addMemberOnly = call.settings.joinAppr ? 1 : 0; for (const [field, on] of Object.entries(call.settings)) group.setting[field] = on ? 1 : 0; return "";
       case "addUserToGroup": group.members.push(...without([...call.members], refuses)); return { errorMembers: refuses };
       case "removeUserFromGroup": group.members = without(group.members, without([...call.members], refuses)); return { errorMembers: refuses };
       case "inviteUserToGroup": return { grid_message_map: { [call.groupId]: { error_code: refuses.length > 0 ? 240 : 0 } } };
@@ -79,6 +81,10 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
       case "removeGroupBlockedMember": group.blocked = without(group.blocked, call.members); return "";
       case "enableGroupLink": group.link = 1; return { link: "https://zalo.me/g/bi-mat", enabled: 1 };
       case "disableGroupLink": group.link = 0; return "";
+      case "changeGroupOwner": group.owner = call.userId; return { time: 1 };
+      case "leaveGroup":
+      case "disperseGroup": delete groups[call.groupId]; return "";
+      case "upgradeGroupToCommunity": group.community = true; return "";
       default: throw new Error("unexpected call");
     }
   };
@@ -97,8 +103,10 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
     const response = await call("POST", `/v1/actions/${id}/run`, { confirm: true });
     expect(response.statusCode, response.body).toBe(202);
   };
-  const approve = async (id: string): Promise<Item> => {
+  const approve = async (id: string, meanwhile: () => void = () => undefined): Promise<Item> => {
     await ask(id);
+    // Việc xảy ra trên Zalo trong lúc chờ chủ tài khoản bấm.
+    meanwhile();
     const markup = sent.filter(({ method }) => method === "sendMessage").at(-1)!.body.reply_markup as { inline_keyboard: { callback_data: string }[][] };
     const pressed = await call("POST", "/v1/confirmations", { callback_query_id: "1", callback_data: markup.inline_keyboard[0]![0]!.callback_data, user_id: OWNER, chat_id: OWNER });
     expect(pressed.json()).toMatchObject({ result: "accepted" });
@@ -172,7 +180,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
   it("changes only the settings asked for and sends all the others as they are", async () => {
     expect((await go("group.settings", { approve_members: true, highlight_admin: false })).status).toBe("done");
     expect(asked()).toContain("- Làm nổi tin của quản trị: bật → TẮT\n- Duyệt người vào nhóm: tắt → BẬT");
-    expect(groups["500"]!.setting).toEqual({ ...SETTING, joinAppr: 1, signAdminMsg: 0 });
+    expect(groups["500"]!.setting).toEqual({ ...SETTING, joinAppr: 1, signAdminMsg: 0, addMemberOnly: 1 });
     expect((client.acts[0] as { settings: object }).settings).toHaveProperty("setTopicOnly", true);
   });
 
@@ -334,16 +342,103 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
     for (const [action, params, change] of changes) {
       groups["500"] = { name: "Nhóm bếp", owner: ME, admins: [TU], members: [ME, BA, TU], pending: [HOA], blocked: [], link: 0, setting: { ...SETTING } };
       const item = await drafted(action, params);
-      change(groups["500"]);
-      expect(await approve(item.id), action).toMatchObject({ status: "draft", error: "target_gone" });
+      const group = groups["500"];
+      expect(await approve(item.id, () => change(group)), action).toMatchObject({ status: "draft", error: "target_gone" });
     }
     expect(client.acts).toEqual([]);
   });
 
-  it("is done without calling Zalo when it is already so, and ignores other people coming and going", async () => {
+  it("hands over, disbands and upgrades only as the owner, and warns there is no way back", async () => {
+    groups["501"] = { ...groups["500"]!, name: "Nhóm khác", members: [ME] };
+    expect((await go("group.upgrade_community")).status).toBe("done");
+    expect(asked()).toContain("Không hoàn tác được.");
+    expect(codeOf(await create("group.upgrade_community"))).toBe("nothing_to_do");
+    expect((await create("group.transfer_owner", { uid: LAN })).statusCode).toBe(400);
+    expect((await go("group.transfer_owner", { uid: TU })).status).toBe("done");
+    expect(asked()).toContain("GIAO CHỦ NHÓM. Tài khoản này không còn là chủ nhóm.\nChủ mới:\n- Tú (mã …13, phó nhóm)\nNhóm có 3 thành viên.");
+    expect(groups["500"]!.owner).toBe(TU);
+    for (const [action, params] of [["group.transfer_owner", { uid: BA }], ["group.disperse", {}], ["group.upgrade_community", {}]] as const) expect(codeOf(await create(action, params)), action).toBe("not_allowed");
+    groups["500"]!.owner = ME;
+    expect((await go("group.disperse")).status).toBe("done");
+    expect(asked()).toContain("GIẢI TÁN NHÓM. Mọi người đều mất nhóm này.\nNhóm có 3 thành viên.\nTin đã lưu ở gateway vẫn còn.");
+    expect(client.acts.at(-1)).toEqual({ name: "disperseGroup", groupId: "500" });
+    expect(Object.keys(groups)).toEqual(["501"]);
+  });
+
+  it("tells the owner how the group is now, not how it was when the draft was made", async () => {
+    groups["501"] = { ...groups["500"]!, members: [ME] };
+    const old = await drafted("group.disperse");
+    groups["500"]!.members.push(LAN, HOA);
+    groups["500"]!.name = "Tên mới";
+    expect((await approve(old.id)).status).toBe("done");
+    expect(asked()).toContain("Nhóm có 5 thành viên.");
+    expect(asked()).toContain("Nơi: nhóm “Tên mới”");
+  });
+
+  it("does not put a private chat name in a narrow key's draft when a wide key asks", async () => {
+    groups["500"]!.members.push(LAN);
+    const item = (await create("group.remove_members", { uids: [LAN] }, keys.narrow)).json<{ id: string; target: { people: { name: string }[] } }>();
+    const before = item.target.people[0]!.name;
+    await ask(item.id);
+    const after = (await call("GET", `/v1/actions/${item.id}`, undefined, keys.narrow)).json<{ target: { people: { name: string }[] } }>();
+    expect(after.target.people[0]!.name).toBe(before);
+  });
+
+  it("does not ask with a text built from another version of the draft", async () => {
+    const item = await drafted("group.remove_members", { uids: [BA] });
+    const key = (await query("SELECT id::text AS id FROM api_keys WHERE name = 'bot'")).rows[0] as { id: string };
+    const hash = async () => ((await query(`SELECT ${PARAMS_HASH_SQL} AS hash FROM zalo_actions a WHERE a.id = $1`, [item.id])).rows[0] as { hash: string }).hash;
+    const open = (shownHash: string) => openConfirmation(database.pool, { actionId: item.id, keyId: key.id, channel: "cli", nonceHash: null, summary: "x", shownHash });
+    const old = await hash();
+    await query(`UPDATE zalo_actions SET target = target || '{"name":"Tên khác"}' WHERE id = $1`, [item.id]);
+    expect(await open(old)).toEqual({ ok: false, reason: "not_draft" });
+    expect((await query("SELECT status FROM zalo_actions WHERE id = $1", [item.id])).rows).toEqual([{ status: "draft" }]);
+    expect(await open(await hash())).toMatchObject({ ok: true });
+  });
+
+  it("does not ask when the draft no longer makes sense, and the draft stays", async () => {
     const item = await drafted("group.remove_members", { uids: [BA] });
     groups["500"]!.members = [ME, TU];
-    expect(await approve(item.id)).toMatchObject({ status: "done", result: { changed: false } });
+    const response = await call("POST", `/v1/actions/${item.id}/run`, { confirm: true });
+    expect([response.statusCode, codeOf(response)]).toEqual([409, "target_gone"]);
+    expect((await itemOf(item.id)).status).toBe("draft");
+    expect(sent).toEqual([]);
+  });
+
+  it("will not hand a group to someone without a name, or leave one Zalo does not list", async () => {
+    groups["500"]!.members.push(HOA);
+    expect(codeOf(await create("group.transfer_owner", { uid: HOA }))).toBe("not_supported");
+    client.read = async (what) => what.name === "getAllGroups" ? { gridVerMap: { "999": "1" } } : read(what);
+    expect(codeOf(await create("group.disperse"))).toBe("not_supported");
+    // Nhóm lớn: Zalo không liệt kê chính mình trong thành viên, vẫn rời được.
+    client.read = read;
+    groups["501"] = { ...groups["500"]!, members: [BA], owner: BA, admins: [], total: 900 };
+    expect((await create("group.leave", {}, keys.bot, "501")).statusCode).toBe(201);
+  });
+
+  it("leaves only when someone else owns the group", async () => {
+    groups["501"] = { ...groups["500"]!, members: [ME] };
+    expect(codeOf(await create("group.leave"))).toBe("not_allowed");
+    Object.assign(groups["500"]!, { owner: BA, admins: [] });
+    expect((await go("group.leave", { silent: true })).status).toBe("done");
+    expect(asked()).toContain("Rời im lặng");
+    expect(client.acts).toEqual([{ name: "leaveGroup", groupId: "500", silent: true }]);
+  });
+
+  it("does not disband a group that changed hands, and does not take silence for done", async () => {
+    const item = await drafted("group.disperse");
+    expect(await approve(item.id, () => { Object.assign(groups["500"]!, { owner: TU, admins: [ME] }); })).toMatchObject({ status: "draft", error: "target_gone" });
+    groups["500"]!.owner = ME;
+    client.actScript = async () => "";
+    await expect(direct(quick(), "group.disperse")).rejects.toMatchObject({ unknown: true, item: { error: "group_mismatch" } });
+    // Danh sách nhóm rỗng có thể là câu trả lời hỏng.
+    client.actScript = zalo;
+    await expect(direct(quick(), "group.disperse")).rejects.toMatchObject({ unknown: true, item: { error: "group_unverified" } });
+  });
+
+  it("is done without calling Zalo when it is already so, and ignores other people coming and going", async () => {
+    const item = await drafted("group.remove_members", { uids: [BA] });
+    expect(await approve(item.id, () => { groups["500"]!.members = [ME, TU]; })).toMatchObject({ status: "done", result: { changed: false } });
     expect(client.acts).toEqual([]);
     const next = await drafted("group.add_members", { uids: [LAN] });
     groups["500"]!.members.push(HOA);
