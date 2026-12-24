@@ -851,10 +851,12 @@ paths:
         Tin được trỏ tới (`poll_msg_id`, `msg_id`) phải nằm trong chính cuộc chat và chưa bị thu hồi.
         `message.undo` chỉ thu hồi tin do gateway gửi: `outbox_id` là nháp đã `sent` của chính cuộc chat.
         `message.delete_for_me` chỉ xoá ở phía chủ tài khoản, người khác vẫn thấy.
-        Việc nặng (`auto_reply.create`, `auto_reply.update`, và `confirm.test` để thử kênh xác nhận, không đổi gì trên Zalo) cần quyền `manage` (`key:create --manage`, không thì 403)
+        Việc nặng (`auto_reply.create`, `auto_reply.update`, mọi `group.*`, và `confirm.test` để thử kênh xác nhận, không đổi gì trên Zalo) cần quyền `manage` (`key:create --manage`, không thì 403)
         và gateway phải có kênh xác nhận (409 `confirm_off`).
         `auto_reply.*` là của cả tài khoản như `quick_message.*`. Đã có một luật khác nhắn mọi người đang bật: 409 `everyone_rule_on`.
         `auto_reply.disable` và `auto_reply.delete` không bị trần số thao tác, và vẫn chạy khi lần sửa trước còn treo; lúc đó kết quả là `result_unknown` (`auto_reply_unverified`): xem lại luật sau vài phút.
+        `group.*`: `group.create` là của cả tài khoản, bỏ `thread_id`. `group.create`, `group.add_members`, `group.invite`, `group.enable_link`, `group.disable_link` chỉ cho key phạm vi tất cả (không thì 403).
+        Người được thêm hay mời phải là người gateway đã biết. Thiếu vai trò trong nhóm: 409 `not_allowed`. Đã đúng như yêu cầu: 409 `nothing_to_do`. Gateway không làm an toàn được (vd đổi cài đặt nhóm đang chặn người): 409 `not_supported`.
         Tham số sai: 400 `invalid_params` kèm lý do. Tham số từng loại xem `ActionCreate`.
       requestBody:
         required: true
@@ -2194,7 +2196,7 @@ components:
       properties:
         action:
           type: string
-          enum: [poll.create, poll.vote, poll.lock, poll.add_options, poll.share, reminder.create, reminder.edit, reminder.remove, note.create, note.edit, reaction.add, message.undo, message.delete_for_me, conversation.pin, conversation.unpin, conversation.mute, conversation.unmute, conversation.archive, conversation.unarchive, conversation.mark_unread, conversation.mark_read, label.add, label.remove, quick_message.add, quick_message.update, quick_message.remove, auto_reply.create, auto_reply.update, auto_reply.disable, auto_reply.delete, confirm.test]
+          enum: [poll.create, poll.vote, poll.lock, poll.add_options, poll.share, reminder.create, reminder.edit, reminder.remove, note.create, note.edit, reaction.add, message.undo, message.delete_for_me, conversation.pin, conversation.unpin, conversation.mute, conversation.unmute, conversation.archive, conversation.unarchive, conversation.mark_unread, conversation.mark_read, label.add, label.remove, quick_message.add, quick_message.update, quick_message.remove, auto_reply.create, auto_reply.update, auto_reply.disable, auto_reply.delete, group.create, group.rename, group.settings, group.add_members, group.invite, group.remove_members, group.review_pending, group.add_deputies, group.remove_deputies, group.block_members, group.unblock_members, group.enable_link, group.disable_link, confirm.test]
         thread_id: { $ref: "#/components/schemas/Text" }
         params:
           type: object
@@ -2212,6 +2214,10 @@ components:
             `auto_reply.create`: `text` (≤ 500, không có ký tự ẩn), `from`, `to` (`HH:mm` giờ Việt Nam, `to` sau `from`), `audience` (everyone, strangers, only, except),
             `thread_ids` (1 đến 20 chat riêng gateway đã biết; chỉ khi `only` hay `except`). Luật mới luôn tắt. `auto_reply.update`: `rule_id`, `enabled` và các trường trên, bỏ trường nào thì giữ như cũ.
             `auto_reply.disable`, `auto_reply.delete`: `rule_id`.
+            `group.create`: `name` (≤ 100, một dòng), `uids` (1 đến 10 người). `group.rename`: `name`. `group.add_members`, `group.remove_members`, `group.add_deputies`, `group.remove_deputies`,
+            `group.block_members`, `group.unblock_members`: `uids`. `group.invite`: `uid`. `group.review_pending`: `uids`, `approve` (true cho vào, false từ chối).
+            `group.settings`: một hay nhiều trong `lock_name`, `highlight_admin`, `history_for_new`, `approve_members`, `lock_notes`, `lock_polls`, `lock_messages`, `hide_members` (chỉ cộng đồng), mỗi mục true hay false.
+            `group.enable_link`, `group.disable_link`: không có tham số; đọc link bằng `GET /v1/threads/{id}/link`.
     Action:
       type: object
       required: [id, thread_id, thread_name, thread_type, action, params, status, created_by, approved_by, approved_at, done_at, result, error, created_at, target]
@@ -2227,15 +2233,16 @@ components:
         approved_by: { type: [string, "null"] }
         approved_at: { type: [string, "null"], format: date-time }
         done_at: { type: [string, "null"], format: date-time }
-        result: { description: "Zalo trả gì khi chạy (dạng zca-js, có thể đổi); quá 16 KB thì chỉ có truncated." }
+        result: { description: "Zalo trả gì khi chạy (dạng zca-js, có thể đổi); quá 16 KB thì chỉ có truncated. `group.*`: `changed`, `verified` (false khi không đọc lại được), `group_id` và `link_enabled` của nhóm mới, `done`, `not_done`." }
         target:
           type: [object, "null"]
           description: |
             Thứ thao tác sẽ đụng tới, gateway tự tra, để người bấm xem trước. `kind`: `message` (`text` cắt 500 ký tự, `sender_name`, `ts`, `recalled`),
             `poll` (`question`, `options` được chọn), `draft` (chữ của nháp sẽ thu hồi), `reminder` (`title`, `start_at`), `note` (`title`), `label` (`label` sẽ gắn hay gỡ, `current_label` đang có),
-            `auto_reply` (`rule_id`, `before` và `after`: `enabled`, `text`, `from`, `to`, `audience`, `people`; `after` null khi xoá).
+            `auto_reply` (`rule_id`, `before` và `after`: `enabled`, `text`, `from`, `to`, `audience`, `people`; `after` null khi xoá),
+            `group` (`name`, `role` của chủ tài khoản: owner, deputy, member; `people`: `id`, `name`, `role`; `changes`: `field`, `before`, `after`).
             null khi thao tác không trỏ tới thứ gì, và với `quick_message.update`, `quick_message.remove` (chưa tra được).
-        error: { type: [string, "null"], description: "Mã lỗi ngắn khi failed (vd zalo_114, network, timeout_unknown, interrupted_unknown khi gateway sập giữa chừng, labels_mismatch và labels_unverified khi đọc lại bộ nhãn thấy lệch hay không đọc được, auto_reply_mismatch và auto_reply_unverified cũng vậy với trả lời tự động, action_failed). Việc nặng: `confirm_declined`, `confirm_expired`, `confirm_interrupted` khi rejected; khi quay về draft sau lúc chủ tài khoản đồng ý thì là lý do chưa chạy (vd send_disabled, zalo_unavailable, target_gone, key_gone)." }
+        error: { type: [string, "null"], description: "Mã lỗi ngắn khi failed (vd zalo_114, network, timeout_unknown, interrupted_unknown khi gateway sập giữa chừng, labels_mismatch và labels_unverified khi đọc lại bộ nhãn thấy lệch hay không đọc được, auto_reply_mismatch và auto_reply_unverified cũng vậy với trả lời tự động, group_mismatch và group_unverified cũng vậy với nhóm, partial khi Zalo chỉ nhận một số người (xem `result.done`, `result.not_done`), refused khi Zalo không nhận ai, action_failed). Việc nặng: `confirm_declined`, `confirm_expired`, `confirm_interrupted` khi rejected; khi quay về draft sau lúc chủ tài khoản đồng ý thì là lý do chưa chạy (vd send_disabled, zalo_unavailable, target_gone, key_gone, earlier_write_pending)." }
         confirm:
           type: object
           description: Chỉ có trong câu trả lời 202 của `run`.

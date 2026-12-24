@@ -10,6 +10,7 @@ import {
 import { ConfirmationFlow, ConfirmLimitError, ConfirmOffError, ConfirmUndeliveredError, PRESS_TEXT } from "../actions/confirm.js";
 import { planAutoReply } from "../actions/autoReplies.js";
 import { ACTION_NAMES, isActionName, isAutoReplyAction, isLabelAction, parseParams, scopeOf, type ActionName } from "../actions/catalog.js";
+import { ALL_SCOPE_ACTIONS, GroupPlanError, isGroupAction, needsAllScope, planGroup } from "../actions/groups.js";
 import { ConfirmTooLongError, isHeavy } from "../actions/heavy.js";
 import { lookUpTarget, needsLookup, type StoredTarget } from "../actions/lookup.js";
 import { CONFIRM_OFF, type ConfirmSettings } from "../confirm/settings.js";
@@ -79,7 +80,7 @@ type Row = Record<string, unknown> & {
 };
 
 /** Thêm `target`: thứ thao tác sẽ đụng tới, do gateway tự tra (không phải lời app khai), để người bấm biết mình duyệt gì. */
-function present(row: Row): Record<string, unknown> {
+function present(row: Row, key: ApiKey): Record<string, unknown> {
   const { stored_target: stored, m_id, m_type, m_attachment, m_recalled_at, m_text, m_sender_name, m_ts, o_id, o_kind, o_text, o_sent_at, ...item } = row;
   let target: Record<string, unknown> | null = stored;
   if (m_id !== null) {
@@ -91,12 +92,19 @@ function present(row: Row): Record<string, unknown> {
   } else if (o_id !== null) {
     target = { kind: "draft", draft_kind: o_kind, text: o_text, sent_at: o_sent_at };
   }
+  // Nháp nhóm do key khác tạo có thể mang tên chat riêng: key hẹp chỉ thấy mã người.
+  if (target?.kind === "group" && !key.scope.all && item.created_by !== key.name) {
+    const result = item.result as Record<string, unknown> | null;
+    return { ...item, target: { ...target, people: unnamed(target.people) },
+      result: result && { ...result, ...(result.done ? { done: unnamed(result.done) } : {}), ...(result.not_done ? { not_done: unnamed(result.not_done) } : {}) } };
+  }
   return { ...item, target };
 }
+const unnamed = (people: unknown): unknown => Array.isArray(people) ? people.map((person: object) => ({ ...person, name: null })) : people;
 
-/** Thao tác cả tài khoản (thread rỗng) và thao tác nhãn chỉ hiện cho key phạm vi tất cả; thao tác của cuộc chat theo phạm vi key. */
+/** Thao tác cả tài khoản (thread rỗng), thao tác nhãn, thêm người và link nhóm chỉ hiện cho key phạm vi tất cả; thao tác của cuộc chat theo phạm vi key. */
 const visible = (key: ApiKey, params: unknown[]): string =>
-  key.scope.all ? "true" : `(a.thread_id IS NOT NULL AND a.action NOT LIKE 'label.%' AND ${inScope(key.scope, "a.thread_id", params)})`;
+  key.scope.all ? "true" : `(a.thread_id IS NOT NULL AND a.action NOT LIKE 'label.%' AND a.action <> ALL($${params.push(ALL_SCOPE_ACTIONS)}::text[]) AND ${inScope(key.scope, "a.thread_id", params)})`;
 
 export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (request: FastifyRequest) => ApiKey, zaloClient: () => ZaloClient | null, reads: ZaloReads,
   confirm: ConfirmSettings = CONFIRM_OFF, confirmFetch?: typeof fetch): void {
@@ -147,7 +155,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
     const result = await pool.query<Row>(
       `SELECT ${COLUMNS} FROM ${FROM} WHERE a.id = $1::bigint AND ${visible(key, params)}`, params);
     if (!result.rows[0]) throw notFound();
-    return present(result.rows[0]);
+    return present(result.rows[0], key);
   };
 
   /** Tin trong cuộc chat (và cùng cuộc chat) của thao tác; không có hay đã thu hồi: 400 như nhau. */
@@ -172,6 +180,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
       } else {
         if (thread === undefined) throw new ApiError(400, "invalid_params", `${action} needs thread_id`);
         if (isLabelAction(action) && !key.scope.all) throw new ApiError(403, "forbidden", "Only a key that sees every chat can change labels");
+        if (needsAllScope(action) && !key.scope.all) throw new ApiError(403, "forbidden", "Only a key that sees every chat can bring people into a group or change its link");
         const params: unknown[] = [thread];
         const found = await pool.query<{ type: "group" | "user" }>(`SELECT t.type FROM threads t WHERE t.id = $1 AND ${inScope(key.scope, "t.id", params)}`, params);
         const row = found.rows[0];
@@ -203,6 +212,16 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
         if (!looked) throw new ApiError(400, "invalid_params", "Zalo does not list this reminder, note, poll option or label (reminders and notes: only the first 50 of this chat are checked)");
         if (looked.labels?.otherLabel && p.replace !== true) throw new ApiError(409, "has_other_label", "This chat already has another label; use replace: true to move it");
         target = looked.target;
+      }
+      if (isGroupAction(action)) {
+        const ownId = zaloClient()?.getOwnId();
+        if (!ownId) throw new ApiError(503, "zalo_unavailable", "Zalo session is not ready");
+        try {
+          target = (await planGroup(action, p, chat?.id ?? null, { read: (call) => reads(key, call, { fresh: true }), peopleOf: service.peopleOf(key.scope.all), ownId })).target;
+        } catch (error) {
+          if (error instanceof GroupPlanError) throw new ApiError(error.code === "invalid_params" ? 400 : 409, error.code, error.message);
+          throw error;
+        }
       }
       if (isAutoReplyAction(action)) {
         if (Array.isArray(p.thread_ids)) {
@@ -241,7 +260,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
         params,
       );
       request.rowsReturned = result.rows.length;
-      return { data: result.rows.map(present) };
+      return { data: result.rows.map((row) => present(row, keyOf(request))) };
     },
   );
 

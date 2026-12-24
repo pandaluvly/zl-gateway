@@ -10,6 +10,7 @@ import { hasRecentIncoming } from "../recentIncoming.js";
 import { PARAMS_HASH_SQL } from "../confirm/store.js";
 import { checkAutoReply, isStop, planAutoReply, type AutoReplyPlan, type NamesOf } from "./autoReplies.js";
 import { isAutoReplyAction, isLabelAction, isOutward, MUTE_DURATIONS, REACTION_ICONS, REMINDER_REPEAT, type ActionName } from "./catalog.js";
+import { GroupPlanError, isGroupAction, planGroup, type GroupCheck, type GroupTarget, type PeopleOf } from "./groups.js";
 import { isHeavy } from "./heavy.js";
 import { parseLabels, sameLabels, type LabelSet } from "./labels.js";
 import { lookUpTarget, needsLookup, sameTarget, type LookupResult, type StoredTarget, type ZaloLookup } from "./lookup.js";
@@ -61,6 +62,11 @@ export class ActionAutoRepliesBusyError extends Error {
   override readonly name = "ActionAutoRepliesBusyError";
   constructor() { super("An earlier auto-reply change has not finished on Zalo yet; try again later"); }
 }
+/** Lần ghi nặng trước đó trên cùng nhóm hết giờ mà chưa ngã ngũ: đọc lúc này có thể ra bản cũ. */
+export class ActionEarlierWriteError extends Error {
+  override readonly name = "ActionEarlierWriteError";
+  constructor() { super("An earlier change to this group has not finished on Zalo yet; try again later"); }
+}
 /** Đã có một luật nhắn tất cả mọi người đang bật. */
 export class ActionEveryoneRuleError extends Error {
   override readonly name = "ActionEveryoneRuleError";
@@ -69,7 +75,7 @@ export class ActionEveryoneRuleError extends Error {
 /** Đã ghi lên Zalo nhưng đọc lại không khớp, hoặc không đọc lại được. */
 class ReadBackError extends Error {
   override readonly name = "ReadBackError";
-  constructor(readonly check: "labels_mismatch" | "labels_unverified" | "auto_reply_mismatch" | "auto_reply_unverified") { super(check); }
+  constructor(readonly check: "labels_mismatch" | "labels_unverified" | "auto_reply_mismatch" | "auto_reply_unverified" | NonNullable<GroupCheck["error"]>) { super(check); }
 }
 /** Việc nặng mà gọi chạy thẳng, không qua xác nhận của chủ tài khoản. */
 export class ActionNeedsConfirmError extends Error {
@@ -94,7 +100,7 @@ export class ActionFailedError extends Error {
   override readonly name = "ActionFailedError";
   constructor(readonly item: ActionItem) { super(`action ${item.id} failed: ${item.error}`); }
   /** Hết giờ hay đứt mạng: Zalo có thể đã nhận. Người bấm phải xem trên Zalo trước khi tạo lại. */
-  get unknown(): boolean { return ["timeout_unknown", "network", "labels_mismatch", "labels_unverified", "auto_reply_mismatch", "auto_reply_unverified"].includes(this.item.error ?? ""); }
+  get unknown(): boolean { return ["timeout_unknown", "network", "labels_mismatch", "labels_unverified", "auto_reply_mismatch", "auto_reply_unverified", "group_mismatch", "group_unverified"].includes(this.item.error ?? ""); }
 }
 
 /** Mã lỗi ngắn cho cột `error`: không chép message của Zalo. */
@@ -139,8 +145,11 @@ export class ActionService {
   private autoReplyQueue: Promise<unknown> = Promise.resolve();
   private readonly autoReplyWrites = new Set<Promise<unknown>>();
 
+  /** Lần ghi nặng chưa ngã ngũ, theo thứ nó đổi (`group:<mã>`). */
+  private readonly heavyWrites = new Map<string, Set<Promise<unknown>>>();
+
   constructor(private readonly database: Pool, private readonly client: () => ZaloClient | null, private readonly environment: NodeJS.ProcessEnv = process.env,
-    private readonly timeoutMs: number = ACTION_LIMITS.timeoutMs) {}
+    private readonly timeoutMs: number = ACTION_LIMITS.timeoutMs, private readonly recheckMs = 5_000) {}
 
   async create(threadId: string | null, action: ActionName, params: Record<string, unknown>, createdBy: string, target: StoredTarget | null = null): Promise<ActionItem> {
     const result = await this.database.query<ActionItem>(
@@ -187,6 +196,26 @@ export class ActionService {
       if (row.action !== "auto_reply.disable" && !sameTarget(row.target, plan.target)) throw new ActionTargetError("The auto-reply changed on Zalo after this draft was made; create a new draft");
       if (plan.otherEveryone) throw new ActionEveryoneRuleError();
       return { target: plan.target, autoReply: plan };
+    }
+    if (isGroupAction(row.action)) {
+      const ownId = this.client()?.getOwnId();
+      if (!ownId) throw new ActionUnavailableError();
+      if (row.action !== "group.create" && (!row.thread_id || row.thread_type !== "group")) throw new ActionTargetError("This action is only for groups");
+      const writeKey = row.action === "group.create" ? "group:new" : `group:${row.thread_id}`;
+      // Xem trước khi đọc, như trả lời tự động.
+      if (this.heavyWrites.has(writeKey)) throw new ActionEarlierWriteError();
+      try {
+        // Tên giữ như chủ tài khoản đã đọc trong tin xác nhận.
+        const shown = new Map(((row.target as Partial<GroupTarget> | null)?.people ?? []).map((person) => [person.id, person.name]));
+        const peopleOf: PeopleOf = async (uids) => new Map([...await this.peopleOf(false)(uids)].map(([id, name]) => [id, shown.get(id) ?? name]));
+        const plan = await planGroup(row.action, row.params, row.thread_id, { read, peopleOf, ownId, running: true, recheckMs: this.recheckMs });
+        // `call` null: Zalo đã đúng như muốn, không ghi gì nên không cần so.
+        if (plan.call && !sameTarget(row.target, plan.target)) throw new ActionTargetError("The group changed on Zalo after this draft was made; create a new draft");
+        return { target: plan.target, group: plan };
+      } catch (error) {
+        if (error instanceof GroupPlanError) throw new ActionTargetError(error.message);
+        throw error;
+      }
     }
     if (!needsLookup(row.action)) return null;
     if (!row.thread_id || !row.thread_type) throw new ActionTargetError("This action needs a chat");
@@ -293,13 +322,19 @@ export class ActionService {
             const write: Promise<unknown> = acting.then(() => undefined, () => undefined).then(() => { this.autoReplyWrites.delete(write); });
             this.autoReplyWrites.add(write);
           }
+          if (looked?.group) {
+            const { writeKey } = looked.group;
+            const writes = this.heavyWrites.get(writeKey) ?? new Set<Promise<unknown>>();
+            const write: Promise<unknown> = acting.then(() => undefined, () => undefined).then(() => { writes.delete(write); if (writes.size === 0) this.heavyWrites.delete(writeKey); });
+            this.heavyWrites.set(writeKey, writes.add(write));
+          }
           results.push(await Promise.race([
             acting,
             new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("zalo_action_timeout")), this.timeoutMs); }),
           ]));
         } catch (error) {
           // zca-js đọc phần trả lời SAU khi Zalo đã nhận: lỗi không có mã Zalo thì chưa chắc là bị từ chối. Đọc lại bên dưới mới biết.
-          if ((call.name !== "updateLabels" && !looked?.autoReply) || actionErrorCode(error) !== "action_failed") throw error;
+          if ((call.name !== "updateLabels" && !looked?.autoReply && !looked?.group) || actionErrorCode(error) !== "action_failed") throw error;
         } finally {
           if (timer) clearTimeout(timer);
         }
@@ -315,6 +350,16 @@ export class ActionService {
         results.length = 0;
         const ruleId = looked.autoReply.call ? await this.checkAutoReply(looked.autoReply, read) : looked.autoReply.ruleId;
         results.push({ changed: looked.autoReply.call !== null, rule_id: ruleId });
+      }
+      if (looked?.group) {
+        // Zalo trả cả link và lý do từng người: chỉ lưu phần gateway tự kết luận.
+        const [response] = results;
+        results.length = 0;
+        if (looked.group.call) {
+          const { error, result } = await looked.group.check(response);
+          results.push(result);
+          if (error) throw new ReadBackError(error);
+        } else results.push({ changed: false });
       }
     } catch (error) {
       const code = actionErrorCode(error);
@@ -359,6 +404,13 @@ export class ActionService {
     const found = await this.database.query<{ id: string; name: string | null }>(
       `SELECT u.id, coalesce(t.name, p.display_name, p.zalo_name) AS name FROM unnest($1::text[]) AS u(id)
        LEFT JOIN threads t ON t.id = u.id AND t.type = 'user' LEFT JOIN people p ON p.uid = u.id`, [uids]);
+    return new Map(found.rows.map((row) => [row.id, row.name]));
+  };
+
+  /** Người gateway đã biết, kèm tên. `chatNames`: dùng cả tên chat riêng, chỉ cho key thấy tất cả. Người lạ không có trong kết quả. */
+  readonly peopleOf = (chatNames: boolean): PeopleOf => async (uids) => {
+    const found = await this.database.query<{ id: string; name: string | null }>(
+      `SELECT p.uid AS id, coalesce(CASE WHEN $2::boolean THEN t.name END, p.display_name, p.zalo_name) AS name FROM people p LEFT JOIN threads t ON t.id = p.uid AND t.type = 'user' WHERE p.uid = ANY($1::text[])`, [uids, chatNames]);
     return new Map(found.rows.map((row) => [row.id, row.name]));
   };
 
@@ -412,6 +464,10 @@ export class ActionService {
     };
     const chat = () => ({ threadId: thread().id, kind: thread().type });
 
+    if (isGroupAction(action)) {
+      if (!looked?.group) throw new ActionTargetError("The group was not read");
+      return looked.group.call ? [looked.group.call] : [];
+    }
     switch (action) {
       case "poll.create": {
         const expires = p.expires_at === undefined ? undefined : ms(p.expires_at);

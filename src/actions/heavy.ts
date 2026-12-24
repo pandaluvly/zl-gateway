@@ -1,9 +1,11 @@
 // Việc nặng: chỉ chạy sau khi chủ tài khoản đồng ý ở kênh riêng (spec 2026-12-23 xác nhận việc nặng).
 // Thêm loại nặng là thêm một dòng ở đây; thiếu câu mô tả thì không biên dịch được.
+import { describeGroup, GROUP_ACTIONS, type GroupActionName, type GroupTarget } from "./groups.js";
+import { oneLine } from "./text.js";
 import { describeAutoReply, type AutoReplyTarget } from "./autoReplies.js";
 import type { ActionName } from "./catalog.js";
 
-export type HeavyActionName = Extract<ActionName, "confirm.test" | "auto_reply.create" | "auto_reply.update">;
+export type HeavyActionName = Extract<ActionName, "confirm.test" | "auto_reply.create" | "auto_reply.update" | GroupActionName>;
 type Heavy = Readonly<{
   /** Việc sắp làm và ai bị ảnh hưởng, mỗi ý một dòng. */
   describe: (params: Record<string, unknown>, target: unknown) => string[];
@@ -12,23 +14,25 @@ type Heavy = Readonly<{
 
 const autoReply: Heavy = { describe: (_params, target) => describeAutoReply(target as AutoReplyTarget), irreversible: false };
 
+const group = (action: GroupActionName): Heavy => ({ describe: (params, target) => describeGroup(action, params, target as GroupTarget), irreversible: false });
+
 const HEAVY: Readonly<Record<HeavyActionName, Heavy>> = {
   "confirm.test": { describe: () => ["Thử nút xác nhận. Không đổi gì trên Zalo."], irreversible: false },
   "auto_reply.create": autoReply,
   "auto_reply.update": autoReply,
+  ...Object.fromEntries(GROUP_ACTIONS.map((action) => [action, group(action)])) as Record<GroupActionName, Heavy>,
 };
 
 export const isHeavy = (action: ActionName): action is HeavyActionName => Object.hasOwn(HEAVY, action);
 
-/** Tên nhóm, tên key do người khác đặt: bỏ xuống dòng và ký tự điều khiển để không giả được một dòng của tin xác nhận. */
-export const oneLine = (value: string, max = 100): string => {
-  const clean = value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\s]+/gu, " ").trim();
-  return [...clean].length > max ? `${[...clean].slice(0, max - 1).join("")}…` : clean;
-};
+export { oneLine };
 
 export function summarize(item: { id: string; action: HeavyActionName; params: Record<string, unknown>; target?: unknown; thread_id: string | null; thread_name: string | null; thread_type: string | null }, keyName: string, minutes: number): string {
   const { describe, irreversible } = HEAVY[item.action];
-  return confirmText({ id: item.id, lines: describe(item.params, item.target ?? null), irreversible, thread: item.thread_id === null ? null : { id: item.thread_id, name: item.thread_name, type: item.thread_type }, keyName, minutes });
+  // Tên nhóm vừa đọc từ Zalo, không phải bản lưu có thể đã cũ.
+  const live = item.target as { kind?: unknown; name?: unknown } | null | undefined;
+  const threadName = live?.kind === "group" && typeof live.name === "string" ? live.name : item.thread_name;
+  return confirmText({ id: item.id, lines: describe(item.params, item.target ?? null), irreversible, thread: item.thread_id === null ? null : { id: item.thread_id, name: threadName, type: item.thread_type }, keyName, minutes });
 }
 
 const MAX_DESCRIPTION = 3000;

@@ -16,9 +16,10 @@ import { parseButton, TelegramConfirmChannel, TelegramConfirmError } from "../co
 import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
 import type { ZaloClient } from "../zalo/client.js";
+import { ALL_SCOPE_ACTIONS } from "./groups.js";
 import { isHeavy, summarize } from "./heavy.js";
 import {
-  ActionAutoRepliesBusyError, ActionDisabledError, ActionEveryoneRuleError, ActionFailedError, ActionNoRecentIncomingError, ActionRateLimitError, ActionStateError, ActionTargetError, ActionUnavailableError, type ActionItem, type ActionService,
+  ActionAutoRepliesBusyError, ActionDisabledError, ActionEarlierWriteError, ActionEveryoneRuleError, ActionFailedError, ActionNoRecentIncomingError, ActionRateLimitError, ActionStateError, ActionTargetError, ActionUnavailableError, type ActionItem, type ActionService,
 } from "./index.js";
 
 export class ConfirmOffError extends Error {
@@ -52,6 +53,7 @@ function notRun(error: unknown): { code: string; text: string } {
   if (error instanceof ActionNoRecentIncomingError) return { code: "no_recent_incoming", text: "30 ngày qua không ai nhắn trong cuộc chat này" };
   if (error instanceof ActionEveryoneRuleError) return { code: "everyone_rule_on", text: "đang có một luật khác nhắn tất cả mọi người" };
   if (error instanceof ActionAutoRepliesBusyError) return { code: "auto_replies_busy", text: "lần sửa trả lời tự động trước còn treo ở Zalo" };
+  if (error instanceof ActionEarlierWriteError) return { code: "earlier_write_pending", text: "lần đổi trước ở cùng nhóm còn treo ở Zalo" };
   if (error instanceof ActionTargetError) return { code: "target_gone", text: "nội dung hoặc nơi nhận đã đổi sau lúc xin" };
   if (error instanceof KeyGoneError) return { code: "key_gone", text: "key xin việc này đã bị thu hồi hoặc mất quyền" };
   if (error instanceof ApiError) return { code: error.code, text: "không đọc lại được từ Zalo" };
@@ -214,8 +216,8 @@ export class ConfirmationFlow {
     let text: string;
     try {
       const key = await this.keyStillAllowed(confirmation);
-      await this.service.run(id, `confirm:${confirmation.channel}`, (call) => this.reads(key, call, { fresh: true }), { paramsHash: confirmation.params_hash });
-      text = outcomeText({ status: "done", error: null, result: null });
+      const item = await this.service.run(id, `confirm:${confirmation.channel}`, (call) => this.reads(key, call, { fresh: true }), { paramsHash: confirmation.params_hash });
+      text = outcomeText(item);
     } catch (error) {
       if (error instanceof ActionFailedError) {
         text = outcomeText(error.item);
@@ -237,8 +239,8 @@ export class ConfirmationFlow {
     const key = await keyById(this.pool, confirmation.key_id);
     if (!key?.canManage || !key.canDraft) throw new KeyGoneError();
     if (!key.scope.all) {
-      const params: unknown[] = [confirmation.action_id];
-      const seen = await this.pool.query(`SELECT 1 FROM zalo_actions a WHERE a.id = $1 AND a.thread_id IS NOT NULL AND ${inScope(key.scope, "a.thread_id", params)}`, params);
+      const params: unknown[] = [confirmation.action_id, ALL_SCOPE_ACTIONS];
+      const seen = await this.pool.query(`SELECT 1 FROM zalo_actions a WHERE a.id = $1 AND a.thread_id IS NOT NULL AND a.action <> ALL($2::text[]) AND ${inScope(key.scope, "a.thread_id", params)}`, params);
       if (seen.rows.length === 0) throw new KeyGoneError();
     }
     return key;
