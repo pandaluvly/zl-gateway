@@ -10,6 +10,7 @@ import {
 import { ConfirmationFlow, ConfirmLimitError, ConfirmOffError, ConfirmUndeliveredError, PRESS_TEXT } from "../actions/confirm.js";
 import { planAutoReply } from "../actions/autoReplies.js";
 import { ACTION_NAMES, isActionName, isAutoReplyAction, isLabelAction, parseParams, scopeOf, type ActionName } from "../actions/catalog.js";
+import { GroupPlanError, isGroupAction, planGroup, takesOutsiders } from "../actions/groups.js";
 import { ConfirmTooLongError, isHeavy } from "../actions/heavy.js";
 import { lookUpTarget, needsLookup, type StoredTarget } from "../actions/lookup.js";
 import { CONFIRM_OFF, type ConfirmSettings } from "../confirm/settings.js";
@@ -172,6 +173,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
       } else {
         if (thread === undefined) throw new ApiError(400, "invalid_params", `${action} needs thread_id`);
         if (isLabelAction(action) && !key.scope.all) throw new ApiError(403, "forbidden", "Only a key that sees every chat can change labels");
+        if (isGroupAction(action) && takesOutsiders(action) && !key.scope.all) throw new ApiError(403, "forbidden", "Only a key that sees every chat can bring people into a group");
         const params: unknown[] = [thread];
         const found = await pool.query<{ type: "group" | "user" }>(`SELECT t.type FROM threads t WHERE t.id = $1 AND ${inScope(key.scope, "t.id", params)}`, params);
         const row = found.rows[0];
@@ -203,6 +205,16 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
         if (!looked) throw new ApiError(400, "invalid_params", "Zalo does not list this reminder, note, poll option or label (reminders and notes: only the first 50 of this chat are checked)");
         if (looked.labels?.otherLabel && p.replace !== true) throw new ApiError(409, "has_other_label", "This chat already has another label; use replace: true to move it");
         target = looked.target;
+      }
+      if (isGroupAction(action)) {
+        const ownId = zaloClient()?.getOwnId();
+        if (!ownId) throw new ApiError(503, "zalo_unavailable", "Zalo session is not ready");
+        try {
+          target = (await planGroup(action, p, chat?.id ?? null, { read: (call) => reads(key, call, { fresh: true }), peopleOf: service.peopleOf, ownId })).target;
+        } catch (error) {
+          if (error instanceof GroupPlanError) throw new ApiError(error.code === "invalid_params" ? 400 : 409, error.code, error.message);
+          throw error;
+        }
       }
       if (isAutoReplyAction(action)) {
         if (Array.isArray(p.thread_ids)) {

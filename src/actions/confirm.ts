@@ -18,7 +18,7 @@ import { logger } from "../logger.js";
 import type { ZaloClient } from "../zalo/client.js";
 import { isHeavy, summarize } from "./heavy.js";
 import {
-  ActionAutoRepliesBusyError, ActionDisabledError, ActionEveryoneRuleError, ActionFailedError, ActionNoRecentIncomingError, ActionRateLimitError, ActionStateError, ActionTargetError, ActionUnavailableError, type ActionItem, type ActionService,
+  ActionAutoRepliesBusyError, ActionDisabledError, ActionEarlierWriteError, ActionEveryoneRuleError, ActionFailedError, ActionNoRecentIncomingError, ActionRateLimitError, ActionStateError, ActionTargetError, ActionUnavailableError, type ActionItem, type ActionService,
 } from "./index.js";
 
 export class ConfirmOffError extends Error {
@@ -52,6 +52,7 @@ function notRun(error: unknown): { code: string; text: string } {
   if (error instanceof ActionNoRecentIncomingError) return { code: "no_recent_incoming", text: "30 ngày qua không ai nhắn trong cuộc chat này" };
   if (error instanceof ActionEveryoneRuleError) return { code: "everyone_rule_on", text: "đang có một luật khác nhắn tất cả mọi người" };
   if (error instanceof ActionAutoRepliesBusyError) return { code: "auto_replies_busy", text: "lần sửa trả lời tự động trước còn treo ở Zalo" };
+  if (error instanceof ActionEarlierWriteError) return { code: "earlier_write_pending", text: "lần đổi trước ở cùng nhóm còn treo ở Zalo" };
   if (error instanceof ActionTargetError) return { code: "target_gone", text: "nội dung hoặc nơi nhận đã đổi sau lúc xin" };
   if (error instanceof KeyGoneError) return { code: "key_gone", text: "key xin việc này đã bị thu hồi hoặc mất quyền" };
   if (error instanceof ApiError) return { code: error.code, text: "không đọc lại được từ Zalo" };
@@ -214,8 +215,8 @@ export class ConfirmationFlow {
     let text: string;
     try {
       const key = await this.keyStillAllowed(confirmation);
-      await this.service.run(id, `confirm:${confirmation.channel}`, (call) => this.reads(key, call, { fresh: true }), { paramsHash: confirmation.params_hash });
-      text = outcomeText({ status: "done", error: null, result: null });
+      const item = await this.service.run(id, `confirm:${confirmation.channel}`, (call) => this.reads(key, call, { fresh: true }), { paramsHash: confirmation.params_hash });
+      text = outcomeText(item);
     } catch (error) {
       if (error instanceof ActionFailedError) {
         text = outcomeText(error.item);

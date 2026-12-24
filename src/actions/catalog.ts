@@ -1,6 +1,7 @@
 // Danh sách đóng các thao tác thường (spec 2026-12-22 Phần B, B3) và luật tham số của từng loại.
 // Thêm loại ở đây là mở thêm quyền ghi trên tài khoản Zalo thật: phải có trong spec.
 import { z } from "zod";
+import { GROUP_SETTING_NAMES, type GroupSettingName } from "./groups.js";
 import { AUDIENCES, AUTO_REPLY_ACTIONS, hasHiddenText, type Audience, type AutoReplyActionName } from "./autoReplies.js";
 
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -40,6 +41,13 @@ const checkAutoReplyInput = (value: AutoReplyInput, context: z.RefinementCtx): v
   if (listed && !value.thread_ids) bad("thread_ids", "is required for this audience");
   if (!listed && value.thread_ids) bad("thread_ids", "is only for audience only or except");
 };
+
+// Quản lý nhóm (spec 2026-12-24 B4 §3).
+const uid = z.string().regex(/^\d{1,30}$/);
+const people = z.strictObject({ uids: z.array(uid).min(1).max(10).refine((ids) => new Set(ids).size === ids.length, "must be different") });
+const groupName = text(100).refine((value) => !hasHiddenText(value) && !value.includes("\n"), "must be one line without hidden characters").transform((value) => value.normalize("NFC"));
+const groupSettings = z.strictObject(Object.fromEntries(GROUP_SETTING_NAMES.map((name) => [name, z.boolean().optional()])) as Record<GroupSettingName, z.ZodOptional<z.ZodBoolean>>)
+  .refine((value) => Object.values(value).some((item) => item !== undefined), "nothing to change");
 
 export const ACTIONS = {
   "poll.create": { scope: "group", params: z.strictObject({
@@ -84,6 +92,20 @@ export const ACTIONS = {
     .refine((value) => Object.keys(value).length > 1, "nothing to change") },
   "auto_reply.disable": { scope: "account", params: z.strictObject(ruleId) },
   "auto_reply.delete": { scope: "account", params: z.strictObject(ruleId) },
+  // Mọi `group.*` là việc nặng.
+  "group.create": { scope: "account", params: people.extend({ name: groupName }) },
+  "group.rename": { scope: "group", params: z.strictObject({ name: groupName }) },
+  "group.settings": { scope: "group", params: groupSettings },
+  "group.add_members": { scope: "group", params: people },
+  "group.invite": { scope: "group", params: z.strictObject({ uid }) },
+  "group.remove_members": { scope: "group", params: people },
+  "group.review_pending": { scope: "group", params: people.extend({ approve: z.boolean() }) },
+  "group.add_deputies": { scope: "group", params: people },
+  "group.remove_deputies": { scope: "group", params: people },
+  "group.block_members": { scope: "group", params: people },
+  "group.unblock_members": { scope: "group", params: people },
+  "group.enable_link": { scope: "group", params: none },
+  "group.disable_link": { scope: "group", params: none },
   // Việc nặng (src/actions/heavy.ts). `confirm.test` không đổi gì trên Zalo: để người cài thử kênh xác nhận.
   "confirm.test": { scope: "account", params: none },
 } as const satisfies Record<string, Definition>;

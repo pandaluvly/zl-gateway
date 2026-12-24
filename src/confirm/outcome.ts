@@ -2,9 +2,18 @@
 // mọi lỗi khác đều có thể xảy ra SAU khi Zalo đã làm.
 export const UNKNOWN_TEXT = "Chưa rõ kết quả. Mở Zalo xem trước khi làm lại.";
 
+/** Tên đã được làm sạch lúc dựng kế hoạch (src/actions/groups.ts). */
+const names = (people: unknown): string => Array.isArray(people) && people.length > 0
+  ? people.map((person: { id?: unknown; name?: unknown }) => typeof person.name === "string" ? person.name : `mã …${String(person.id).slice(-6)}`).join(", ") : "không ai";
+
 export function outcomeText(action: Readonly<{ status: string; error: string | null; result: unknown }>): string {
-  if (action.status === "done") return "Đã làm xong.";
+  const detail = (action.result ?? {}) as { verified?: unknown; done?: unknown; not_done?: unknown };
+  if (action.status === "done") return detail.verified === false ? "Zalo báo đã nhận. Gateway không kiểm lại được, mở Zalo xem." : "Đã làm xong.";
   if (action.status === "failed") {
+    // Đã ghi mà đọc lại không khớp hay không đọc được: có kèm kết quả cũng vẫn là chưa rõ.
+    if (action.error === "group_mismatch" || action.error === "group_unverified") return UNKNOWN_TEXT;
+    if (action.error === "refused") return "Zalo không nhận, chưa làm được.";
+    if (action.error === "partial") return `Mới làm được một phần.\nĐược: ${names(detail.done)}\nChưa được: ${names(detail.not_done)}`;
     if (action.result !== null && action.result !== undefined) return "Mới làm được một phần thì lỗi. Mở Zalo xem trước khi làm lại.";
     return /^zalo_-?\d+$/.test(action.error ?? "") ? "Zalo không nhận, chưa làm được." : UNKNOWN_TEXT;
   }

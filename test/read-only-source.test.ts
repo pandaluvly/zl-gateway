@@ -24,7 +24,10 @@ const SPECIAL_CALL = /\.sendSpecial\s*\(/g;
 const ACTION_MEMBERS = new Set(["createPoll", "votePoll", "lockPoll", "addPollOptions", "sharePoll", "createReminder", "editReminder", "removeReminder",
   "createNote", "editNote", "addReaction", "undo", "deleteMessage", "setPinnedConversations", "setMute", "updateArchivedChatList", "addUnreadMark",
   "removeUnreadMark", "addQuickMessage", "updateQuickMessage", "removeQuickMessage", "updateLabels",
-  "createAutoReply", "updateAutoReply", "deleteAutoReply"]);
+  "createAutoReply", "updateAutoReply", "deleteAutoReply",
+  // Việc nặng với nhóm (spec 2026-12-24 B4 §3). Rời, giải tán, giao chủ nhóm chưa mở.
+  "createGroup", "changeGroupName", "updateGroupSettings", "addUserToGroup", "removeUserFromGroup", "inviteUserToGroups", "reviewPendingMemberRequest",
+  "addGroupDeputy", "removeGroupDeputy", "addGroupBlockedMember", "removeGroupBlockedMember", "enableGroupLink", "disableGroupLink"]);
 const ACTIONS = "src/actions/index.ts";
 const ACTIONS_API = "src/api/actions.ts";
 const ACT_CALL = /\.act\s*\(/g;

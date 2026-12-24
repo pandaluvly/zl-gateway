@@ -64,6 +64,7 @@ export type ZaloReadCall =
   | Readonly<{ name: "getPendingGroupMembers"; groupId: string }>
   | Readonly<{ name: "getGroupBlockedMember"; groupId: string; page: number; count: number }>
   | Readonly<{ name: "getGroupLinkDetail"; groupId: string }>
+  | Readonly<{ name: "getGroupInfo"; groupId: string }>
   | Readonly<{ name: "getAllFriends"; page: number; count: number }>
   | Readonly<{ name: "getAliasList"; page: number; count: number }>
   | Readonly<{ name: "getSentFriendRequest" }>
@@ -109,7 +110,17 @@ export type ZaloActionCall =
   /** Luật trả lời tự động: bật rồi thì Zalo tự nhắn. Chỉ gọi với bản dựng từ danh sách vừa đọc (src/actions/autoReplies.ts). */
   | Readonly<{ name: "createAutoReply"; content: string; enabled: boolean; startTime: number; endTime: number; scope: number; uids: readonly string[] }>
   | Readonly<{ name: "updateAutoReply"; ruleId: number; content: string; enabled: boolean; startTime: number; endTime: number; scope: number; uids: readonly string[] }>
-  | Readonly<{ name: "deleteAutoReply"; ruleId: number }>;
+  | Readonly<{ name: "deleteAutoReply"; ruleId: number }>
+  /** Quản lý nhóm (spec 2026-12-24 B4): việc nặng, chỉ chạy sau khi chủ tài khoản đồng ý (src/actions/groups.ts). */
+  | Readonly<{ name: "createGroup"; groupName: string; members: readonly string[] }>
+  | Readonly<{ name: "changeGroupName"; groupId: string; groupName: string }>
+  /** Ghi đè CẢ bộ cài đặt: luôn gửi đủ, dựng từ bản vừa đọc. */
+  | Readonly<{ name: "updateGroupSettings"; groupId: string; settings: Readonly<Record<
+      "blockName" | "signAdminMsg" | "setTopicOnly" | "enableMsgHistory" | "joinAppr" | "lockCreatePost" | "lockCreatePoll" | "lockSendMsg" | "lockViewMember", boolean>> }>
+  | Readonly<{ name: "addUserToGroup" | "removeUserFromGroup" | "addGroupDeputy" | "removeGroupDeputy" | "addGroupBlockedMember" | "removeGroupBlockedMember"; groupId: string; members: readonly string[] }>
+  | Readonly<{ name: "inviteUserToGroup"; groupId: string; userId: string }>
+  | Readonly<{ name: "reviewPendingMembers"; groupId: string; members: readonly string[]; approve: boolean }>
+  | Readonly<{ name: "enableGroupLink" | "disableGroupLink"; groupId: string }>;
 export type ZaloActionName = ZaloActionCall["name"];
 
 export interface ZaloClient {
@@ -228,6 +239,7 @@ export class RealZaloClient implements ZaloClient {
       case "getPendingGroupMembers": return this.api.getPendingGroupMembers(call.groupId);
       case "getGroupBlockedMember": return this.api.getGroupBlockedMember({ page: call.page, count: call.count }, call.groupId);
       case "getGroupLinkDetail": return this.api.getGroupLinkDetail(call.groupId);
+      case "getGroupInfo": return this.api.getGroupInfo(call.groupId);
       case "getAllFriends": return this.api.getAllFriends(call.count, call.page);
       case "getAliasList": return this.api.getAliasList(call.count, call.page);
       case "getSentFriendRequest": return this.api.getSentFriendRequest();
@@ -348,6 +360,19 @@ export class RealZaloClient implements ZaloClient {
       case "updateAutoReply": return this.api.updateAutoReply({
         id: call.ruleId, content: call.content, isEnable: call.enabled, startTime: call.startTime, endTime: call.endTime, scope: call.scope, uids: [...call.uids] });
       case "deleteAutoReply": return this.api.deleteAutoReply(call.ruleId);
+      case "createGroup": return this.api.createGroup({ name: call.groupName, members: [...call.members] });
+      case "changeGroupName": return this.api.changeGroupName(call.groupName, call.groupId);
+      case "updateGroupSettings": return this.api.updateGroupSettings({ ...call.settings }, call.groupId);
+      case "addUserToGroup": return this.api.addUserToGroup([...call.members], call.groupId);
+      case "removeUserFromGroup": return this.api.removeUserFromGroup([...call.members], call.groupId);
+      case "addGroupDeputy": return this.api.addGroupDeputy([...call.members], call.groupId);
+      case "removeGroupDeputy": return this.api.removeGroupDeputy([...call.members], call.groupId);
+      case "addGroupBlockedMember": return this.api.addGroupBlockedMember([...call.members], call.groupId);
+      case "removeGroupBlockedMember": return this.api.removeGroupBlockedMember([...call.members], call.groupId);
+      case "inviteUserToGroup": return this.api.inviteUserToGroups(call.userId, [call.groupId]);
+      case "reviewPendingMembers": return this.api.reviewPendingMemberRequest({ members: [...call.members], isApprove: call.approve }, call.groupId);
+      case "enableGroupLink": return this.api.enableGroupLink(call.groupId);
+      case "disableGroupLink": return this.api.disableGroupLink(call.groupId);
     }
   }
 

@@ -247,7 +247,7 @@ Luật chạy:
 
 ## Việc nặng: chủ tài khoản phải đồng ý
 
-Việc nặng là việc khó sửa lại hoặc ảnh hưởng nhiều người. App chỉ xin được, còn chủ tài khoản đồng ý ở một chỗ riêng mà app không giả được. Hiện gồm tạo và sửa [câu trả lời tự động](#câu-trả-lời-tự-động), cùng một việc để thử là `confirm.test`, không đổi gì trên Zalo.
+Việc nặng là việc khó sửa lại hoặc ảnh hưởng nhiều người. App chỉ xin được, còn chủ tài khoản đồng ý ở một chỗ riêng mà app không giả được. Hiện gồm tạo và sửa [câu trả lời tự động](#câu-trả-lời-tự-động), [quản lý nhóm](#quản-lý-nhóm), cùng một việc để thử là `confirm.test`, không đổi gì trên Zalo.
 
 Chọn cách đồng ý bằng `CONFIRM_CHANNEL`:
 
@@ -326,3 +326,28 @@ curl -s -H "Authorization: Bearer $ZG_KEY" -H 'content-type: application/json' \
   -d '{"action": "auto_reply.create", "params": {"text": "Dạ em nhận tin rồi, em trả lời sau nhé.", "from": "12:00", "to": "13:30", "audience": "strangers"}}' \
   http://zl-gateway:8790/v1/actions
 ```
+
+## Quản lý nhóm
+
+Mọi thao tác `group.*` là việc nặng: cần key có quyền `manage`, và chủ tài khoản đồng ý từng lần. Trần là 10 yêu cầu xác nhận trong 24 giờ, tính chung với các việc nặng khác.
+
+| Thao tác | Tham số |
+|---|---|
+| `group.create` | `name`, `uids`; không kèm `thread_id` |
+| `group.rename` | `name` |
+| `group.settings` | một hay nhiều mục, `true` hoặc `false`: `lock_name`, `highlight_admin`, `history_for_new`, `approve_members`, `lock_notes`, `lock_polls`, `lock_messages`, `hide_members` |
+| `group.add_members`, `group.remove_members` | `uids` |
+| `group.invite` | `uid` |
+| `group.review_pending` | `uids`, `approve` |
+| `group.add_deputies`, `group.remove_deputies` | `uids` |
+| `group.block_members`, `group.unblock_members` | `uids` |
+| `group.enable_link`, `group.disable_link` | không có |
+
+- Mỗi lần tối đa 10 người. Người được thêm hay mời phải là người gateway đã biết. Tạo nhóm, thêm người và mời người chỉ dành cho key phạm vi “tất cả”.
+- Gateway đọc nhóm từ Zalo lúc tạo nháp và đọc lại ngay trước khi chạy. Tên nhóm, vai trò của chủ tài khoản hay người trong yêu cầu đã đổi thì không chạy, báo `target_gone`.
+- Sau khi ghi, gateway đọc lại để so. Lệch hay không đọc được thì báo chưa rõ kết quả (`group_mismatch`, `group_unverified`), không tự làm lại.
+- Zalo chỉ nhận một số người thì thao tác là `failed` với mã `partial`. `result.done` và `result.not_done` ghi từng người.
+- `group.invite` không có cách đọc lại. Chạy xong thì `result.verified` là `false`.
+- Zalo ghi đè cả bộ cài đặt nhóm mỗi lần đổi. Gateway gửi lại nguyên các mục không được yêu cầu, và từ chối nhóm đang chặn người (`not_supported`), vì lần ghi đó có thể xoá danh sách chặn.
+- Link mời không nằm trong tin xác nhận hay kết quả. Đọc nó bằng `GET /v1/threads/<id>/link`.
+- Một lần đổi còn treo ở Zalo thì mọi việc nặng khác trên cùng nhóm phải đợi, báo `earlier_write_pending`. Nếu báo mãi thì xem nhóm trong app Zalo trước rồi mới khởi động lại gateway.
