@@ -71,6 +71,8 @@ export class ConfirmationFlow {
   private timer: NodeJS.Timeout | undefined;
   private polling: Promise<void> | null = null;
   private pollAfter = 0;
+  /** Tin đang được đổi thành “đang chạy”, theo mã yêu cầu: kết quả phải ghi sau, không bị đè. */
+  private readonly showing = new Map<string, Promise<unknown>>();
 
   constructor(private readonly pool: Pool, private readonly service: ActionService, private readonly settings: ConfirmSettings, private readonly reads: ZaloReads,
     private readonly zaloClient: () => ZaloClient | null, request: typeof fetch = fetch) {
@@ -121,7 +123,10 @@ export class ConfirmationFlow {
     const answered = await answerConfirmation(this.pool, { nonce: button.nonce }, button.approve);
     if (!answered) return "expired";
     logger.info("confirmation answered", { id: answered.action_id, approve: button.approve });
-    if (button.approve) void this.drain();
+    if (button.approve) {
+      this.showRunning(answered);
+      void this.drain();
+    }
     else void this.settleEnded();
     return button.approve ? "accepted" : "declined";
   }
@@ -136,6 +141,13 @@ export class ConfirmationFlow {
     const owner = userId === ownerId && chatId === expected;
     if (!await this.telegram.acknowledge(callbackId, owner ? "Đã nhận, kết quả hiện ngay trong tin." : PRESS_TEXT.not_owner)) return "unverified";
     return this.press(data, userId, chatId);
+  }
+
+  /** Bỏ nút ngay khi chủ tài khoản đồng ý, để không phải đoán là đã bấm hay chưa. Hỏng thì thôi: tin kết quả vẫn tới sau. */
+  private showRunning(confirmation: Confirmation): void {
+    if (!this.telegram || confirmation.message_id === null) return;
+    const shown = this.telegram.settle(confirmation.message_id, `${confirmation.summary}\n\nĐã đồng ý, đang chạy…`).catch(() => false).then(() => { this.showing.delete(confirmation.id); });
+    this.showing.set(confirmation.id, shown);
   }
 
   /** App rút thao tác đang chờ. */
@@ -255,6 +267,7 @@ export class ConfirmationFlow {
           : ended.confirmation_status === "expired" ? "Đã hết hạn, không chạy."
           : ended.confirmation_status === "cancelled" ? "App đã rút yêu cầu, không chạy."
           : ended.outcome ?? outcomeText(ended);
+        await this.showing.get(ended.id);
         if (await this.telegram.settle(ended.message_id, `${ended.summary}\n\n${text}`)) await markSettled(this.pool, ended.id);
       }
     } catch (error) {

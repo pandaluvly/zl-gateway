@@ -2233,7 +2233,7 @@ components:
         approved_by: { type: [string, "null"] }
         approved_at: { type: [string, "null"], format: date-time }
         done_at: { type: [string, "null"], format: date-time }
-        result: { description: "Zalo trả gì khi chạy (dạng zca-js, có thể đổi); quá 16 KB thì chỉ có truncated. `group.*`: `changed`, `verified` (false khi không đọc lại được), `group_id` và `link_enabled` của nhóm mới, `done`, `not_done`." }
+        result: { description: "Zalo trả gì khi chạy (dạng zca-js, có thể đổi); quá 16 KB thì chỉ có truncated. `group.*`: `changed`, `verified` (false khi không đọc lại được), `group_id` và `link_enabled` của nhóm mới, `done`, `not_done`; `different` là tên trường cài đặt của Zalo khác với mong đợi, `requested_ok` là mục được yêu cầu đã đúng chưa." }
         target:
           type: [object, "null"]
           description: |

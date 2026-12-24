@@ -30,7 +30,7 @@ type Role = "owner" | "deputy" | "member";
 type Person = { id: string; name: string | null; role: Role | null };
 /** Lưu ở `target`: nhóm và người như Zalo đang ghi. `changes` là giá trị cũ → mới của tên, cài đặt, link. */
 export type GroupTarget = { kind: "group"; name: string | null; role: Role | null; people: Person[]; changes: { field: string; before: string | boolean; after: string | boolean }[] };
-export type GroupResult = { changed: boolean; verified?: boolean; group_id?: string; link_enabled?: boolean; done?: { id: string; name: string | null }[]; not_done?: { id: string; name: string | null }[] };
+export type GroupResult = { changed: boolean; verified?: boolean; group_id?: string; link_enabled?: boolean; different?: string[]; requested_ok?: boolean; done?: { id: string; name: string | null }[]; not_done?: { id: string; name: string | null }[] };
 export type GroupCheck = Readonly<{ error: "partial" | "refused" | "group_mismatch" | "group_unverified" | null; result: GroupResult }>;
 export type GroupPlan = Readonly<{ target: GroupTarget; call: ZaloActionCall | null; writeKey: string; check: (response: unknown) => Promise<GroupCheck> }>;
 export type GroupRead = (call: ZaloReadCall) => Promise<unknown>;
@@ -74,6 +74,8 @@ async function readBlocked(read: GroupRead, groupId: string): Promise<Map<string
 
 async function readPending(read: GroupRead, groupId: string): Promise<Map<string, string | null> | null> {
   const { users } = record(await read({ name: "getPendingGroupMembers", groupId }));
+  // Không ai chờ thì Zalo trả null, không phải danh sách rỗng (thử thật 24/12/2026).
+  if (users === null) return new Map();
   if (!Array.isArray(users)) return null;
   const pending = new Map<string, string | null>();
   for (const item of users.map(record)) {
@@ -222,11 +224,15 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
       for (const name of wanted) settings[GROUP_SETTINGS[name]] = params[name] === true;
       // So mọi mục Zalo trả, kể cả mục không gửi: đổi nhầm mục khác cũng phải thấy.
       const expected: Record<string, unknown> = { ...before, ...Object.fromEntries(Object.entries(settings).map(([field, on]) => [field, on ? 1 : 0])) };
-      const matches = (state: Group): boolean => Object.keys(expected).every((field) => state.settings[field] === expected[field]);
+      const differentIn = (state: Group): string[] => Object.keys(expected).filter((field) => state.settings[field] !== expected[field]);
+      const matches = (state: Group): boolean => differentIn(state).length === 0;
       return { target: targetOf([], changes), call: same.length === changes.length ? null : { name: "updateGroupSettings", groupId, settings }, writeKey,
         check: async () => {
           const now = await settle(look, matches);
-          return now === null ? UNVERIFIED : { error: matches(now) ? null : "group_mismatch", result: { changed: true } };
+          if (now === null) return UNVERIFIED;
+          const different = differentIn(now);
+          if (different.length === 0) return { error: null, result: { changed: true } };
+          return { error: "group_mismatch", result: { changed: true, different, requested_ok: wanted.every((name) => !different.includes(GROUP_SETTINGS[name])) } };
         } };
     }
     case "group.add_members":
