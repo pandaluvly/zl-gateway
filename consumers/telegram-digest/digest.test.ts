@@ -87,6 +87,12 @@ describe("buildSectionActivity", () => {
 });
 
 describe("isAwaitingReply", () => {
+  it("does not wait after a call they talked on, but does after a missed one", () => {
+    const u = thread("u1", "Chị", [], "user");
+    const call = (action: string) => [msg("u1", "2026-12-12T02:00:00Z", { type: "chat.recommended", attachment: { action } })];
+    expect(isAwaitingReply(activity(u, call("recommened.calltime")), OWNER)).toBe(false);
+    expect(isAwaitingReply(activity(u, call("recommened.misscall")), OWNER)).toBe(true);
+  });
   const u = thread("u1", "Khách A", ["nang"], "user");
   const g = thread("g1", "Nhóm", ["nang"]);
   it("flags a private chat whose last message is not Minh's", () => {

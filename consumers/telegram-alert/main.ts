@@ -5,6 +5,7 @@
 // và gửi MỘT tin brief riêng kèm nút Xong/Mai, chỉ khi việc mới tạo (created=true). Chạy SAU tin báo gấp của ô.
 // ALERT_GATEWAY_API_KEY phải có quyền `tasks` (key tạo bằng --tasks); thiếu quyền ⇒ createTasks 403 ⇒ job báo down (Kuma), tin báo gấp vẫn đã gửi.
 // Lý do 4 (15/12/2026): tin group tag tên chủ hộp thư nằm trong ô chờ 3 giờ mà chủ hộp thư chưa nhắn gì sau đó ⇒ nhắc đúng một lần (dùng lại dữ liệu đã tải).
+// Lý do 5, 6 (spec 2026-12-27): chat riêng có cuộc gọi nhỡ hay tin thoại trong ô mà chưa trả lời ⇒ báo ngay, sự kiện `alert.waiting`; không soạn nháp.
 // Nháp trả lời (spec 2026-12-17 §5.2): sau tin báo và báo giá, mỗi thread có lý do "chờ anh trả lời" (WAITING_REASON) hoặc
 // "tag tên … chưa trả lời" (MENTION_WAITING_REASON) được soạn một nháp (Claude, giọng chủ hộp thư) rồi gửi một tin nháp riêng kèm nút Chép/Gửi/Bỏ.
 // Tối đa DRAFT_MAX_PER_RUN lần soạn mỗi lượt; bỏ qua thread đã có nháp `draft` tạo trong 6 giờ. Claude lỗi ⇒ không nháp, job vẫn ok.
@@ -32,6 +33,7 @@ import { formatTimeVN, mergeThreads } from "../lib/format.js";
 import {
   alertReasons,
   buildUrgencyPrompt,
+  findContactHits,
   findKeywordCandidates,
   findMentionHits,
   formatAlert,
@@ -188,7 +190,7 @@ export function alertEventType(reason: string, reasons: AlertReasons): AlertEven
 }
 
 /** Tin gây ra một lý do: để gắn `msg_ids` và `dedupe_key` của sự kiện. */
-type HitSource = Readonly<{ threadId: string; type: AlertEventType; msgId: string; at: number }>;
+type HitSource = Readonly<{ threadId: string; type: AlertEventType; msgId: string; at: number; /** Câu lý do gọi nhỡ hay tin thoại. */ contactReason?: string }>;
 
 /** Mỗi thread được báo, mỗi loại một sự kiện: tin sớm nhất của loại đó, `summary` là dòng đầu + dòng của thread trong tin đã gửi. */
 async function emitAlertEvents(
@@ -200,7 +202,9 @@ async function emitAlertEvents(
 ): Promise<void> {
   const reasons = alertReasons(profile.owner);
   for (const alert of alerts) {
-    const types = [...new Set(alert.reasons.map((reason) => alertEventType(reason, reasons)))];
+    const contact = sources.find((item) => item.threadId === alert.thread.id && item.contactReason !== undefined && alert.reasons.includes(item.contactReason));
+    const isContact = (reason: string): boolean => sources.some((item) => item.threadId === alert.thread.id && item.contactReason === reason);
+    const types = [...new Set(alert.reasons.map((reason) => isContact(reason) ? "alert.waiting" : alertEventType(reason, reasons)))];
     for (const type of types) {
       const source = sources
         .filter((item) => item.threadId === alert.thread.id && item.type === type)
@@ -212,7 +216,8 @@ async function emitAlertEvents(
         summary: formatAlert([alert], window, profile.owner) ?? "",
         thread_id: alert.thread.id,
         ...(source ? { msg_ids: [source.msgId] } : {}),
-        dedupe_key: `${type}:${alert.thread.id}:${source?.msgId ?? `w${window.start}`}`,
+        // Báo ngay và nhắc sau 3 giờ có thể cùng một tin: hai sự kiện, không được coi là trùng.
+        dedupe_key: `${type}:${alert.thread.id}:${source?.msgId ?? `w${window.start}`}${type === "alert.waiting" && contact ? ":now" : ""}`,
       });
     }
   }
@@ -307,6 +312,12 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
     mentionWaitCount = mentionWaiting.length;
     hits.push(...mentionWaiting);
     for (const hit of mentionWaiting) mentionSource(allMessages, hit);
+
+    // Lý do 5, 6: gọi nhỡ, tin thoại trong chat riêng. Dùng cùng dữ liệu đã tải.
+    for (const { msgId, ...hit } of findContactHits(allMessages, byId, env.OWNER_UID, window)) {
+      hits.push(hit);
+      hitSources.push({ threadId: hit.thread.id, type: "alert.waiting", msgId, at: hit.at, contactReason: hit.reason });
+    }
 
     // Lý do 3: tin cuối của chat riêng nằm trong ô chờ 3 giờ.
     for (const thread of waitingCandidates(threads, window)) {

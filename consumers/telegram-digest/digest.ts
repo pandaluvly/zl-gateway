@@ -1,6 +1,7 @@
 // Phần thuần của job telegram-digest: từ thread + tin 24h ⇒ prompt rút việc cho Claude, rồi bản tin Telegram plain text
 // (mục việc tồn, việc mới theo thread, việc tự đánh dấu xong) kèm nút Xong/Mai, và tin đề xuất lịch.
 // Luật NĐ 13: tin Telegram chỉ có tên thread, số đếm và các việc Claude diễn đạt lại, không nguyên văn tin.
+import { callKind, contactText } from "../lib/contact.js";
 import { buildCallbackData, isTaskId } from "../lib/callbackData.js";
 import type { GatewayMessage, GatewayTask, GatewayThread } from "../lib/gateway.js";
 import { TELEGRAM_CHUNK_LIMIT, type InlineKeyboard } from "../lib/telegram.js";
@@ -113,10 +114,12 @@ export function buildSectionActivity(
 export function isAwaitingReply(activity: ThreadActivity, ownerUid: string): boolean {
   if (activity.thread.type !== "user") return false;
   const last = activity.messages.at(-1);
-  return last !== undefined && last.sender_uid !== ownerUid;
+  return last !== undefined && last.sender_uid !== ownerUid && callKind(last) !== "answered";
 }
 
 const messageBody = (message: GatewayMessage): string => {
+  const contact = contactText(message);
+  if (contact !== null) return contact;
   const text = message.recalled_at ? "" : (message.text ?? "").replace(/\s+/g, " ").trim();
   // Chặn tin tự đóng thẻ dữ liệu để thoát khỏi khối <tin_nhan>.
   const safe = neutralizeTags(text).trim();

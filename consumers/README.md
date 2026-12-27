@@ -473,7 +473,7 @@ Cứ 15 phút trong ngày gửi chủ hộp thư MỘT tin Telegram riêng nếu
 
 Job không lưu trạng thái. Mỗi lần chạy xét đúng một ô 15 phút: `[mốc − 15 phút, mốc)` theo `ts` của tin, với mốc là giờ chạy làm tròn xuống 15 phút. Chạy lúc 10:07 thì xét 09:45–10:00. Tin đến trễ (listener vừa nối lại) có thể lọt khỏi ô; khi đó vẫn còn bản tin sáng của `telegram-digest`.
 
-Đọc nhãn `scope_tags` của profile và MỌI chat riêng (spec 2026-12-17 §1). Chat riêng không nằm trong các nhãn trên: mỗi lượt đọc `GET /v1/threads?type=user` (không nhãn), rồi chỉ đọc tin ô 15 phút (`since`/`until`, `include=raw`) của chat có `last_message_at` từ đầu ô; lý do 3 đọc tin cuối như cũ. Có bốn lý do báo; một thread có nhiều lý do thì ra một dòng, các lý do nối bằng `;`:
+Đọc nhãn `scope_tags` của profile và MỌI chat riêng (spec 2026-12-17 §1). Chat riêng không nằm trong các nhãn trên: mỗi lượt đọc `GET /v1/threads?type=user` (không nhãn), rồi chỉ đọc tin ô 15 phút (`since`/`until`, `include=raw`) của chat có `last_message_at` từ đầu ô; lý do 3 đọc tin cuối như cũ. Có sáu lý do báo; một thread có nhiều lý do thì ra một dòng, các lý do nối bằng `;`:
 
 | Lý do | Áp dụng | Điều kiện | Chữ trong tin |
 |---|---|---|---|
@@ -481,8 +481,12 @@ Job không lưu trạng thái. Mỗi lần chạy xét đúng một ô 15 phút:
 | Từ khoá gấp | group và chat riêng | tin của người khác chủ hộp thư khớp `gấp\|khẩn\|deadline\|hạn chót\|hôm nay\|ngay bây giờ\|sáng nay\|chiều nay\|tối nay\|asap\|urgent\|hủy\|huỷ\|sự cố` (không phân biệt hoa thường, giữ nguyên dấu). Claude xét mỗi thread một lần, kèm tối đa 20 tin trước đó trong 2 giờ làm ngữ cảnh | lý do Claude viết (≤ 120 ký tự), hoặc khi Claude trả `KHÔNG` thì không báo |
 | Chờ trả lời | chỉ chat riêng | tin cuối của thread do người kia gửi, `ts` rơi vào `[mốc − 3h15m, mốc − 3h)`, chủ hộp thư chưa nhắn gì sau đó. Mỗi chat chỉ báo một lần. Tin cuối chỉ để xác nhận (xem dưới) thì không tính | `chờ anh trả lời hơn 3 giờ` |
 | Tag tên chưa trả lời | chỉ group | tin của người khác chủ hộp thư tag tên chủ hộp thư (cách nhận như lý do "Nhắc tên chủ hộp thư"), `ts` rơi vào cùng ô chờ `[mốc − 3h15m, mốc − 3h)`, và trong cùng group chủ hộp thư không có tin nào sau tin đó. Mỗi group một dòng; tin đã báo ở ô 15 phút lúc đến vẫn được nhắc lại đúng một lần sau 3 giờ nếu chưa trả lời | `tag tên anh trong group, 3 giờ chưa thấy anh trả lời` |
+| Gọi nhỡ | chỉ chat riêng | người kia gọi trong ô 15 phút mà không ai nghe, và sau đó chủ hộp thư chưa nhắn, chưa gọi lại, hai bên chưa nói chuyện. Gọi nhiều lần thì gộp | `gọi nhỡ`, `gọi nhỡ 3 lần, lần cuối 14:05` |
+| Tin thoại | chỉ chat riêng | người kia gửi tin thoại trong ô 15 phút, chưa thu hồi, chủ hộp thư chưa trả lời sau đó (như trên) | `có tin thoại 12 giây`, `có 2 tin thoại, tổng 20 giây` |
 
-**Tin chỉ để xác nhận** (`consumers/lib/ack.ts`, `isAckOnly`, dùng chung với `telegram-evening`): sticker và GIF (`type` là `chat.sticker`, `chat.gif`); tin chỉ có emoji; hoặc chữ (bỏ khoảng trắng, dấu câu, emoji ở hai đầu, chữ thường) ≤ 25 ký tự và khớp trọn một trong `ok, oke, okie, okay, okela, uh, uk, ừ, ừm, dạ, vâng, vâng ạ, dạ vâng, dạ ok, ok ạ, ok a, ok anh, ok em, ok e, thanks, thank you, tks, cảm ơn…, cám ơn…, camon…`. Tin thoại, ảnh, video, file, tin thu hồi và tin không có chữ vẫn tính là chờ trả lời.
+Gọi nhỡ và tin thoại (`consumers/lib/contact.ts`) phát sự kiện `alert.waiting`, không soạn nháp; quá 3 giờ chưa trả lời thì vẫn được nhắc lần nữa. Cuộc gọi trong đêm (23:00–06:59) không báo ngay, xem ở bản tin sáng.
+
+**Tin chỉ để xác nhận** (`consumers/lib/ack.ts`, `isAckOnly`, dùng chung với `telegram-evening`): sticker và GIF (`type` là `chat.sticker`, `chat.gif`); cuộc gọi đã nói chuyện; tin chỉ có emoji; hoặc chữ (bỏ khoảng trắng, dấu câu, emoji ở hai đầu, chữ thường) ≤ 25 ký tự và khớp trọn một trong `ok, oke, okie, okay, okela, uh, uk, ừ, ừm, dạ, vâng, vâng ạ, dạ vâng, dạ ok, ok ạ, ok a, ok anh, ok em, ok e, thanks, thank you, tks, cảm ơn…, cám ơn…, camon…`. Tin thoại, ảnh, video, file, tin thu hồi và tin không có chữ vẫn tính là chờ trả lời.
 
 Để có tin tag tên cũ tới 3 giờ, job đọc `/v1/messages` từ đầu ô chờ (`mốc − 3h15m`) thay vì từ đầu ô 15 phút; các lý do 1, 2 và báo giá vẫn chỉ xét tin trong ô 15 phút. Không thêm lời gọi gateway nào.
 

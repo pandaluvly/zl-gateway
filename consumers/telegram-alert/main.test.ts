@@ -153,6 +153,20 @@ describe("telegram-alert job", () => {
     expect(w.kuma[0]?.pathname).toBe("/api/push/pushTOKEN123");
   });
 
+  it("reports a missed call and a voice message right away, as waiting events, without asking Claude or drafting", async () => {
+    const people = [thread("u-goi", "Chị Goi", [], "user", "2026-12-13T02:52:00Z"), thread("u-thoai", "Anh Thoai", [], "user", "2026-12-13T02:53:00Z")];
+    const call = { type: "chat.recommended", attachment: { action: "recommened.misscall" } };
+    const first = msg("u-goi", "2026-12-13T02:50:00Z", "Chị Goi", "sendBubbleMessage · Cuộc gọi", call);
+    const w = world(people, [first, msg("u-goi", "2026-12-13T02:52:00Z", "Chị Goi", "sendBubbleMessage · Cuộc gọi", call),
+      msg("u-thoai", "2026-12-13T02:53:00Z", "Anh Thoai", null, { type: "chat.voice", file: { kind: "voice", duration: 12 } })]);
+    const result = await runTelegramAlert(deps(w, async () => { throw new Error("must not ask"); }, NOW, async () => { throw new Error("must not draft"); }));
+    expect(result).toMatchObject({ ok: true, alerts: 2, claudeCalls: 0, drafts: 0, draftFail: 0 });
+    expect(w.sent.map(({ text }) => text)).toEqual([["Zalo · cần anh xem ngay (09:45 – 10:00)", "• Chị Goi (chat riêng) · 09:50 · gọi nhỡ 2 lần, lần cuối 09:52",
+      "• Anh Thoai (chat riêng) · 09:53 · có tin thoại 12 giây"].join("\n")]);
+    expect(w.gateway.state.events).toMatchObject([{ type: "alert.waiting", severity: "warn", thread_id: "u-goi", msg_ids: [first.msg_id], dedupe_key: `alert.waiting:u-goi:${first.msg_id}:now` },
+      { type: "alert.waiting", thread_id: "u-thoai" }]);
+  });
+
   it("asks Claude once per thread with the matches plus earlier context, one thread at a time", async () => {
     const w = world(THREADS, [
       ...MESSAGES,

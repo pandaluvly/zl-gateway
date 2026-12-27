@@ -3,6 +3,7 @@
 // trong thread đó (30 ngày, để giữ cách xưng hô), bộ luật giọng `reply_style` của profile, lý do cần trả lời và ý chủ (nếu có).
 // Không ảnh, không tệp. Mọi chữ không tin được (tin, tên người, tên chat, ý chủ) qua neutralizeTags rồi nằm trong khối thẻ, ghi rõ là dữ liệu.
 // Không log prompt, nháp hay nội dung tin.
+import { contactText } from "./contact.js";
 import type { GatewayClient, GatewayMessage, GatewayThread } from "./gateway.js";
 import { DEFAULT_REPLY_STYLE, ownerWords, type OwnerProfile } from "./profile.js";
 import { neutralizeTags } from "./promptSafe.js";
@@ -77,7 +78,7 @@ export function formatVnDateTime(date: Date): string {
 /** Một dòng tin: `dd/MM/yyyy HH:mm <người gửi>: <chữ>`; tin của chủ ghi [<tên chủ>]. Chữ qua neutralizeTags, gộp khoảng trắng, cắt 500. */
 export function replyLine(message: GatewayMessage, ownerUid: string, owner: OwnerProfile): string {
   const sender = message.sender_uid === ownerUid ? ownerWords(owner).label : label(message.sender_name, UNKNOWN_SENDER);
-  const text = collapse(neutralizeTags(message.text ?? ""));
+  const text = contactText(message) ?? collapse(neutralizeTags(message.text ?? ""));
   return `${formatVnDateTime(new Date(message.ts))} ${sender}: ${clampChars(text || NO_TEXT, REPLY_LINE_LIMIT)}`;
 }
 

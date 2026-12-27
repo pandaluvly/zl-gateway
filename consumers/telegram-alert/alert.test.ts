@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GatewayThread } from "../lib/gateway.js";
-import { buildUrgencyPrompt, findKeywordCandidates, findMentionHits, findMentionWaitingHits, formatAlert, hasUrgentKeyword, isWaitingForOwner, mentionsOwner, mergeAlertMessages, mergeHits, parseUrgency, pickContext, textMentionsOwner, toAlertMessage, waitingCandidates, waitWindowOf, windowMessages, windowOf, type AlertMessage, type Hit } from "./alert.js";
+import { buildUrgencyPrompt, findContactHits, findKeywordCandidates, findMentionHits, findMentionWaitingHits, formatAlert, hasUrgentKeyword, isWaitingForOwner, mentionsOwner, mergeAlertMessages, mergeHits, parseUrgency, pickContext, textMentionsOwner, toAlertMessage, waitingCandidates, waitWindowOf, windowMessages, windowOf, type AlertMessage, type Hit } from "./alert.js";
 import { KEYWORD_FALLBACK_REASON, MENTION_WAITING_REASON, TEST_OWNER, TEST_REASONS } from "../testing/profile.js";
 
 const OWNER = "1111";
@@ -44,6 +44,51 @@ describe("windowOf", () => {
   it("wait window is [slot − 3h15m, slot − 3h)", () => {
     const w = waitWindowOf(WINDOW);
     expect([new Date(w.start).toISOString(), new Date(w.end).toISOString()]).toEqual(["2026-12-12T23:45:00.000Z", "2026-12-13T00:00:00.000Z"]);
+  });
+});
+
+describe("findContactHits", () => {
+  const u = thread("u1", "Chị Lan", "user");
+  const g = thread("g1", "Nhóm");
+  const missed = (ts: string, over: Partial<AlertMessage> = {}) => msg("u1", ts, { type: "chat.recommended", text: "sendBubbleMessage · Cuộc gọi", attachment: { action: "recommened.misscall" }, ...over });
+  const voice = (ts: string, duration: number | null, over: Partial<AlertMessage> = {}) => msg("u1", ts, { type: "chat.voice", text: null, file: { kind: "voice", duration }, ...over });
+  const mine = (ts: string, over: Partial<AlertMessage> = {}) => msg("u1", ts, { sender_uid: OWNER, ...over });
+  const answered = { type: "chat.recommended", attachment: { action: "recommened.calltime" } };
+  const reasons = (...list: AlertMessage[]) => findContactHits(list, byId(u, g), OWNER, WINDOW).map(({ reason }) => reason);
+
+  it("reports missed calls once per chat, counted, with the time of the last one", () => {
+    expect(reasons(missed("2026-12-13T02:50:00Z"))).toEqual(["gọi nhỡ"]);
+    const first = missed("2026-12-13T02:46:00Z");
+    const hits = findContactHits([missed("2026-12-13T02:58:00Z"), first, missed("2026-12-13T02:47:00Z")], byId(u), OWNER, WINDOW);
+    expect(hits).toEqual([{ thread: u, at: T("2026-12-13T02:46:00Z"), reason: "gọi nhỡ 3 lần, lần cuối 09:58", msgId: first.msg_id }]);
+  });
+
+  it("reports voice messages with their length", () => {
+    expect(reasons(voice("2026-12-13T02:50:00Z", 12))).toEqual(["có tin thoại 12 giây"]);
+    expect(reasons(voice("2026-12-13T02:50:00Z", null))).toEqual(["có tin thoại"]);
+    expect(reasons(voice("2026-12-13T02:50:00Z", 12), voice("2026-12-13T02:51:00Z", 8))).toEqual(["có 2 tin thoại, tổng 20 giây"]);
+    expect(reasons(voice("2026-12-13T02:50:00Z", 12), voice("2026-12-13T02:51:00Z", null))).toEqual(["có 2 tin thoại"]);
+    expect(reasons(missed("2026-12-13T02:49:00Z"), voice("2026-12-13T02:50:00Z", 5))).toEqual(["gọi nhỡ", "có tin thoại 5 giây"]);
+  });
+
+  it("stays quiet once the owner wrote, called back, or they talked; an earlier reply does not count", () => {
+    const later = "2026-12-13T02:55:00Z";
+    expect(reasons(missed("2026-12-13T02:50:00Z"), mine(later))).toEqual([]);
+    expect(reasons(missed("2026-12-13T02:50:00Z"), mine(later, { type: "chat.recommended", attachment: { action: "recommened.misscall" } }))).toEqual([]);
+    expect(reasons(missed("2026-12-13T02:50:00Z"), msg("u1", later, answered))).toEqual([]);
+    expect(reasons(voice("2026-12-13T02:50:00Z", 5), mine(later))).toEqual([]);
+    expect(reasons(mine("2026-12-13T02:46:00Z"), missed("2026-12-13T02:50:00Z"))).toEqual(["gọi nhỡ"]);
+    expect(reasons(missed("2026-12-13T02:50:00Z"), mine(later), missed("2026-12-13T02:57:00Z"))).toEqual(["gọi nhỡ"]);
+    // Tin đã thu hồi của chủ hộp thư không phải là trả lời.
+    expect(reasons(missed("2026-12-13T02:50:00Z"), mine(later, { recalled_at: later }))).toEqual(["gọi nhỡ"]);
+  });
+
+  it("ignores the owner's own calls, groups, recalled messages, other slots and answered calls", () => {
+    expect(reasons(missed("2026-12-13T02:50:00Z", { sender_uid: OWNER }))).toEqual([]);
+    expect(reasons(missed("2026-12-13T02:50:00Z", { thread_id: "g1" }), voice("2026-12-13T02:50:00Z", 3, { thread_id: "g1" }))).toEqual([]);
+    expect(reasons(voice("2026-12-13T02:50:00Z", 3, { recalled_at: "2026-12-13T02:51:00Z" }))).toEqual([]);
+    expect(reasons(missed("2026-12-13T02:44:59Z"), missed("2026-12-13T03:00:00Z"))).toEqual([]);
+    expect(reasons(msg("u1", "2026-12-13T02:50:00Z", answered))).toEqual([]);
   });
 });
 
