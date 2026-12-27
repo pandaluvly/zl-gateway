@@ -33,7 +33,7 @@ Sau mỗi tin Telegram đã gửi, job phát một sự kiện qua `POST /v1/eve
 
 | Job | Loại | `dedupe_key` |
 |---|---|---|
-| `telegram-alert` | `alert.urgent`, `alert.mention` (tag tên, lý do 1 và 4), `alert.waiting`: mỗi thread, mỗi loại một sự kiện | `<loại>:<thread_id>:<msg_id đầu>` |
+| `telegram-alert` | `alert.urgent`, `alert.mention` (tag tên, lý do 1 và 4), `alert.waiting`: mỗi thread, mỗi loại một sự kiện | `<loại>:<thread_id>:<msg_id đầu>`; gọi nhỡ và tin thoại báo ngay thì thêm `:now` |
 | `telegram-alert` | `alert.quote` (brief báo giá, kèm `data.task_id`) | `alert.quote:<thread_id>:<msg_id đầu>` |
 | `telegram-alert`, `telegram-bot` | `reply.draft` (kèm `draft_id`) | `draft:<draft_id>` |
 | `telegram-digest`, `telegram-evening`, `telegram-weekly` | `digest.morning`, `digest.evening`, `digest.weekly` (không gắn thread) | `<loại>:<ngày VN>` |
@@ -484,7 +484,7 @@ Job không lưu trạng thái. Mỗi lần chạy xét đúng một ô 15 phút:
 | Gọi nhỡ | chỉ chat riêng | người kia gọi trong ô 15 phút mà không ai nghe, và sau đó chủ hộp thư chưa nhắn, chưa gọi lại, hai bên chưa nói chuyện. Gọi nhiều lần thì gộp | `gọi nhỡ`, `gọi nhỡ 3 lần, lần cuối 14:05` |
 | Tin thoại | chỉ chat riêng | người kia gửi tin thoại trong ô 15 phút, chưa thu hồi, chủ hộp thư chưa trả lời sau đó (như trên) | `có tin thoại 12 giây`, `có 2 tin thoại, tổng 20 giây` |
 
-Gọi nhỡ và tin thoại (`consumers/lib/contact.ts`) phát sự kiện `alert.waiting`, không soạn nháp; quá 3 giờ chưa trả lời thì vẫn được nhắc lần nữa. Cuộc gọi trong đêm (23:00–06:59) không báo ngay, xem ở bản tin sáng.
+Gọi nhỡ và tin thoại (`consumers/lib/contact.ts`) phát sự kiện `alert.waiting`, không soạn nháp lúc báo ngay; quá 3 giờ chưa trả lời thì vẫn được nhắc lần nữa theo lý do “Chờ trả lời”, có nháp như mọi tin khác. Cuộc gọi trong đêm (23:00–06:59) không báo ngay, xem ở bản tin sáng.
 
 **Tin chỉ để xác nhận** (`consumers/lib/ack.ts`, `isAckOnly`, dùng chung với `telegram-evening`): sticker và GIF (`type` là `chat.sticker`, `chat.gif`); cuộc gọi đã nói chuyện; tin chỉ có emoji; hoặc chữ (bỏ khoảng trắng, dấu câu, emoji ở hai đầu, chữ thường) ≤ 25 ký tự và khớp trọn một trong `ok, oke, okie, okay, okela, uh, uk, ừ, ừm, dạ, vâng, vâng ạ, dạ vâng, dạ ok, ok ạ, ok a, ok anh, ok em, ok e, thanks, thank you, tks, cảm ơn…, cám ơn…, camon…`. Tin thoại, ảnh, video, file, tin thu hồi và tin không có chữ vẫn tính là chờ trả lời.
 

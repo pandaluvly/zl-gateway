@@ -29,7 +29,7 @@ node dist/cli.js key:create --name hermes --all --tasks-read --outbox --events-r
 | `alert.urgent` | tin có từ khoá gấp |
 | `alert.quote` | khách hỏi giá (Claude đã xét) |
 | `alert.mention` | có người tag tên chủ hộp thư trong group, quá 3 giờ chưa trả lời |
-| `alert.waiting` | chat riêng chờ trả lời quá 3 giờ |
+| `alert.waiting` | chat riêng chờ trả lời quá 3 giờ; hoặc vừa có cuộc gọi nhỡ, tin thoại chưa trả lời |
 | `reply.draft` | có nháp trả lời mới (`draft_id`) |
 | `digest.morning`, `digest.evening`, `digest.weekly` | bản tin 07:00, tin chốt 21:00, tổng kết tuần đã gửi |
 | `message.created` | mỗi tin mới (chỉ qua webhook, không nằm trong `/v1/events`) |
