@@ -1,6 +1,7 @@
 // Danh sách đóng các thao tác thường (spec 2026-12-22 Phần B, B3) và luật tham số của từng loại.
 // Thêm loại ở đây là mở thêm quyền ghi trên tài khoản Zalo thật: phải có trong spec.
 import { z } from "zod";
+import { AUTO_DELETE, GENDERS } from "./account.js";
 import { GROUP_SETTING_NAMES, type GroupSettingName } from "./groups.js";
 import { AUDIENCES, AUTO_REPLY_ACTIONS, hasHiddenText, type Audience, type AutoReplyActionName } from "./autoReplies.js";
 
@@ -48,6 +49,10 @@ const people = z.strictObject({ uids: z.array(uid).min(1).max(10).refine((ids) =
 const lineOfText = text(100).refine((value) => !hasHiddenText(value) && !value.includes("\n"), "must be one line without hidden characters").transform((value) => value.normalize("NFC").replace(/\s+/gu, " "));
 const groupSettings = z.strictObject(Object.fromEntries(GROUP_SETTING_NAMES.map((name) => [name, z.boolean().optional()])) as Record<GroupSettingName, z.ZodOptional<z.ZodBoolean>>)
   .refine((value) => Object.values(value).some((item) => item !== undefined), "nothing to change");
+
+// Hồ sơ (spec B4 §6).
+const lineUpTo = (max: number) => z.string().trim().max(max).refine((value) => !hasHiddenText(value) && !value.includes("\n"), "must be one line without hidden characters").transform((value) => value.normalize("NFC").replace(/\s+/gu, " "));
+const birthday = z.iso.date().refine((value) => value >= "1900-01-01" && Date.parse(value) < Date.now(), "must be a past date");
 
 export const ACTIONS = {
   "poll.create": { scope: "group", params: z.strictObject({
@@ -123,6 +128,13 @@ export const ACTIONS = {
   "friend.show_feed": { scope: "account", params: z.strictObject({ uid }) },
   "friend.set_alias": { scope: "account", params: z.strictObject({ uid, alias: lineOfText }) },
   "friend.remove_alias": { scope: "account", params: z.strictObject({ uid }) },
+  // Hội thoại và hồ sơ (spec B4 §6): đều là việc nặng.
+  "conversation.delete": { scope: "thread", params: none },
+  "conversation.auto_delete": { scope: "thread", params: z.strictObject({ after: z.enum(Object.keys(AUTO_DELETE) as [keyof typeof AUTO_DELETE]) }) },
+  "profile.update": { scope: "account", params: z.strictObject({ name: lineUpTo(40).refine((value) => value !== "", "must not be empty").optional(), birthday: birthday.optional(),
+    gender: z.enum(Object.keys(GENDERS) as [keyof typeof GENDERS]).optional() }).refine((value) => Object.values(value).some((item) => item !== undefined), "nothing to change") },
+  "profile.bio": { scope: "account", params: z.strictObject({ text: lineUpTo(200) }) },
+  "profile.show_online": { scope: "account", params: z.strictObject({ show: z.boolean() }) },
   // Việc nặng (src/actions/heavy.ts). `confirm.test` không đổi gì trên Zalo: để người cài thử kênh xác nhận.
   "confirm.test": { scope: "account", params: none },
 } as const satisfies Record<string, Definition>;

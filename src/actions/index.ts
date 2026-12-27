@@ -10,8 +10,10 @@ import { hasRecentIncoming } from "../recentIncoming.js";
 import { PARAMS_HASH_SQL } from "../confirm/store.js";
 import { checkAutoReply, isStop, planAutoReply, type AutoReplyPlan, type NamesOf } from "./autoReplies.js";
 import { isAutoReplyAction, isLabelAction, isOutward, MUTE_DURATIONS, REACTION_ICONS, REMINDER_REPEAT, type ActionName } from "./catalog.js";
-import { isFriendAction, planFriend, type FriendTarget } from "./friends.js";
-import { isGroupAction, planGroup, type GroupTarget } from "./groups.js";
+import type { LastMessage, MessageOf } from "./account.js";
+import { isCheckedAction, planChecked, writeKeyOf } from "./checked.js";
+import type { FriendTarget } from "./friends.js";
+import { isGroupAction, type GroupTarget } from "./groups.js";
 import { PlanError, type CheckError, type PeopleOf } from "./plan.js";
 import { isHeavy } from "./heavy.js";
 import { parseLabels, sameLabels, type LabelSet } from "./labels.js";
@@ -64,10 +66,10 @@ export class ActionAutoRepliesBusyError extends Error {
   override readonly name = "ActionAutoRepliesBusyError";
   constructor() { super("An earlier auto-reply change has not finished on Zalo yet; try again later"); }
 }
-/** Lần ghi trước đó trên cùng nhóm hay cùng người hết giờ mà chưa ngã ngũ: đọc lúc này có thể ra bản cũ. */
+/** Lần ghi trước đó trên cùng nhóm, cùng người, cùng cuộc chat hay cùng hồ sơ hết giờ mà chưa ngã ngũ: đọc lúc này có thể ra bản cũ. */
 export class ActionEarlierWriteError extends Error {
   override readonly name = "ActionEarlierWriteError";
-  constructor() { super("An earlier change to this group or person has not finished on Zalo yet; try again later"); }
+  constructor() { super("An earlier change to this group, person, chat or profile has not finished on Zalo yet; try again later"); }
 }
 /** Đã có một luật nhắn tất cả mọi người đang bật. */
 export class ActionEveryoneRuleError extends Error {
@@ -102,7 +104,7 @@ export class ActionFailedError extends Error {
   override readonly name = "ActionFailedError";
   constructor(readonly item: ActionItem) { super(`action ${item.id} failed: ${item.error}`); }
   /** Hết giờ hay đứt mạng: Zalo có thể đã nhận. Người bấm phải xem trên Zalo trước khi tạo lại. */
-  get unknown(): boolean { return ["timeout_unknown", "network", "labels_mismatch", "labels_unverified", "auto_reply_mismatch", "auto_reply_unverified", "group_mismatch", "group_unverified", "friend_mismatch", "friend_unverified"].includes(this.item.error ?? ""); }
+  get unknown(): boolean { return /^(timeout_unknown|network|[a-z_]+_(mismatch|unverified))$/.test(this.item.error ?? ""); }
 }
 
 /** Mã lỗi ngắn cho cột `error`: không chép message của Zalo. */
@@ -154,7 +156,7 @@ export class ActionService {
   private aliasQueue: Promise<unknown> = Promise.resolve();
   private readonly autoReplyWrites = new Set<Promise<unknown>>();
 
-  /** Lần ghi nặng chưa ngã ngũ, theo thứ nó đổi (`group:<mã>`, `friend:<mã>`). */
+  /** Lần ghi nặng chưa ngã ngũ, theo thứ nó đổi (`group:<mã>`, `friend:<mã>`, `conversation:<mã>`, `profile`). */
   private readonly heavyWrites = new Map<string, Set<Promise<unknown>>>();
 
   constructor(private readonly database: Pool, private readonly client: () => ZaloClient | null, private readonly environment: NodeJS.ProcessEnv = process.env,
@@ -206,21 +208,21 @@ export class ActionService {
       if (plan.otherEveryone) throw new ActionEveryoneRuleError();
       return { target: plan.target, autoReply: plan };
     }
-    if (isGroupAction(row.action) || isFriendAction(row.action)) {
+    if (isCheckedAction(row.action)) {
       const ownId = this.client()?.getOwnId();
       if (!ownId) throw new ActionUnavailableError();
       if (isGroupAction(row.action) && row.action !== "group.create" && (!row.thread_id || row.thread_type !== "group")) throw new ActionTargetError("This action is only for groups");
-      const writeKey = isFriendAction(row.action) ? `friend:${String(row.params.uid)}` : row.action === "group.create" ? "group:new" : `group:${row.thread_id}`;
+      const writeKey = writeKeyOf(row.action, row.params, row.thread_id);
       // Xem trước khi đọc, như trả lời tự động.
       if (this.heavyWrites.has(writeKey)) throw new ActionEarlierWriteError();
       try {
         // Tên giữ như chủ tài khoản đã đọc trong tin xác nhận.
         const shown = new Map(shownPeople(row.target).map((person) => [person.id, person.name]));
         const peopleOf: PeopleOf = async (uids) => new Map([...await this.peopleOf(false)(uids)].map(([id, name]) => [id, shown.get(id) ?? name]));
-        const deps = { read, peopleOf, ownId, running: true, recheckMs: this.recheckMs };
-        const plan = isGroupAction(row.action) ? await planGroup(row.action, row.params, row.thread_id, deps) : await planFriend(row.action, row.params, deps);
+        const chat = row.thread_id && row.thread_type ? { id: row.thread_id, type: row.thread_type } : null;
+        const plan = await planChecked(row.action, row.params, chat, { read, peopleOf, messageOf: this.messageOf, ownId, stored: row.target, running: true, recheckMs: this.recheckMs });
         // `call` null: Zalo đã đúng như muốn, không ghi gì nên không cần so.
-        if (plan.call && !sameTarget(row.target, plan.target)) throw new ActionTargetError("The group or person changed on Zalo after this draft was made; create a new draft");
+        if (plan.call && !sameTarget(row.target, plan.target)) throw new ActionTargetError("The group, person, chat or profile changed on Zalo after this draft was made; create a new draft");
         return { target: plan.target, checked: plan };
       } catch (error) {
         if (error instanceof PlanError) throw new ActionTargetError(error.message);
@@ -238,20 +240,21 @@ export class ActionService {
   }
 
   /**
-   * Đọc lại nhóm hay người ngay trước khi hỏi chủ tài khoản: nháp có thể đã nằm đó nhiều ngày, mà tin xác nhận phải nói đúng lúc này.
+   * Đọc lại nhóm, người, cuộc chat hay hồ sơ ngay trước khi hỏi chủ tài khoản: nháp có thể đã nằm đó nhiều ngày, mà tin xác nhận phải nói đúng lúc này.
    * Chỉ đổi `target`, và chỉ khi còn là nháp.
    */
   async refreshTarget(id: string, read: ZaloLookup, chatNames: boolean): Promise<void> {
     // Key tạo nháp đọc lại được nháp của nó: tên chat riêng chỉ ghi vào khi key đó cũng thấy tất cả.
-    const found = await this.database.query<{ action: ActionName; params: Record<string, unknown>; thread_id: string | null; creator_all: boolean }>(
-      `SELECT a.action, a.params, a.thread_id, coalesce(k.scope_all, false) AS creator_all FROM zalo_actions a LEFT JOIN api_keys k ON k.name = a.created_by WHERE a.id = $1 AND a.status = 'draft'`, [id]);
+    const found = await this.database.query<{ action: ActionName; params: Record<string, unknown>; thread_id: string | null; thread_type: ZaloThreadKind | null; creator_all: boolean }>(
+      `SELECT a.action, a.params, a.thread_id, t.type AS thread_type, coalesce(k.scope_all, false) AS creator_all
+       FROM zalo_actions a LEFT JOIN api_keys k ON k.name = a.created_by LEFT JOIN threads t ON t.id = a.thread_id WHERE a.id = $1 AND a.status = 'draft'`, [id]);
     const row = found.rows[0];
-    if (!row || !(isGroupAction(row.action) || isFriendAction(row.action))) return;
+    if (!row || !isCheckedAction(row.action)) return;
     const ownId = this.client()?.getOwnId();
     if (!ownId) throw new ActionUnavailableError();
     try {
-      const deps = { read, peopleOf: this.peopleOf(chatNames && row.creator_all), ownId };
-      const { target } = isGroupAction(row.action) ? await planGroup(row.action, row.params, row.thread_id, deps) : await planFriend(row.action, row.params, deps);
+      const chat = row.thread_id && row.thread_type ? { id: row.thread_id, type: row.thread_type } : null;
+      const { target } = await planChecked(row.action, row.params, chat, { read, peopleOf: this.peopleOf(chatNames && row.creator_all), messageOf: this.messageOf, ownId });
       await this.database.query("UPDATE zalo_actions SET target = $2 WHERE id = $1 AND status = 'draft'", [id, JSON.stringify(target)]);
     } catch (error) {
       if (error instanceof PlanError) throw new ActionTargetError(error.message);
@@ -455,6 +458,14 @@ export class ActionService {
     return new Map(found.rows.map((row) => [row.id, row.name]));
   };
 
+  /** Tin để xoá cuộc chat tới đó: tin cuối có đủ mã, hoặc đúng tin đã được đồng ý. */
+  readonly messageOf: MessageOf = async (threadId, msgId) => {
+    const found = await this.database.query<LastMessage>(
+      `SELECT msg_id, cli_msg_id, sender_uid, ts FROM messages WHERE thread_id = $1 AND ($2::text IS NULL OR msg_id = $2) AND cli_msg_id IS NOT NULL AND sender_uid IS NOT NULL
+       ORDER BY ts DESC, id DESC LIMIT 1`, [threadId, msgId]);
+    return found.rows[0] ?? null;
+  };
+
   /** Dựng lệnh Zalo từ tham số đã kiểm; thứ nó trỏ tới đọc lại trong khoá. Hình dạng sai (sửa ngoài API) thì không chạy. */
   private async calls(db: PoolClient, action: ActionName, p: Record<string, unknown>, target: Target | null, looked: LookupResult | null): Promise<ZaloActionCall[]> {
     const thread = (): Target => {
@@ -505,8 +516,8 @@ export class ActionService {
     };
     const chat = () => ({ threadId: thread().id, kind: thread().type });
 
-    if (isGroupAction(action) || isFriendAction(action)) {
-      if (!looked?.checked) throw new ActionTargetError("The group or person was not read");
+    if (isCheckedAction(action)) {
+      if (!looked?.checked) throw new ActionTargetError("The target was not read");
       return looked.checked.call ? [looked.checked.call] : [];
     }
     switch (action) {

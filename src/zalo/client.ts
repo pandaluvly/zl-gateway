@@ -72,6 +72,9 @@ export type ZaloReadCall =
   | Readonly<{ name: "getFriendRecommendations" }>
   | Readonly<{ name: "getFriendRequestStatus"; uid: string }>
   | Readonly<{ name: "getUserInfo"; uid: string }>
+  | Readonly<{ name: "getAutoDeleteChat" }>
+  | Readonly<{ name: "fetchAccountInfo" }>
+  | Readonly<{ name: "getSettings" }>
   | Readonly<{ name: "getLabels" }>
   | Readonly<{ name: "getAutoReplyList" }>
   | Readonly<{ name: "getPinConversations" }>
@@ -131,7 +134,14 @@ export type ZaloActionCall =
   | Readonly<{ name: "sendFriendRequest"; uid: string; text: string }>
   | Readonly<{ name: "undoFriendRequest" | "acceptFriendRequest" | "rejectFriendRequest" | "removeFriend" | "blockUser" | "unblockUser" | "removeFriendAlias"; uid: string }>
   | Readonly<{ name: "blockViewFeed"; uid: string; hide: boolean }>
-  | Readonly<{ name: "changeFriendAlias"; uid: string; alias: string }>;
+  | Readonly<{ name: "changeFriendAlias"; uid: string; alias: string }>
+  /** Hội thoại và hồ sơ (spec 2026-12-24 B4 §6, src/actions/account.ts). */
+  | Readonly<{ name: "deleteChat"; threadId: string; kind: ZaloThreadKind; msgId: string; cliMsgId: string; ownerId: string }>
+  | Readonly<{ name: "updateAutoDeleteChat"; threadId: string; kind: ZaloThreadKind; ttlMs: number }>
+  /** Ghi đè cả ba mục: dựng từ bản vừa đọc. */
+  | Readonly<{ name: "updateProfile"; profileName: string; birthday: string; gender: number }>
+  | Readonly<{ name: "updateProfileBio"; text: string }>
+  | Readonly<{ name: "updateShowOnline"; show: boolean }>;
 export type ZaloActionName = ZaloActionCall["name"];
 
 export interface ZaloClient {
@@ -262,6 +272,9 @@ export class RealZaloClient implements ZaloClient {
       case "getFriendRecommendations": return this.api.getFriendRecommendations();
       case "getFriendRequestStatus": return this.api.getFriendRequestStatus(call.uid);
       case "getUserInfo": return this.api.getUserInfo([call.uid]);
+      case "getAutoDeleteChat": return this.api.getAutoDeleteChat();
+      case "fetchAccountInfo": return this.api.fetchAccountInfo();
+      case "getSettings": return this.api.getSettings();
       case "getLabels": return this.api.getLabels();
       case "getAutoReplyList": return this.api.getAutoReplyList();
       case "getPinConversations": return this.api.getPinConversations();
@@ -404,6 +417,13 @@ export class RealZaloClient implements ZaloClient {
       case "blockViewFeed": return this.api.blockViewFeed(call.hide, call.uid);
       case "changeFriendAlias": return this.api.changeFriendAlias(call.alias, call.uid);
       case "removeFriendAlias": return this.api.removeFriendAlias(call.uid);
+      // Chỉ xoá ở phía mình: zca-js luôn gửi onlyMe.
+      case "deleteChat": return this.api.deleteChat({ ownerId: call.ownerId, cliMsgId: call.cliMsgId, globalMsgId: call.msgId }, call.threadId, type(call.kind));
+      case "updateAutoDeleteChat": return this.api.updateAutoDeleteChat(call.ttlMs, call.threadId, type(call.kind));
+      case "updateProfile": return this.api.updateProfile({ profile: { name: call.profileName, dob: call.birthday as `${string}-${string}-${string}`, gender: call.gender } });
+      case "updateProfileBio": return this.api.updateProfileBio(call.text);
+      // Chỉ mục này của cài đặt; các mục riêng tư khác không có đường ghi.
+      case "updateShowOnline": return this.api.updateSettings("show_online_status" as never, call.show ? 1 : 0);
       case "disperseGroup": return this.api.disperseGroup(call.groupId);
       case "upgradeGroupToCommunity": return this.api.upgradeGroupToCommunity(call.groupId);
     }
