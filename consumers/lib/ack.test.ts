@@ -16,6 +16,13 @@ describe("isAckOnly", () => {
     expect(isAckOnly(msg("ok", "share.file"))).toBe(false);
   });
 
+  it("cuộc gọi đã nói chuyện thì không còn chờ, gọi nhỡ thì vẫn chờ", () => {
+    const call = (action: string) => ({ ...msg("sendBubbleMessage · Cuộc gọi", "chat.recommended"), attachment: { action } });
+    expect(isAckOnly(call("recommened.calltime"))).toBe(true);
+    expect(isAckOnly(call("recommened.misscall"))).toBe(false);
+    expect(isAckOnly(call("recommened.link"))).toBe(false);
+  });
+
   it("tin thu hồi không phải xác nhận", () => {
     expect(isAckOnly(msg("ok", "webchat", "2026-12-15T01:00:00.000Z"))).toBe(false);
     expect(isAckOnly(msg(null, "chat.sticker", "2026-12-15T01:00:00.000Z"))).toBe(false);

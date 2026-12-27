@@ -25,6 +25,8 @@ const messageSchema = z.object({
   recalled_at: z.string().nullable(),
   // Object của Zalo (href, title, params…) khi tin có tệp. Lỏng: chỉ consumers/lib/mediaAttach.ts rút trường cần; không log, không vào prompt.
   attachment: z.record(z.string(), z.unknown()).nullable().optional(),
+  // File gateway tải hộ được: chỉ giữ loại và số giây. Hình dạng lạ thì coi như không có, không làm hỏng cả trang tin.
+  file: z.object({ kind: z.string(), duration: z.number().nullable().optional() }).nullable().optional().catch(null),
 });
 
 // Chỉ cho job cần đọc `raw`. Lỏng (unknown): người gọi tự rút đúng trường cần, không để raw đi tiếp.

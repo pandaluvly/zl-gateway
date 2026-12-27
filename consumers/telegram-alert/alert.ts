@@ -1,7 +1,8 @@
-// Phần thuần của job telegram-alert: ô 15 phút, bốn lý do báo gấp, prompt hỏi Claude, tin Telegram plain text.
+// Phần thuần của job telegram-alert: ô 15 phút, sáu lý do báo gấp, prompt hỏi Claude, tin Telegram plain text.
 // Luật NĐ 13: tin Telegram chỉ có tên thread, giờ và lý do (câu cố định, hoặc câu Claude diễn đạt lại), không nguyên văn tin.
 // `raw` của tin chỉ được đọc ở mentionsOwner; không đi vào prompt, log hay Telegram.
 import { isAckOnly } from "../lib/ack.js";
+import { callKind, contactText, isVoice, voiceSeconds } from "../lib/contact.js";
 import type { GatewayMessage, GatewayRawMessage, GatewayThread } from "../lib/gateway.js";
 import { formatTimeVN, truncateCodePoints } from "../lib/format.js";
 import { ownerWords, type OwnerProfile } from "../lib/profile.js";
@@ -163,6 +164,8 @@ export const threadName = (thread: GatewayThread): string => thread.name?.replac
 export const kindLabel = (thread: GatewayThread): string => (thread.type === "user" ? "chat riêng" : "group");
 
 const messageBody = (message: GatewayMessage): string => {
+  const contact = contactText(message);
+  if (contact !== null) return contact;
   // Chặn tin tự đóng thẻ dữ liệu để thoát khỏi khối <ngu_canh> / <tin_can_xet>; gộp khoảng trắng sau cùng.
   const text = message.recalled_at ? "" : neutralizeTags(message.text ?? "").replace(/\s+/g, " ").trim();
   return truncateCodePoints(text || NO_TEXT, PROMPT_TEXT_LIMIT);
@@ -264,6 +267,45 @@ export function findMentionWaitingHits(messages: readonly AlertMessage[], thread
   }
   return [...hits.values()];
 }
+
+// ── Lý do 5, 6: gọi nhỡ, tin thoại trong chat riêng ─────────────────────────────────────────────────────
+
+export type ContactHit = Hit & Readonly<{ msgId: string }>;
+
+/**
+ * Chat riêng có cuộc gọi nhỡ hay tin thoại của người kia trong ô 15 phút, mà sau đó chủ hộp thư chưa nhắn, chưa gọi lại
+ * và hai bên chưa nói chuyện qua điện thoại. Mỗi thread mỗi loại một hit, gộp số lần; `msgId` là tin sớm nhất.
+ * Câu lý do do code dựng, không có nội dung tin.
+ */
+export function findContactHits(messages: readonly AlertMessage[], threads: ReadonlyMap<string, GatewayThread>, ownerUid: string, window: Window): ContactHit[] {
+  const settledAt = new Map<string, number>();
+  for (const message of messages) {
+    if (message.recalled_at || (message.sender_uid !== ownerUid && callKind(message) !== "answered")) continue;
+    settledAt.set(message.thread_id, Math.max(settledAt.get(message.thread_id) ?? Number.NEGATIVE_INFINITY, Date.parse(message.ts)));
+  }
+  const missed = new Map<string, AlertMessage[]>();
+  const voices = new Map<string, AlertMessage[]>();
+  for (const message of messages) {
+    const at = Date.parse(message.ts);
+    const list = callKind(message) === "missed" ? missed : isVoice(message) ? voices : null;
+    if (!list || message.recalled_at || message.sender_uid === ownerUid || threads.get(message.thread_id)?.type !== "user"
+      || !inRange(at, window.start, window.end) || (settledAt.get(message.thread_id) ?? Number.NEGATIVE_INFINITY) > at) continue;
+    list.set(message.thread_id, [...(list.get(message.thread_id) ?? []), message].sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts)));
+  }
+  const hits = (lists: ReadonlyMap<string, AlertMessage[]>, reason: (list: readonly AlertMessage[]) => string): ContactHit[] =>
+    [...lists].map(([id, list]) => ({ thread: threads.get(id)!, at: Date.parse(list[0]!.ts), reason: reason(list), msgId: list[0]!.msg_id }));
+  return [...hits(missed, missedReason), ...hits(voices, voiceReason)];
+}
+
+const missedReason = (list: readonly AlertMessage[]): string =>
+  list.length === 1 ? "gọi nhỡ" : `gọi nhỡ ${list.length} lần, lần cuối ${formatTimeVN(new Date(list.at(-1)!.ts))}`;
+
+const voiceReason = (list: readonly AlertMessage[]): string => {
+  const seconds = list.map(voiceSeconds);
+  const total = seconds.every((value) => value !== null) ? seconds.reduce<number>((sum, value) => sum + value!, 0) : null;
+  if (list.length === 1) return total === null ? "có tin thoại" : `có tin thoại ${total} giây`;
+  return total === null ? `có ${list.length} tin thoại` : `có ${list.length} tin thoại, tổng ${total} giây`;
+};
 
 // ── Gộp + định dạng ────────────────────────────────────────────────────────────────────────────────────
 
