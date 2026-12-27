@@ -88,7 +88,8 @@ export async function planAccount(action: AccountActionName, params: Record<stri
       if (!found) throw new PlanError("not_supported", "The gateway does not have this message with the ids Zalo needs");
       if (found.sender_uid !== deps.ownId) throw new PlanError("not_allowed", "Only a message sent by this account can be recalled");
       if (found.recalled_at) throw new PlanError("nothing_to_do", "This message is already recalled");
-      const text = found.text?.trim() ? [...found.text.trim()].slice(0, EXCERPT + 1).join("") : null;
+      // Gộp khoảng trắng rồi mới cắt: tin bị cắt luôn có dấu “…” để chủ tài khoản biết còn phần sau.
+      const text = oneLine(found.text ?? "", EXCERPT) || null;
       return { target: { kind: "own_message", msg_id: found.msg_id, ts: found.ts.toISOString(), type: found.type, text }, writeKey,
         call: { name: "undo", threadId: id, kind: type, msgId: found.msg_id, cliMsgId: found.cli_msg_id },
         // Zalo báo lại việc thu hồi qua listener. Chưa thấy báo thì không nói chắc là đã xong.
@@ -164,7 +165,7 @@ const KEPT = "Bản lưu ở gateway vẫn còn.";
 export function describeAccount(action: AccountActionName, params: Record<string, unknown>, target: AccountTarget): string[] {
   if (target.kind === "own_message") {
     return [`THU HỒI TIN mình đã gửi lúc ${vietnamTime(target.ts)}.`,
-      ...(target.text === null ? [`Loại tin: ${WORDLESS.get(target.type) ?? "tin không có chữ"}.`] : ["Nội dung:", `> ${oneLine(target.text, EXCERPT)}`]),
+      ...(target.text === null ? [`Loại tin: ${WORDLESS.get(target.type) ?? "tin không có chữ"}.`] : ["Nội dung:", `> ${target.text}`, ...(target.text.endsWith("…") ? ["(Tin có thể còn dài hơn, cả tin sẽ bị gỡ.)"] : [])]),
       "Mọi người trong cuộc chat sẽ không còn thấy tin này.", KEPT];
   }
   if (target.kind === "conversation") {

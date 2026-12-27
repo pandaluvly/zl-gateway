@@ -203,7 +203,11 @@ describe.skipIf(!testDatabaseUrl)("API v1 chat and profile actions", () => {
       await query("UPDATE messages SET text = repeat('a', 5000), msg_type = 'webchat' WHERE msg_id = 'm2'");
       const item = await drafted("message.recall", { msg_id: "m2" }, "11");
       expect((await run(item.id)).statusCode).toBe(202);
-      expect(asked()).toContain(`> ${"a".repeat(299)}…\n`);
+      expect(asked()).toContain(`> ${"a".repeat(299)}…\n(Tin có thể còn dài hơn, cả tin sẽ bị gỡ.)\n`);
+      // Gộp khoảng trắng làm đoạn đầu ngắn lại: vẫn phải thấy là tin còn dài.
+      await query("UPDATE messages SET text = repeat(E'dòng\\n\\n\\n', 400) WHERE msg_id = 'm2'");
+      await run((await drafted("message.recall", { msg_id: "m2" }, "11")).id);
+      expect(asked()).toMatch(/> dòng dòng [^\n]{250,}…\n\(Tin có thể còn dài hơn/);
       await query("DELETE FROM messages WHERE msg_id = 'm2'");
       expect((await call("GET", `/v1/actions/${item.id}`)).json<Item>().target).toMatchObject({ kind: "own_message", text: null });
     });

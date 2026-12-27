@@ -395,7 +395,7 @@ Mọi thao tác ở đây đều cần chủ tài khoản đồng ý. `message.r
 - `message.recall` thu hồi một tin do chính tài khoản này gửi, ở phía mọi người, không lùi lại được. Tin của người khác: 409 `not_allowed`. Tin đã thu hồi: 400 `invalid_params`. Tin quá cũ thì Zalo có thể không nhận. `result.verified` là `true` khi gateway đã thấy Zalo báo tin bị thu hồi.
 - `conversation.delete` chỉ xoá ở phía chủ tài khoản và không lùi lại được. Gateway xoá tới tin cuối lúc xin xác nhận; tin tới sau đó thì còn. Zalo không cho đọc lại, nên `result.verified` là `false`.
 - `conversation.auto_delete` áp cho mọi người trong cuộc chat.
-- Ba thao tác trên không đụng tới tin đã lưu ở gateway.
+- Ba thao tác trên không xoá tin đã lưu ở gateway. Tin đã thu hồi thì được đánh dấu `recalled_at`, và bản chữ của tin thoại bị xoá.
 - Zalo ghi đè cả tên, ngày sinh và giới tính mỗi lần đổi hồ sơ. Gateway đọc bản hiện tại rồi chỉ thay mục được yêu cầu. Không đọc được đủ ba mục, hoặc không chắc đây là tài khoản cá nhân, thì từ chối (`not_supported`).
 - Gateway đọc lại sau khi ghi. Lệch thì báo `conversation_mismatch`, `profile_mismatch`; không đọc được thì báo `conversation_unverified`, `profile_unverified`. `conversation.delete` không đọc lại được nên chỉ có thể báo `conversation_unverified`.
 - `target` của `profile.*` có ngày sinh, tiểu sử của chủ tài khoản: key không có quyền `manage` chỉ thấy `{"kind": "profile"}`, và `params` rỗng.
