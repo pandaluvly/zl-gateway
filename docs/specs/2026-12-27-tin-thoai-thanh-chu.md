@@ -9,8 +9,8 @@
 ## Cách chạy
 1. App `stt/` (Python, faster-whisper, CPU) hỏi `GET /v1/transcripts/pending` mỗi 60 giây.
 2. Có việc thì tải `GET /v1/messages/{id}/file`, nghe, rồi gửi `PUT /v1/messages/{id}/transcript` với `text`, hoặc `error`.
-3. Mỗi lượt nghe chạy trong một tiến trình con; xong thì thoát để trả khoảng 3 GB RAM. RAM trống dưới 4 GB thì đợi lượt sau. Tiến trình con giải mã file của người lạ nên chỉ nhận âm thanh qua ống, không có key.
-4. Tin quá 10 phút không nghe (`too_long`). Mỗi tin tối đa 10 phút xử lý.
+3. Mỗi lượt nghe chạy trong một tiến trình con; xong thì thoát để trả khoảng 3 GB RAM. RAM trống dưới 4 GB thì đợi lượt sau. Tiến trình con giải mã file của người lạ nên chỉ nhận âm thanh qua ống, không có key và không đọc được môi trường của tiến trình cha.
+4. Tin quá 5 phút không nghe (`too_long`). Mỗi tin tối đa 10 phút xử lý.
 
 ## Gateway
 - Bảng `message_transcripts`: `msg_id` (khoá), `status` (`done`, `failed`), `text`, `error`, `attempts`, `updated_at`.

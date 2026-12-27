@@ -6,6 +6,7 @@ khoảng 3 GB RAM. Âm thanh chỉ nằm trong bộ nhớ, không ghi ra đĩa. 
 
 from __future__ import annotations
 
+import ctypes
 import http.client
 import io
 import json
@@ -24,7 +25,7 @@ ALIVE = Path("/tmp/alive")
 MAX_AUDIO_BYTES = 30 * 1024 * 1024
 MSG_ID = re.compile(r"\d{1,30}")
 BATCH = 5
-MAX_SECONDS = 600
+MAX_SECONDS = 300
 ITEM_TIMEOUT_S = 600
 
 
@@ -100,6 +101,23 @@ def listen(source, sink, model_factory=load_model) -> None:  # noqa: ANN001
         sink.flush()
 
 
+def parse_answer(line: bytes) -> dict[str, str] | None:
+    """Chỉ nhận đúng `{"text": …}` hay `{"error": …}`; thứ khác coi như tiến trình con đã hỏng."""
+    try:
+        body = json.loads(line)
+    except ValueError:
+        return None
+    if isinstance(body, dict) and len(body) == 1 and isinstance(body.get("text", body.get("error")), str):
+        return body
+    return None
+
+
+def hide_environment() -> None:
+    """Tiến trình con cùng người dùng đọc được /proc/<cha>/environ, nơi có key. PR_SET_DUMPABLE = 0 chặn việc đó."""
+    if sys.platform == "linux" and ctypes.CDLL(None, use_errno=True).prctl(4, 0, 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "prctl failed")
+
+
 class Listener:
     """Giữ một tiến trình con cho cả loạt. Tin làm nó chết hay quá giờ chỉ hỏng tin đó; tin sau mở tiến trình mới."""
 
@@ -109,6 +127,9 @@ class Listener:
         self._child: subprocess.Popen[bytes] | None = None
 
     def hear(self, audio: bytes) -> dict[str, str]:
+        if self._child is not None and self._child.poll() is not None:
+            # Chết lúc đang rảnh (hết RAM): không đổ lỗi cho tin sắp nghe.
+            self.close()
         if self._child is None:
             # Âm thanh do người lạ gửi được giải mã ở đây: không đưa key của gateway vào môi trường.
             env = {name: value for name, value in os.environ.items() if name != "STT_GATEWAY_API_KEY"}
@@ -125,9 +146,8 @@ class Listener:
             line = b""
         finally:
             timer.cancel()
-        try:
-            body = json.loads(line)
-        except ValueError:
+        body = parse_answer(line)
+        if body is None:
             self.close()
             return {"error": "worker_crashed"}
         return body
@@ -186,6 +206,7 @@ def main() -> None:
         return
     # Là tiến trình số 1 trong container: không tự đặt thì SIGTERM bị bỏ qua, dừng app phải chờ bị giết.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    hide_environment()
     gateway = Gateway(os.environ["GATEWAY_URL"], os.environ["STT_GATEWAY_API_KEY"])
     min_free = int(os.environ.get("STT_MIN_FREE_MB", "4000"))
     while True:

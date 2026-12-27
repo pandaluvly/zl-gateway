@@ -47,11 +47,12 @@ export function registerTranscriptRoutes(v1: FastifyInstance, pool: Pool, keyOf:
       const { msg_id: msgId } = request.params;
       if (!MSG_ID.test(msgId)) throw notFound();
       const text = request.body.text === undefined ? null : request.body.text.replaceAll("\0", "").trim();
-      // Lần hỏng tới sau không xoá được chữ đã nghe xong. Tin đã thu hồi hay không phải tin thoại thì không ghi.
+      // Lần hỏng tới sau không xoá được chữ đã nghe xong. Tin đã thu hồi hay không phải tin thoại thì không ghi;
+      // FOR SHARE để lần thu hồi tới cùng lúc phải đợi, rồi xoá đúng dòng vừa ghi.
       const saved = await pool.query(
         `INSERT INTO message_transcripts (msg_id, status, text, error, attempts)
          SELECT m.msg_id, CASE WHEN $2::text IS NULL THEN 'failed' ELSE 'done' END, $2, $3, CASE WHEN $2::text IS NULL THEN 1 ELSE 0 END
-         FROM messages m WHERE m.msg_id = $1 AND m.msg_type = 'chat.voice' AND m.recalled_at IS NULL
+         FROM messages m WHERE m.msg_id = $1 AND m.msg_type = 'chat.voice' AND m.recalled_at IS NULL FOR SHARE OF m
          ON CONFLICT (msg_id) DO UPDATE SET
            status = CASE WHEN message_transcripts.status = 'done' AND EXCLUDED.status = 'failed' THEN 'done' ELSE EXCLUDED.status END,
            text = coalesce(EXCLUDED.text, message_transcripts.text),

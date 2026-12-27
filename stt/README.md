@@ -21,4 +21,4 @@ App nhỏ chạy cạnh gateway: mỗi phút hỏi có tin thoại mới không,
 
 Nên giới hạn container: `--memory 4g --cpus 4 --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges`.
 
-Máy cần khoảng 3 GB RAM trong lúc nghe. Nghe xong app trả lại RAM. Tin hỏng được thử lại sau 10 phút, tối đa 3 lần. Tin dài quá 10 phút thì bỏ qua.
+Máy cần khoảng 3 GB RAM trong lúc nghe. Nghe xong app trả lại RAM. Tin hỏng được thử lại sau 10 phút, tối đa 3 lần. Tin dài quá 5 phút thì bỏ qua.

@@ -2,6 +2,7 @@ import http.client
 import io
 import json
 import os
+import subprocess
 import sys
 import unittest
 import urllib.error
@@ -83,8 +84,27 @@ class WorkerTest(unittest.TestCase):
             self.assertEqual([listener.hear(data) for data in (b"a", b"die", b"b", b"hang", b"c")],
                              [{"text": "aFalse"}, {"error": "worker_crashed"}, {"text": "bFalse"}, {"error": "worker_crashed"}, {"text": "cFalse"}])
 
+    def test_a_child_that_died_while_idle_is_replaced(self):
+        listener = worker.Listener([sys.executable, "-c", CHILD], timeout_s=5)
+        self.addCleanup(listener.close)
+        listener.hear(b"a")
+        listener._child.kill()
+        listener._child.wait()
+        self.assertEqual(listener.hear(b"b"), {"text": "bFalse"})
+
+    def test_odd_answers_are_not_passed_on(self):
+        self.assertEqual(worker.parse_answer(b'{"text": ""}'), {"text": ""})
+        for line in (b"", b"{", b"[]", b'{"text": 1}', b'{"text": "a", "error": "b"}', b'{"x": "a"}'):
+            self.assertIsNone(worker.parse_answer(line), line)
+
+    @unittest.skipUnless(sys.platform == "linux", "needs /proc")
+    def test_the_child_cannot_read_the_key_from_the_parent(self):
+        code = ("import os,subprocess,sys,worker\nif os.getuid()==0: os.setuid(65534)\nworker.hide_environment()\n"
+                "r=subprocess.run(['cat',f'/proc/{os.getpid()}/environ'],capture_output=True)\nsys.exit(0 if r.returncode and b'zg_x' not in r.stdout else 1)")
+        self.assertEqual(subprocess.run([sys.executable, "-c", code], env={**os.environ, "STT_GATEWAY_API_KEY": "zg_x"}, check=False).returncode, 0)
+
     def test_tick_goes_on_after_a_broken_download_and_skips_long_audio(self):
-        gateway = FakeGateway([("1", 5), ("2", 5), ("3", 601), ("4", None)], {"1": http.client.IncompleteRead(b"x"), "2": urllib.error.URLError("x"), "3": AssertionError("must not download")})
+        gateway = FakeGateway([("1", 5), ("2", 5), ("3", 301), ("4", None)], {"1": http.client.IncompleteRead(b"x"), "2": urllib.error.URLError("x"), "3": AssertionError("must not download")})
         before = FakeListener.closed
         self.assertEqual(self.tick(gateway), "done")
         self.assertEqual(gateway.saved, [("1", {"error": "download_failed"}), ("2", {"error": "download_failed"}), ("3", {"error": "too_long"}), ("4", {"text": "nghe 4"})])
