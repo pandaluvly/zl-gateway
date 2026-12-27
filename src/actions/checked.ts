@@ -10,7 +10,7 @@ export const isCheckedAction = (action: string): action is CheckedActionName => 
 
 /** Thứ bị đổi: lần ghi treo chặn các lần sau trên cùng thứ đó. */
 export const writeKeyOf = (action: CheckedActionName, params: Record<string, unknown>, threadId: string | null): string =>
-  isFriendAction(action) ? `friend:${String(params.uid)}` : isAccountAction(action) ? (action.startsWith("profile.") ? "profile" : `conversation:${threadId}`)
+  isFriendAction(action) ? `friend:${String(params.uid)}` : isAccountAction(action) ? (action.startsWith("profile.") ? "profile" : action === "message.recall" ? `message:${String(params.msg_id)}` : `conversation:${threadId}`)
     : action === "group.create" ? "group:new" : `group:${threadId}`;
 
 /** `stored`: `target` chủ tài khoản đã đồng ý, chỉ có lúc chạy. */

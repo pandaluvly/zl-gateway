@@ -20,6 +20,7 @@ describe("account actions", () => {
   it("never share the profile lock with a chat", () => {
     expect(writeKeyOf("profile.bio", {}, "11")).toBe("profile");
     expect(writeKeyOf("conversation.delete", {}, "11")).toBe("conversation:11");
+    expect(writeKeyOf("message.recall", { msg_id: "m2" }, "11")).toBe("message:m2");
   });
 });
 
@@ -46,6 +47,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 chat and profile actions", () => {
   const zalo = async (call: ZaloActionCall): Promise<unknown> => {
     switch (call.name) {
       case "deleteChat": return { status: 0 };
+      case "undo": await query("UPDATE messages SET recalled_at = now() WHERE msg_id = $1", [call.msgId]); return { status: 0 };
       case "updateAutoDeleteChat": convers = [...convers.filter((item) => item.destId !== call.threadId), { destId: call.threadId, isGroup: call.kind === "group", ttl: call.ttlMs, createdAt: 1 }]; return "";
       case "updateProfile": profile = { ...profile, zaloName: call.profileName, sdob: call.birthday.split("-").reverse().join("/"), gender: call.gender }; return "";
       case "updateProfileBio": profile = { ...profile, status: call.text }; return "";
@@ -133,6 +135,82 @@ describe.skipIf(!testDatabaseUrl)("API v1 chat and profile actions", () => {
     expect(codeOf(await create("conversation.delete", {}, "12"))).toBe("not_supported");
     client.actScript = async () => { throw new Error("bad body"); };
     await expect(direct("conversation.delete", {}, "500")).rejects.toMatchObject({ unknown: true, item: { error: "conversation_unverified" } });
+  });
+
+  describe("message.recall", () => {
+    const recall = (msgId: string, thread = "11", key = keys.bot) => create("message.recall", { msg_id: msgId }, thread, key);
+    beforeEach(async () => { await query("UPDATE messages SET text = $1, msg_type = 'webchat' WHERE msg_id = 'm2'", ["Nhắn nhầm\nNơi: chat khác"]); });
+
+    it("recalls one hand-typed message after the owner reads it and agrees", async () => {
+      const item = await drafted("message.recall", { msg_id: "m2" }, "11");
+      expect(item.target).toMatchObject({ kind: "message", text: "Nhắn nhầm\nNơi: chat khác", recalled: false });
+      expect(client.acts).toEqual([]);
+      expect(await approve(item.id)).toMatchObject({ status: "done", result: { changed: true, verified: true } });
+      expect(asked()).toContain("THU HỒI TIN mình đã gửi lúc 14:05, 24/12/2026.\nNội dung:\n> Nhắn nhầm Nơi: chat khác\nMọi người trong cuộc chat");
+      expect(asked()).toContain("Không hoàn tác được.");
+      expect(client.acts).toEqual([{ name: "undo", threadId: "11", kind: "user", msgId: "m2", cliMsgId: "c2" }]);
+      expect((await call("GET", `/v1/actions/${item.id}`)).json<Item>().target).toMatchObject({ text: null, recalled: true });
+      expect((await recall("m2")).statusCode).toBe(400);
+    });
+
+    it("refuses messages of other people, of other chats, without ids, and keys without manage", async () => {
+      expect(codeOf(await recall("m1"))).toBe("not_allowed");
+      expect(codeOf(await recall("g1", "500"))).toBe("not_allowed");
+      expect((await recall("m2", "500")).statusCode).toBe(400);
+      expect((await recall("m3")).statusCode).toBe(400);
+      expect((await recall("m2", "11", keys.outbox)).statusCode).toBe(403);
+      expect((await recall("m2", "11", keys.narrow)).statusCode).toBe(404);
+      expect(client.acts).toEqual([]);
+    });
+
+    it("never runs without the owner", async () => {
+      const item = await drafted("message.recall", { msg_id: "m2" }, "11");
+      await expect(new ActionService(database.pool, () => client, process.env, 1000, 5).run(item.id, "bot", read)).rejects.toMatchObject({ name: "ActionNeedsConfirmError" });
+      expect(client.acts).toEqual([]);
+    });
+
+    it("does not call Zalo when the message is recalled, changed or not ours by the time it runs", async () => {
+      for (const change of ["recalled_at = now()", "text = 'khác'", "sender_uid = '11'"]) {
+        const item = await drafted("message.recall", { msg_id: "m2" }, "11");
+        expect(await approve(item.id, () => undefined).then(() => client.acts.length)).toBe(1);
+        client.acts.length = 0;
+        await query("UPDATE messages SET recalled_at = NULL WHERE msg_id = 'm2'");
+        const second = await drafted("message.recall", { msg_id: "m2" }, "11");
+        await run(second.id);
+        await query(`UPDATE messages SET ${change} WHERE msg_id = 'm2'`);
+        const { params_hash: paramsHash } = (await query("SELECT params_hash FROM action_confirmations WHERE action_id = $1", [second.id])).rows[0] as { params_hash: string };
+        await expect(new ActionService(database.pool, () => client, process.env, 1000, 5).run(second.id, "bot", read, { paramsHash }), change).rejects.toMatchObject({ name: "ActionTargetError" });
+        expect(client.acts, change).toEqual([]);
+        await query("UPDATE messages SET recalled_at = NULL, sender_uid = '1', text = 'x' WHERE msg_id = 'm2'");
+      }
+    });
+
+    it("says what it knows when Zalo does not report the recall back", async () => {
+      client.actScript = async () => ({ status: 0 });
+      expect(await direct("message.recall", { msg_id: "m2" }, "11")).toMatchObject({ status: "done", result: { changed: true, verified: false } });
+      client.actScript = async () => ({ status: 1 });
+      await expect(direct("message.recall", { msg_id: "m2" }, "11")).rejects.toMatchObject({ unknown: true, item: { error: "conversation_unverified" } });
+      client.actScript = async () => { throw new Error("bad body"); };
+      await expect(direct("message.recall", { msg_id: "m2" }, "11")).rejects.toMatchObject({ unknown: true, item: { error: "conversation_unverified" } });
+      client.actScript = async () => { throw Object.assign(new Error("too old"), { code: -5 }); };
+      await expect(direct("message.recall", { msg_id: "m2" }, "11")).rejects.toMatchObject({ unknown: false, item: { error: "zalo_-5" } });
+    });
+
+    it("shows the kind of a wordless message, cuts a long one, and keeps no text once the message is gone", async () => {
+      await query("UPDATE messages SET text = NULL, msg_type = 'chat.photo' WHERE msg_id = 'm2'");
+      await run((await drafted("message.recall", { msg_id: "m2" }, "11")).id);
+      expect(asked()).toContain("Loại tin: ảnh.");
+      await query("UPDATE messages SET text = repeat('a', 5000), msg_type = 'webchat' WHERE msg_id = 'm2'");
+      const item = await drafted("message.recall", { msg_id: "m2" }, "11");
+      expect((await run(item.id)).statusCode).toBe(202);
+      expect(asked()).toContain(`> ${"a".repeat(299)}…\n(Tin có thể còn dài hơn, cả tin sẽ bị gỡ.)\n`);
+      // Gộp khoảng trắng làm đoạn đầu ngắn lại: vẫn phải thấy là tin còn dài.
+      await query("UPDATE messages SET text = repeat(E'dòng\\n\\n\\n', 400) WHERE msg_id = 'm2'");
+      await run((await drafted("message.recall", { msg_id: "m2" }, "11")).id);
+      expect(asked()).toMatch(/> dòng dòng [^\n]{250,}…\n\(Tin có thể còn dài hơn/);
+      await query("DELETE FROM messages WHERE msg_id = 'm2'");
+      expect((await call("GET", `/v1/actions/${item.id}`)).json<Item>().target).toMatchObject({ kind: "own_message", text: null });
+    });
   });
 
   it("does not delete when the agreed message is gone from the gateway", async () => {

@@ -918,8 +918,9 @@ paths:
         `quick_message.*` là của cả tài khoản: bỏ `thread_id`, và chỉ key phạm vi tất cả (không thì 403).
         Tin được trỏ tới (`poll_msg_id`, `msg_id`) phải nằm trong chính cuộc chat và chưa bị thu hồi.
         `message.undo` chỉ thu hồi tin do gateway gửi: `outbox_id` là nháp đã `sent` của chính cuộc chat.
+        `message.recall` thu hồi tin chủ tài khoản tự gõ: `msg_id` là tin của chính tài khoản này. Tin của người khác: 409 `not_allowed`.
         `message.delete_for_me` chỉ xoá ở phía chủ tài khoản, người khác vẫn thấy.
-        Việc nặng (`auto_reply.create`, `auto_reply.update`, mọi `group.*`, mọi `friend.*` trừ biệt danh, `conversation.delete`, `conversation.auto_delete`, mọi `profile.*`, và `confirm.test` để thử kênh xác nhận, không đổi gì trên Zalo) cần quyền `manage` (`key:create --manage`, không thì 403)
+        Việc nặng (`auto_reply.create`, `auto_reply.update`, mọi `group.*`, mọi `friend.*` trừ biệt danh, `message.recall`, `conversation.delete`, `conversation.auto_delete`, mọi `profile.*`, và `confirm.test` để thử kênh xác nhận, không đổi gì trên Zalo) cần quyền `manage` (`key:create --manage`, không thì 403)
         và gateway phải có kênh xác nhận (409 `confirm_off`).
         `auto_reply.*` là của cả tài khoản như `quick_message.*`. Đã có một luật khác nhắn mọi người đang bật: 409 `everyone_rule_on`.
         `auto_reply.disable` và `auto_reply.delete` không bị trần số thao tác, và vẫn chạy khi lần sửa trước còn treo; lúc đó kết quả là `result_unknown` (`auto_reply_unverified`): xem lại luật sau vài phút.
@@ -2289,7 +2290,7 @@ components:
       properties:
         action:
           type: string
-          enum: [poll.create, poll.vote, poll.lock, poll.add_options, poll.share, reminder.create, reminder.edit, reminder.remove, note.create, note.edit, reaction.add, message.undo, message.delete_for_me, conversation.pin, conversation.unpin, conversation.mute, conversation.unmute, conversation.archive, conversation.unarchive, conversation.mark_unread, conversation.mark_read, label.add, label.remove, quick_message.add, quick_message.update, quick_message.remove, auto_reply.create, auto_reply.update, auto_reply.disable, auto_reply.delete, group.create, group.rename, group.settings, group.add_members, group.invite, group.remove_members, group.review_pending, group.add_deputies, group.remove_deputies, group.block_members, group.unblock_members, group.enable_link, group.disable_link, group.transfer_owner, group.leave, group.disperse, group.upgrade_community, friend.request, friend.cancel_request, friend.accept, friend.reject, friend.remove, friend.block, friend.unblock, friend.hide_feed, friend.show_feed, friend.set_alias, friend.remove_alias, conversation.delete, conversation.auto_delete, profile.update, profile.bio, profile.show_online, confirm.test]
+          enum: [poll.create, poll.vote, poll.lock, poll.add_options, poll.share, reminder.create, reminder.edit, reminder.remove, note.create, note.edit, reaction.add, message.undo, message.recall, message.delete_for_me, conversation.pin, conversation.unpin, conversation.mute, conversation.unmute, conversation.archive, conversation.unarchive, conversation.mark_unread, conversation.mark_read, label.add, label.remove, quick_message.add, quick_message.update, quick_message.remove, auto_reply.create, auto_reply.update, auto_reply.disable, auto_reply.delete, group.create, group.rename, group.settings, group.add_members, group.invite, group.remove_members, group.review_pending, group.add_deputies, group.remove_deputies, group.block_members, group.unblock_members, group.enable_link, group.disable_link, group.transfer_owner, group.leave, group.disperse, group.upgrade_community, friend.request, friend.cancel_request, friend.accept, friend.reject, friend.remove, friend.block, friend.unblock, friend.hide_feed, friend.show_feed, friend.set_alias, friend.remove_alias, conversation.delete, conversation.auto_delete, profile.update, profile.bio, profile.show_online, confirm.test]
         thread_id: { $ref: "#/components/schemas/Text" }
         params:
           type: object
@@ -2301,7 +2302,7 @@ components:
             `reminder.create`: `title` (≤ 200), `start_at`, `repeat` (none, daily, weekly, monthly), `emoji`. `reminder.edit`: thêm `reminder_id`.
             `reminder.remove`: `reminder_id`. `note.create`: `text` (≤ 2000), `pin`. `note.edit`: thêm `note_id`.
             `reaction.add`: `msg_id`, `icon` (heart, like, haha, wow, cry, angry; `none` gỡ cảm xúc của mình).
-            `message.undo`: `outbox_id`. `message.delete_for_me`: `msg_id`. `conversation.mute`: `duration` (1h, 4h, until_8am, forever).
+            `message.undo`: `outbox_id`. `message.recall`, `message.delete_for_me`: `msg_id`. `conversation.mute`: `duration` (1h, 4h, until_8am, forever).
             Các `conversation.*` khác: không có tham số. `label.add`: `label_id` (từ `GET /v1/conversations/labels`), `replace` (mặc định false). `label.remove`: `label_id`. `quick_message.add`: `keyword` (chữ, số, gạch; ≤ 30), `text` (≤ 1000).
             `quick_message.update`: thêm `item_id`. `quick_message.remove`: `item_id`. `confirm.test`: không có tham số.
             `auto_reply.create`: `text` (≤ 500, không có ký tự ẩn), `from`, `to` (`HH:mm` giờ Việt Nam, `to` sau `from`), `audience` (everyone, strangers, only, except),
