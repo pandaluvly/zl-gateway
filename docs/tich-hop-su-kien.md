@@ -224,7 +224,7 @@ Các loại:
 - **Nhắc hẹn**: `reminder.create`, `reminder.edit`, `reminder.remove`. Mã nhắc hẹn lấy từ `GET /v1/threads/<id>/reminders`.
 - **Ghi chú nhóm**: `note.create`, `note.edit` (chỉ nhóm).
 - **Cảm xúc**: `reaction.add` với `icon` là heart, like, haha, wow, cry, angry, hoặc `none` để gỡ.
-- **Thu hồi**: `message.undo` với `outbox_id` là nháp gateway đã gửi trong chính cuộc chat. Chỉ thu hồi được tin do gateway gửi. Vừa gửi xong mà báo 409 `target_gone` thì đợi vài giây cho tin quay về gateway rồi chạy lại.
+- **Thu hồi**: `message.undo` với `outbox_id` là nháp gateway đã gửi trong chính cuộc chat. Chỉ thu hồi được tin do gateway gửi; tin chủ tài khoản tự gõ thì dùng `message.recall` ở dưới. Vừa gửi xong mà báo 409 `target_gone` thì đợi vài giây cho tin quay về gateway rồi chạy lại.
 - **Xoá ở phía mình**: `message.delete_for_me`. Người khác vẫn thấy tin.
 - **Cuộc chat**: ghim, bỏ ghim, tắt thông báo (`duration`: 1h, 4h, until_8am, forever), bật lại, lưu trữ, bỏ lưu trữ, đánh dấu chưa đọc, đã đọc.
 - **Nhãn** của nhóm: `label.add`, `label.remove` với `label_id` lấy từ `GET /v1/conversations/labels`. Chỉ key phạm vi “tất cả”, chưa hỗ trợ chat riêng, không tạo hay xoá nhãn. Nhóm đang ở nhãn khác thì báo 409 `has_other_label`; thêm `"replace": true` để chuyển sang nhãn mới.
@@ -381,19 +381,21 @@ Các thao tác `friend.*` là của cả tài khoản: không kèm `thread_id`, 
 
 ## Hội thoại và hồ sơ
 
-Mọi thao tác ở đây đều cần chủ tài khoản đồng ý. `conversation.*` kèm `thread_id` trong phạm vi của key. `profile.*` là của cả tài khoản: không kèm `thread_id`, chỉ key phạm vi “tất cả”.
+Mọi thao tác ở đây đều cần chủ tài khoản đồng ý. `message.recall` và `conversation.*` kèm `thread_id` trong phạm vi của key. `profile.*` là của cả tài khoản: không kèm `thread_id`, chỉ key phạm vi “tất cả”.
 
 | Thao tác | Tham số |
 |---|---|
+| `message.recall` | `msg_id` |
 | `conversation.delete` | không có |
 | `conversation.auto_delete` | `after`: `off`, `1d`, `7d`, `14d` |
 | `profile.update` | `name`, `birthday` (`yyyy-MM-dd`), `gender` (`male`, `female`), ít nhất một |
 | `profile.bio` | `text`, một dòng, tối đa 200 ký tự, được để rỗng |
 | `profile.show_online` | `show`: `true` hoặc `false` |
 
+- `message.recall` thu hồi một tin do chính tài khoản này gửi, ở phía mọi người, không lùi lại được. Tin của người khác: 409 `not_allowed`. Tin đã thu hồi: 400 `invalid_params`. Tin quá cũ thì Zalo có thể không nhận. `result.verified` là `true` khi gateway đã thấy Zalo báo tin bị thu hồi.
 - `conversation.delete` chỉ xoá ở phía chủ tài khoản và không lùi lại được. Gateway xoá tới tin cuối lúc xin xác nhận; tin tới sau đó thì còn. Zalo không cho đọc lại, nên `result.verified` là `false`.
 - `conversation.auto_delete` áp cho mọi người trong cuộc chat.
-- Hai thao tác trên không đụng tới tin đã lưu ở gateway.
+- Ba thao tác trên không đụng tới tin đã lưu ở gateway.
 - Zalo ghi đè cả tên, ngày sinh và giới tính mỗi lần đổi hồ sơ. Gateway đọc bản hiện tại rồi chỉ thay mục được yêu cầu. Không đọc được đủ ba mục, hoặc không chắc đây là tài khoản cá nhân, thì từ chối (`not_supported`).
 - Gateway đọc lại sau khi ghi. Lệch thì báo `conversation_mismatch`, `profile_mismatch`; không đọc được thì báo `conversation_unverified`, `profile_unverified`. `conversation.delete` không đọc lại được nên chỉ có thể báo `conversation_unverified`.
 - `target` của `profile.*` có ngày sinh, tiểu sử của chủ tài khoản: key không có quyền `manage` chỉ thấy `{"kind": "profile"}`, và `params` rỗng.

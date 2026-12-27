@@ -91,7 +91,7 @@ export function sameTarget(stored: unknown, current: StoredTarget): boolean {
   if (current.kind === "auto_reply") return old.rule_id === current.rule_id && old.modified === current.modified && sameRule(old.before, current.before);
   if (current.kind === "friend") return sameFriendTarget(stored, current);
   if (current.kind === "group") return sameGroupTarget(stored, current);
-  if (current.kind === "conversation" || current.kind === "profile") return sameAccountTarget(stored, current);
+  if (current.kind === "conversation" || current.kind === "own_message" || current.kind === "profile") return sameAccountTarget(stored, current);
   if (current.kind === "label") return old.label === current.label && old.current_label === current.current_label;
   if (old.title !== current.title) return false;
   return current.kind !== "reminder" || old.start_at === current.start_at;

@@ -458,10 +458,10 @@ export class ActionService {
     return new Map(found.rows.map((row) => [row.id, row.name]));
   };
 
-  /** Tin để xoá cuộc chat tới đó: tin cuối có đủ mã, hoặc đúng tin đã được đồng ý. */
+  /** Tin để xoá cuộc chat tới đó hay để thu hồi: tin cuối có đủ mã, hoặc đúng một tin. */
   readonly messageOf: MessageOf = async (threadId, msgId) => {
     const found = await this.database.query<LastMessage>(
-      `SELECT msg_id, cli_msg_id, sender_uid, ts FROM messages WHERE thread_id = $1 AND ($2::text IS NULL OR msg_id = $2) AND cli_msg_id IS NOT NULL AND sender_uid IS NOT NULL
+      `SELECT msg_id, cli_msg_id, sender_uid, ts, msg_type AS type, text, recalled_at FROM messages WHERE thread_id = $1 AND ($2::text IS NULL OR msg_id = $2) AND cli_msg_id IS NOT NULL AND sender_uid IS NOT NULL
        ORDER BY ts DESC, id DESC LIMIT 1`, [threadId, msgId]);
     return found.rows[0] ?? null;
   };

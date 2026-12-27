@@ -18,7 +18,7 @@ const autoReply: Heavy = { describe: (_params, target) => describeAutoReply(targ
 
 const group = (action: GroupActionName): Heavy => ({ describe: (params, target) => describeGroup(action, params, target as GroupTarget), irreversible: IRREVERSIBLE_GROUP_ACTIONS.has(action) });
 const friend = (action: HeavyFriendActionName): Heavy => ({ describe: (params, target) => describeFriend(action, params, target as FriendTarget), irreversible: IRREVERSIBLE_FRIEND_ACTIONS.has(action) });
-const account = (action: AccountActionName): Heavy => ({ describe: (params, target) => describeAccount(action, params, target as AccountTarget), irreversible: action === "conversation.delete" });
+const account = (action: AccountActionName): Heavy => ({ describe: (params, target) => describeAccount(action, params, target as AccountTarget), irreversible: action === "conversation.delete" || action === "message.recall" });
 
 const HEAVY: Readonly<Record<HeavyActionName, Heavy>> = {
   "confirm.test": { describe: () => ["Thử nút xác nhận. Không đổi gì trên Zalo."], irreversible: false },

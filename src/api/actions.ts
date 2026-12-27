@@ -94,6 +94,8 @@ function present(row: Row, key: ApiKey): Record<string, unknown> {
   } else if (o_id !== null) {
     target = { kind: "draft", draft_kind: o_kind, text: o_text, sent_at: o_sent_at };
   }
+  // Tin không còn trong DB: không đưa ra bản chữ lưu kèm nháp.
+  if (target?.kind === "own_message") target = { ...target, text: null };
   // Nháp nhóm do key khác tạo có thể mang tên chat riêng: key hẹp chỉ thấy mã người.
   if (target?.kind === "group" && !key.scope.all && item.created_by !== key.name) {
     const result = item.result as Record<string, unknown> | null;
