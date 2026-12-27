@@ -6,12 +6,15 @@ khoảng 3 GB RAM. Âm thanh chỉ nằm trong bộ nhớ, không ghi ra đĩa. 
 
 from __future__ import annotations
 
+import http.client
 import io
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -21,7 +24,8 @@ ALIVE = Path("/tmp/alive")
 MAX_AUDIO_BYTES = 30 * 1024 * 1024
 MSG_ID = re.compile(r"\d{1,30}")
 BATCH = 5
-BATCH_TIMEOUT_S = 1200
+MAX_SECONDS = 600
+ITEM_TIMEOUT_S = 600
 
 
 def log(event: str, **fields: object) -> None:
@@ -46,9 +50,9 @@ class Gateway:
             raise ValueError("too_large")
         return data
 
-    def pending(self) -> list[str]:
+    def pending(self) -> list[tuple[str, int | None]]:
         rows = json.loads(self._call("GET", f"/transcripts/pending?limit={BATCH}"))["data"]
-        return [row["msg_id"] for row in rows if MSG_ID.fullmatch(row["msg_id"])]
+        return [(row["msg_id"], row.get("duration")) for row in rows if MSG_ID.fullmatch(row["msg_id"])]
 
     def audio(self, msg_id: str) -> bytes:
         return self._call("GET", f"/messages/{msg_id}/file", limit=MAX_AUDIO_BYTES)
@@ -70,27 +74,76 @@ def load_model():  # noqa: ANN201 - kiểu của thư viện nặng, chỉ nạp
 
 def transcribe(model, audio: bytes) -> str:  # noqa: ANN001
     segments, _ = model.transcribe(io.BytesIO(audio), language=os.environ.get("STT_LANGUAGE", "vi"), beam_size=5, vad_filter=True, condition_on_previous_text=False)
-    return " ".join(segment.text.strip() for segment in segments).strip()[:20_000]
+    return " ".join(segment.text.strip() for segment in segments).strip()[:10_000]
 
 
-def run_batch(gateway: Gateway, ids: list[str], model_factory=load_model) -> None:  # noqa: ANN001
-    """Tiến trình con. In `ok <mã>` sau mỗi tin đã ghi kết quả, để tiến trình chính biết tin nào làm nó chết."""
+def read_exactly(stream, size: int) -> bytes:  # noqa: ANN001
+    data = b""
+    while len(data) < size:
+        chunk = stream.read(size - len(data))
+        if not chunk:
+            raise EOFError
+        data += chunk
+    return data
+
+
+def listen(source, sink, model_factory=load_model) -> None:  # noqa: ANN001
+    """Tiến trình con: đọc `<4 byte độ dài><âm thanh>`, trả một dòng JSON mỗi tin. Không có key, không gọi mạng."""
     model = model_factory()
-    for msg_id in ids:
-        started = time.monotonic()
-        try:
-            audio = gateway.audio(msg_id)
-        except (OSError, ValueError):
-            gateway.save(msg_id, {"error": "download_failed"})
-            print(f"ok {msg_id}", flush=True)
-            continue
+    while header := source.read(4):
+        audio = read_exactly(source, int.from_bytes(header, "big"))
         try:
             body = {"text": transcribe(model, audio)}
-        except Exception:  # noqa: BLE001 - file hỏng ném đủ loại lỗi; chỉ ghi mã, không ghi chi tiết
+        except Exception:  # noqa: BLE001 - file hỏng ném đủ loại lỗi; chỉ trả mã, không trả chi tiết
             body = {"error": "transcribe_failed"}
-        gateway.save(msg_id, body)
-        print(f"ok {msg_id}", flush=True)
-        print(json.dumps({"event": "voice", "result": body.get("error", "ok"), "seconds": round(time.monotonic() - started, 1)}), file=sys.stderr, flush=True)
+        sink.write(json.dumps(body) + "\n")
+        sink.flush()
+
+
+class Listener:
+    """Giữ một tiến trình con cho cả loạt. Tin làm nó chết hay quá giờ chỉ hỏng tin đó; tin sau mở tiến trình mới."""
+
+    def __init__(self, command: list[str] | None = None, timeout_s: float = ITEM_TIMEOUT_S) -> None:
+        self._command = command or [sys.executable, __file__, "--listen"]
+        self._timeout = timeout_s
+        self._child: subprocess.Popen[bytes] | None = None
+
+    def hear(self, audio: bytes) -> dict[str, str]:
+        if self._child is None:
+            # Âm thanh do người lạ gửi được giải mã ở đây: không đưa key của gateway vào môi trường.
+            env = {name: value for name, value in os.environ.items() if name != "STT_GATEWAY_API_KEY"}
+            self._child = subprocess.Popen(self._command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+        child = self._child
+        assert child.stdin and child.stdout
+        timer = threading.Timer(self._timeout, child.kill)
+        timer.start()
+        try:
+            child.stdin.write(len(audio).to_bytes(4, "big") + audio)
+            child.stdin.flush()
+            line = child.stdout.readline()
+        except OSError:
+            line = b""
+        finally:
+            timer.cancel()
+        try:
+            body = json.loads(line)
+        except ValueError:
+            self.close()
+            return {"error": "worker_crashed"}
+        return body
+
+    def close(self) -> None:
+        child, self._child = self._child, None
+        if child is None:
+            return
+        child.kill()
+        child.wait()
+        for pipe in (child.stdin, child.stdout):
+            try:
+                if pipe:
+                    pipe.close()
+            except OSError:
+                pass
 
 
 def free_mb(meminfo: str) -> int:
@@ -98,44 +151,46 @@ def free_mb(meminfo: str) -> int:
     return int(match.group(1)) // 1024 if match else 0
 
 
-def spawn(ids: list[str]) -> str:
-    """Trả phần đã in ra stdout, kể cả khi tiến trình con chết hay quá giờ."""
-    try:
-        done = subprocess.run([sys.executable, __file__, "--batch", *ids], stdout=subprocess.PIPE, timeout=BATCH_TIMEOUT_S, text=True, check=False)
-        return done.stdout
-    except subprocess.TimeoutExpired as error:
-        out = error.stdout or b""
-        return out.decode() if isinstance(out, bytes) else out
-
-
-def tick(gateway: Gateway, *, min_free_mb: int, read_meminfo=lambda: Path("/proc/meminfo").read_text(), run=spawn) -> str:  # noqa: ANN001
-    ids = gateway.pending()
-    if not ids:
+def tick(gateway: Gateway, *, min_free_mb: int, read_meminfo=lambda: Path("/proc/meminfo").read_text(), listener_factory=Listener, alive=lambda: None) -> str:  # noqa: ANN001
+    items = gateway.pending()
+    if not items:
         return "idle"
     free = free_mb(read_meminfo())
     if free < min_free_mb:
-        log("waiting_for_memory", free_mb=free, pending=len(ids))
+        log("waiting_for_memory", free_mb=free, pending=len(items))
         return "no_memory"
-    finished = {line[3:] for line in run(ids).splitlines() if line.startswith("ok ")}
-    left = [msg_id for msg_id in ids if msg_id not in finished]
-    if left:
-        # Tin đầu chưa xong là tin đang nghe lúc chết: tính một lần hỏng, không thì nó chặn mãi các tin sau.
-        gateway.save(left[0], {"error": "worker_crashed"})
-        log("batch_incomplete", done=len(finished), left=len(left))
-        return "incomplete"
-    log("batch_done", done=len(finished))
+    listener = listener_factory()
+    try:
+        for msg_id, duration in items:
+            started = time.monotonic()
+            if duration is not None and duration > MAX_SECONDS:
+                body = {"error": "too_long"}
+            else:
+                try:
+                    audio = gateway.audio(msg_id)
+                except (OSError, ValueError, http.client.HTTPException):
+                    body = {"error": "download_failed"}
+                else:
+                    body = listener.hear(audio)
+            gateway.save(msg_id, body)
+            alive()
+            log("voice", result=body.get("error", "ok"), audio_s=duration, took_s=round(time.monotonic() - started, 1))
+    finally:
+        listener.close()
     return "done"
 
 
 def main() -> None:
-    gateway = Gateway(os.environ["GATEWAY_URL"], os.environ["STT_GATEWAY_API_KEY"])
-    if sys.argv[1:2] == ["--batch"]:
-        run_batch(gateway, sys.argv[2:])
+    if sys.argv[1:2] == ["--listen"]:
+        listen(sys.stdin.buffer, sys.stdout)
         return
+    # Là tiến trình số 1 trong container: không tự đặt thì SIGTERM bị bỏ qua, dừng app phải chờ bị giết.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    gateway = Gateway(os.environ["GATEWAY_URL"], os.environ["STT_GATEWAY_API_KEY"])
     min_free = int(os.environ.get("STT_MIN_FREE_MB", "4000"))
     while True:
         try:
-            tick(gateway, min_free_mb=min_free)
+            tick(gateway, min_free_mb=min_free, alive=ALIVE.touch)
             ALIVE.touch()
         except Exception as error:  # noqa: BLE001 - mạng hay gateway lỗi thì lượt sau thử lại; không log địa chỉ hay key
             log("tick_failed", error=type(error).__name__, status=getattr(error, "code", None))

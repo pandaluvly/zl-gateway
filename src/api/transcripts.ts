@@ -5,6 +5,7 @@ import type { Pool } from "pg";
 import { logger } from "../logger.js";
 import { ApiError, notFound } from "./errors.js";
 import type { ApiKey } from "./keys.js";
+import { withFile } from "./messageFile.js";
 
 export const MAX_ATTEMPTS = 3;
 export const TRANSCRIPT_MAX = 20_000;
@@ -28,13 +29,14 @@ export function registerTranscriptRoutes(v1: FastifyInstance, pool: Pool, keyOf:
     "/transcripts/pending",
     { preValidation: mayTranscribe, schema: { querystring: { type: "object", additionalProperties: false, properties: { limit: { type: "integer", minimum: 1, maximum: 50, default: 10 } } } } },
     async (request) => {
-      const found = await pool.query<{ msg_id: string }>(
-        `SELECT m.msg_id FROM messages m LEFT JOIN message_transcripts t ON t.msg_id = m.msg_id
+      const found = await pool.query<{ msg_id: string; type: string | null; attachment: unknown; recalled_at: unknown }>(
+        `SELECT m.msg_id, m.msg_type AS type, m.attachment, m.recalled_at FROM messages m LEFT JOIN message_transcripts t ON t.msg_id = m.msg_id
          WHERE m.ts > now() - interval '7 days' AND m.msg_type = 'chat.voice' AND m.recalled_at IS NULL
            AND (t.msg_id IS NULL OR (t.status = 'failed' AND t.attempts < $1 AND t.updated_at < now() - interval '10 minutes'))
          ORDER BY m.ts DESC, m.id DESC LIMIT $2`, [MAX_ATTEMPTS, request.query.limit]);
       request.rowsReturned = found.rows.length;
-      return { data: found.rows };
+      // Số giây để app bỏ qua tin quá dài mà không phải tải.
+      return { data: found.rows.map((row) => ({ msg_id: row.msg_id, duration: withFile(row).file?.duration ?? null })) };
     },
   );
 

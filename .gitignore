@@ -13,3 +13,4 @@ dist-consumers/
 # Luật agent cục bộ (không đưa lên repo public)
 AGENTS.md
 CLAUDE.md
+__pycache__/

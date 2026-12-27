@@ -52,6 +52,11 @@ describe.skipIf(!testDatabaseUrl)("API v1 voice transcripts", () => {
     expect(await row("101")).toEqual({ status: "failed", text: null, error: "transcribe_failed", attempts: 3 });
   });
 
+  it("tells how long each voice message is, when Zalo says so", async () => {
+    await query("UPDATE messages SET attachment = $1 WHERE msg_id = '102'", [{ href: "https://f21-zpc.zdn.vn/a.aac", params: JSON.stringify({ duration: 12_300 }) }]);
+    expect((await call("GET", "/v1/transcripts/pending")).json()).toEqual({ data: [{ msg_id: "102", duration: 12 }, { msg_id: "101", duration: null }] });
+  });
+
   it("shows and finds what was heard, apart from typed text, within the key's scope", async () => {
     await put("102", { text: "Tối nay gửi báo giá nha" });
     const [hit] = await found("bao gia");

@@ -197,6 +197,7 @@ export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => 
       const params: unknown[] = [q];
       const query = "plainto_tsquery('simple', f_unaccent($1))";
       // Cả chữ máy nghe được từ tin thoại; tin đã thu hồi thì chữ đó không được tìm thấy nữa.
+      // OR làm từ hiếm phải quét bảng (đo 27/12/2026: 70 ms với 300.000 tin); gộp hai nhánh bằng UNION thì từ có ở mọi tin mất 815 ms.
       const where = [`(m.search @@ ${query} OR (m.recalled_at IS NULL AND m.msg_id IN (SELECT x.msg_id FROM message_transcripts x WHERE x.status = 'done' AND x.search @@ ${query})))`, inScope(key.scope, "m.thread_id", params)];
       if (tag) where.push(inScope(tagScope(tag), "m.thread_id", params));
       if (thread) where.push(`m.thread_id = $${params.push(thread)}`);

@@ -19,4 +19,6 @@ App nhỏ chạy cạnh gateway: mỗi phút hỏi có tin thoại mới không,
 | `STT_MIN_FREE_MB` | RAM trống tối thiểu mới nghe, mặc định `4000` |
 | `STT_LANGUAGE` | mặc định `vi` |
 
-Máy cần khoảng 3 GB RAM trong lúc nghe. Nghe xong app trả lại RAM. Tin hỏng được thử lại sau 10 phút, tối đa 3 lần.
+Nên giới hạn container: `--memory 4g --cpus 4 --read-only --tmpfs /tmp --cap-drop ALL --security-opt no-new-privileges`.
+
+Máy cần khoảng 3 GB RAM trong lúc nghe. Nghe xong app trả lại RAM. Tin hỏng được thử lại sau 10 phút, tối đa 3 lần. Tin dài quá 10 phút thì bỏ qua.
