@@ -9,7 +9,8 @@ const listeners: FakeListener[] = [];
 const sendMessage = vi.fn(async (): Promise<unknown> => ({ message: { msgId: 11 }, attachment: [] }));
 const actions = { deleteMessage: vi.fn(async () => ({})), setMute: vi.fn(async () => ({})), addPollOptions: vi.fn(async () => ({})), removeReminder: vi.fn(async () => ({})),
   sendFriendRequest: vi.fn(async () => ""), blockViewFeed: vi.fn(async () => ""), changeFriendAlias: vi.fn(async () => ""),
-  deleteChat: vi.fn(async () => ({ status: 0 })), updateProfile: vi.fn(async () => ""), updateSettings: vi.fn(async () => "") };
+  deleteChat: vi.fn(async () => ({ status: 0 })), updateProfile: vi.fn(async () => ""), updateSettings: vi.fn(async () => ""),
+  updateProfileBio: vi.fn(async () => ""), updateAutoDeleteChat: vi.fn(async () => "") };
 const getSentFriendRequest = vi.fn(async (): Promise<unknown> => ({}));
 const login = vi.fn(async () => {
   const listener = new FakeListener();
@@ -44,9 +45,13 @@ describe("RealZaloClient", () => {
     await client.act({ name: "deleteChat", threadId: "500", kind: "group", msgId: "m1", cliMsgId: "c1", ownerId: "11" });
     await client.act({ name: "updateProfile", profileName: "Tên", birthday: "1990-03-09", gender: 1 });
     await client.act({ name: "updateShowOnline", show: false });
+    await client.act({ name: "updateProfileBio", text: "Bận" });
+    await client.act({ name: "updateAutoDeleteChat", threadId: "500", kind: "group", ttlMs: 86_400_000 });
     expect(actions.deleteChat).toHaveBeenCalledWith({ ownerId: "11", cliMsgId: "c1", globalMsgId: "m1" }, "500", 1);
     expect(actions.updateProfile).toHaveBeenCalledWith({ profile: { name: "Tên", dob: "1990-03-09", gender: 1 } });
     expect(actions.updateSettings).toHaveBeenCalledWith("show_online_status", 0);
+    expect(actions.updateProfileBio).toHaveBeenCalledWith("Bận");
+    expect(actions.updateAutoDeleteChat).toHaveBeenCalledWith(86_400_000, "500", 1);
   });
 
   it("reads no sent friend request as an empty list, and any other error as an error", async () => {

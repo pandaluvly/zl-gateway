@@ -11,6 +11,8 @@ const DAY_MS = 86_400_000;
 export const AUTO_DELETE = { off: 0, "1d": DAY_MS, "7d": 7 * DAY_MS, "14d": 14 * DAY_MS } as const;
 export const GENDERS = { male: 0, female: 1 } as const;
 type Gender = keyof typeof GENDERS;
+/** Chỉ nhận khoá có thật trong bảng: `constructor`, `__proto__` không ra được giá trị lạ. */
+const autoDeleteMs = (after: unknown): number | undefined => typeof after === "string" && Object.hasOwn(AUTO_DELETE, after) ? AUTO_DELETE[after as keyof typeof AUTO_DELETE] : undefined;
 
 export type ConversationTarget = { kind: "conversation"; last_message?: { msg_id: string; ts: string }; auto_delete_ms?: number };
 /** Chỉ những mục thao tác này dựa vào. `updateProfile` ghi đè cả ba mục đầu nên luôn đi cùng nhau. */
@@ -83,11 +85,12 @@ export async function planAccount(action: AccountActionName, params: Record<stri
       if (!last) throw new PlanError("not_supported", "The gateway has no message of this chat to delete up to");
       return { target: { kind: "conversation", last_message: { msg_id: last.msg_id, ts: last.ts.toISOString() } }, writeKey,
         call: { name: "deleteChat", threadId: id, kind: type, msgId: last.msg_id, cliMsgId: last.cli_msg_id, ownerId: last.sender_uid },
-        check: async (_, accepted) => accepted ? { error: null, result: { changed: true, verified: false } } : { error: "conversation_unverified", result: { changed: true } } };
+        // zca-js không ném lỗi khi Zalo trả `status` khác 0; chưa rõ nghĩa nên không báo xong.
+        check: async (response, accepted) => accepted && [undefined, 0].includes(record(response).status as number | undefined) ? { error: null, result: { changed: true, verified: false } } : { error: "conversation_unverified", result: { changed: true } } };
     }
     case "conversation.auto_delete": {
       const { id, type } = needChat();
-      const wanted = AUTO_DELETE[params.after as keyof typeof AUTO_DELETE];
+      const wanted = autoDeleteMs(params.after);
       if (wanted === undefined) throw new PlanError("invalid_params", "after is not valid");
       const now = need(await readAutoDelete(read, { id, type }));
       if (now === wanted && !running) throw new PlanError("nothing_to_do", "Auto-delete is already set this way");
@@ -137,7 +140,7 @@ const KEPT = "Bản lưu ở gateway vẫn còn.";
 export function describeAccount(action: AccountActionName, params: Record<string, unknown>, target: AccountTarget): string[] {
   if (target.kind === "conversation") {
     if (action === "conversation.delete") return ["XOÁ CUỘC CHAT ở phía mình.", `Xoá tới tin lúc ${vietnamTime(target.last_message!.ts)}.`, "Người khác trong cuộc chat vẫn còn tin.", KEPT];
-    const wanted = AUTO_DELETE[params.after as keyof typeof AUTO_DELETE];
+    const wanted = autoDeleteMs(params.after)!;
     return [wanted === 0 ? "TẮT tự xoá tin." : `TỰ XOÁ TIN ${duration(wanted)}, ở phía mọi người trong cuộc chat.`, `Đang là: ${duration(target.auto_delete_ms!)}.`,
       ...(wanted === 0 ? ["Tin đã bị xoá thì không lấy lại được."] : ["Có thể gồm cả tin cũ. Tin đã xoá thì không lấy lại được."]), KEPT];
   }
@@ -152,7 +155,8 @@ export function describeAccount(action: AccountActionName, params: Record<string
   const date = (value: string) => value.split("-").reverse().join("/");
   const gender = (value: Gender) => value === "male" ? "nam" : "nữ";
   const lines = [
-    ...(before.name === after.name ? [] : [`Tên: “${oneLine(before.name!, 200)}” → “${oneLine(after.name!, 200)}”`]),
+    // Hai dòng riêng: tên mới có dấu nháy hay mũi tên cũng không làm đọc nhầm đâu là tên cũ.
+    ...(before.name === after.name ? [] : [`Tên đang là: “${oneLine(before.name!, 200)}”`, `Đổi tên thành: “${oneLine(after.name!, 200)}”`]),
     ...(before.birthday === after.birthday ? [] : [`Ngày sinh: ${date(before.birthday!)} → ${date(after.birthday!)}`]),
     ...(before.gender === after.gender ? [] : [`Giới tính: ${gender(before.gender!)} → ${gender(after.gender!)}`]),
   ];

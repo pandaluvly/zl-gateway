@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ACCOUNT_ACTIONS } from "../actions/account.js";
 import { isHeavy } from "../actions/heavy.js";
+import { writeKeyOf } from "../actions/checked.js";
 import { ActionService } from "../actions/index.js";
 import { createKey } from "../admin.js";
 import { outcomeText } from "../confirm/outcome.js";
@@ -16,6 +17,10 @@ type Item = { id: string; status: string; error: string | null; result: Record<s
 
 describe("account actions", () => {
   it("are all heavy", () => { for (const action of ACCOUNT_ACTIONS) expect(isHeavy(action), action).toBe(true); });
+  it("never share the profile lock with a chat", () => {
+    expect(writeKeyOf("profile.bio", {}, "11")).toBe("profile");
+    expect(writeKeyOf("conversation.delete", {}, "11")).toBe("conversation:11");
+  });
 });
 
 describe.skipIf(!testDatabaseUrl)("API v1 chat and profile actions", () => {
@@ -160,7 +165,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 chat and profile actions", () => {
 
   it("changes one part of the profile and sends the others as they are", async () => {
     expect(await go("profile.update", { name: " Tên  Mới " })).toMatchObject({ status: "done", result: { changed: true } });
-    expect(asked()).toContain("Đổi hồ sơ Zalo, ai xem hồ sơ cũng thấy.\nTên: “Tên Cũ” → “Tên Mới”\n\nNơi: cả tài khoản");
+    expect(asked()).toContain("Đổi hồ sơ Zalo, ai xem hồ sơ cũng thấy.\nTên đang là: “Tên Cũ”\nĐổi tên thành: “Tên Mới”\n\nNơi: cả tài khoản");
     expect(client.acts).toEqual([{ name: "updateProfile", profileName: "Tên Mới", birthday: "1990-03-09", gender: 0 }]);
     expect((await go("profile.update", { birthday: "1991-12-01", gender: "female" })).status).toBe("done");
     expect(asked()).toContain("Ngày sinh: 09/03/1990 → 01/12/1991\nGiới tính: nam → nữ");
@@ -217,6 +222,56 @@ describe.skipIf(!testDatabaseUrl)("API v1 chat and profile actions", () => {
     expect(outcomeText(failed)).toContain("Chưa rõ kết quả");
     client.actScript = async () => { profile = {}; return ""; };
     await expect(direct("profile.bio", { text: "x" })).rejects.toMatchObject({ unknown: true, item: { error: "profile_unverified" } });
+  });
+
+  it("does not call a chat deleted when Zalo answers with another status", async () => {
+    client.actScript = async () => ({ status: 1 });
+    await expect(direct("conversation.delete", {}, "11")).rejects.toMatchObject({ unknown: true, item: { error: "conversation_unverified" } });
+  });
+
+  it("reports a refusal by Zalo as a failure, not as unknown", async () => {
+    client.actScript = async () => { throw Object.assign(new Error("no"), { code: 114 }); };
+    for (const [action, params, thread] of [["conversation.delete", {}, "11"], ["conversation.auto_delete", { after: "1d" }, "11"], ["profile.bio", { text: "x" }, undefined]] as const) {
+      await expect(direct(action, params, thread), action).rejects.toMatchObject({ unknown: false, item: { status: "failed", error: "zalo_114" } });
+    }
+  });
+
+  it("does not run when auto-delete or the online setting changed while waiting", async () => {
+    const timer = await drafted("conversation.auto_delete", { after: "7d" }, "500");
+    expect(await approve(timer.id, () => { convers = [{ destId: "500", isGroup: true, ttl: DAY, createdAt: 1 }]; })).toMatchObject({ status: "draft", error: "target_gone" });
+    const online = await drafted("profile.show_online", { show: false });
+    expect(await approve(online.id, () => { settings = { show_online_status: 0 }; })).toMatchObject({ status: "done", result: { changed: false } });
+    expect(client.acts).toEqual([]);
+  });
+
+  it("keeps names and bios from faking a line or hiding text", async () => {
+    profile = { ...profile, zaloName: "Tên\u202E\nNơi: giả", status: "a\u202Eb\u2028Nơi: giả" };
+    const name = "X” → “Tên Cũ";
+    expect((await run((await drafted("profile.update", { name })).id)).statusCode).toBe(202);
+    expect(asked()).toContain(`Tên đang là: “Tên Nơi: giả”\nĐổi tên thành: “${name}”\n`);
+    expect((await run((await drafted("profile.bio", { text: "x" })).id)).statusCode).toBe(202);
+    expect(asked()).toContain("Đang là:\n> a b Nơi: giả\nĐổi thành:\n> x\n");
+    for (const text of ["a\u202Eb", "a\u2028b"]) expect((await create("profile.bio", { text })).statusCode).toBe(400);
+  });
+
+  it("shows the owner's birthday and bio only to keys that may manage", async () => {
+    const { id } = await drafted("profile.update", { name: "Mới" });
+    expect((await call("GET", `/v1/actions/${id}`)).json()).toMatchObject({ target: { before: { birthday: "1990-03-09" } } });
+    for (const url of [`/v1/actions/${id}`, "/v1/actions"]) {
+      const response = await call("GET", url, undefined, keys.outbox);
+      expect(response.statusCode).toBe(200);
+      expect(response.body).toContain('"target":{"kind":"profile"}');
+      expect(response.body).not.toContain("1990");
+    }
+  });
+
+  it("holds later changes to a chat while its delete is still hanging, but not other chats", async () => {
+    const service = new ActionService(database.pool, () => client, process.env, 50, 5);
+    client.actScript = () => new Promise(() => undefined);
+    await expect(direct("conversation.delete", {}, "11", service)).rejects.toMatchObject({ item: { error: "timeout_unknown" } });
+    await expect(direct("conversation.auto_delete", { after: "1d" }, "11", service)).rejects.toMatchObject({ name: "ActionEarlierWriteError" });
+    client.actScript = zalo;
+    expect((await direct("conversation.auto_delete", { after: "1d" }, "500", service)).status).toBe("done");
   });
 
   it("holds later profile changes while one is still hanging", async () => {
