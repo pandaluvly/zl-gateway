@@ -77,7 +77,11 @@ export class MessageStore {
     const data = asRecord(undo.data);
     const content = asRecord(data.content);
     const msgId = String(content.globalMsgId ?? "");
-    if (msgId) await this.pool.query("UPDATE messages SET recalled_at=now() WHERE msg_id=$1", [msgId]);
+    if (msgId) {
+      await this.pool.query("UPDATE messages SET recalled_at=now() WHERE msg_id=$1", [msgId]);
+      // Chữ máy nghe được là do gateway tạo thêm: người gửi thu hồi thì không giữ nữa.
+      await this.pool.query("DELETE FROM message_transcripts WHERE msg_id=$1", [msgId]);
+    }
     if (undo.threadId) {
       await this.pool.query(
         "INSERT INTO threads (id,account_id,type) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",

@@ -223,6 +223,74 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Error" }
+  /v1/messages/{msg_id}/transcript:
+    put:
+      tags: [messages]
+      operationId: putMessageTranscript
+      summary: Ghi chữ nghe được từ một tin thoại
+      description: |
+        Dành cho app nhận giọng nói. Cần key phạm vi tất cả có quyền `--transcribe`. Gửi đúng một trong hai: `text` (rỗng khi không có lời nào)
+        hoặc `error` (mã ngắn; hỏng 3 lần thì thôi). Lần hỏng tới sau không xoá chữ đã có. Tin không phải tin thoại hay đã thu hồi: 404.
+      parameters:
+        - name: msg_id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              oneOf:
+                - required: [text]
+                - required: [error]
+              properties:
+                text: { type: string, maxLength: 20000 }
+                error: { type: string, pattern: "^[a-z_]{1,40}$" }
+      responses:
+        "204": { description: Đã ghi. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/transcripts/pending:
+    get:
+      tags: [messages]
+      operationId: listPendingTranscripts
+      summary: Tin thoại đang chờ nghe
+      description: |
+        Dành cho app nhận giọng nói. Cần key phạm vi tất cả có quyền `--transcribe`. Tin thoại trong 7 ngày, chưa thu hồi, chưa có chữ;
+        tin đã hỏng thì chờ 10 phút mới trả lại, hỏng 3 lần thì thôi. Mới nhất trước.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 10 }
+      responses:
+        "200":
+          description: Mã và độ dài các tin.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [msg_id, duration]
+                      properties:
+                        msg_id: { type: string }
+                        duration: { type: [integer, "null"], description: Số giây; null khi Zalo không cho biết. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
   /v1/search:
     get:
       tags: [messages]
@@ -1796,6 +1864,9 @@ components:
           additionalProperties: true
           description: Nội dung đính kèm theo dạng Zalo (giữ cho app cũ). Muốn tải file thì dùng `file` và `GET /v1/messages/{msg_id}/file`.
         recalled_at: { type: [string, "null"], format: date-time }
+        transcript:
+          type: [string, "null"]
+          description: Chữ máy nghe được từ tin thoại, có thể sai; rỗng khi không có lời nào. Null khi chưa nghe, không phải tin thoại, hay tin đã thu hồi. `text` của tin thoại vẫn là null.
         file:
           description: |
             File tải được của tin (ảnh, file, video, tin thoại, gif, chưa thu hồi); null nếu không có.

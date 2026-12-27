@@ -91,6 +91,7 @@ export function formatMessage(message: Message, now: Date, threadName?: string):
   const text = message.text && message.text.trim() ? oneLine(message.text) : "";
   let body: string;
   if (message.recalled_at) body = "(đã thu hồi)";
+  else if (kind === "voice" && message.transcript?.trim()) body = `[ghi âm, máy nghe] ${oneLine(message.transcript)}`;
   else if (kind) body = [MEDIA_LABELS[kind], text].filter(Boolean).join(" ");
   else body = text || `(${message.type ?? "không rõ loại"})`;
   const view = !message.recalled_at && isViewable(kind) ? ` · xem: zg xem ${refOf(message)}` : "";

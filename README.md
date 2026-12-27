@@ -69,7 +69,7 @@ Tạo key trong container. Key chỉ hiện một lần, database chỉ giữ m�
 node dist/cli.js key:create --name bao-cao --tags khach-hang,noi-bo
 ```
 
-Quyền thêm khi tạo key: `--tasks` (đọc và ghi việc), `--tasks-read` (chỉ đọc việc), `--outbox` (nháp tin, bấm Gửi). Nút Gửi chỉ gửi thật khi gateway đặt `SEND_MODE=approve`; mặc định `off` thì trả 409 `send_disabled` (ADR-001 mục 6). `--events` (phát sự kiện), `--events-read` (đọc sự kiện, đăng ký webhook sự kiện), `--manage` (xin chạy việc nặng, kèm luôn `--outbox`); `--all` không tự bật ba quyền này. Key đang dùng cần thêm quyền thì `key:grant --name <app> --events` (không đổi giá trị key, không tắt quyền nào).
+Quyền thêm khi tạo key: `--tasks` (đọc và ghi việc), `--tasks-read` (chỉ đọc việc), `--outbox` (nháp tin, bấm Gửi), `--transcribe` (chỉ cho app nhận giọng nói, đi với `--all`). Nút Gửi chỉ gửi thật khi gateway đặt `SEND_MODE=approve`; mặc định `off` thì trả 409 `send_disabled` (ADR-001 mục 6). `--events` (phát sự kiện), `--events-read` (đọc sự kiện, đăng ký webhook sự kiện), `--manage` (xin chạy việc nặng, kèm luôn `--outbox`); `--all` không tự bật ba quyền này. Key đang dùng cần thêm quyền thì `key:grant --name <app> --events` (không đổi giá trị key, không tắt quyền nào).
 
 Các lệnh còn lại: `key:list`, `key:grant`, `key:revoke`, `tag:list`, `tag:add`, `tag:remove`, `tag:rule:add`, `tag:apply-rules`, `alias:add`. Gõ `node dist/cli.js` để xem tham số.
 
@@ -93,6 +93,7 @@ Chi tiết từng route, tham số và mã lỗi ở [`openapi.yaml`](openapi.ya
 | `POST /v1/outbox/{id}/send` | `--outbox` | gửi thật, chỉ khi `SEND_MODE=approve`, body `{"confirm": true}`, luôn do người bấm |
 | `GET`, `POST /v1/actions`; `GET /v1/actions/{id}`; `POST /v1/actions/{id}/reject` | `--outbox` | nháp thao tác Zalo: bình chọn, nhắc hẹn, ghi chú nhóm, cảm xúc, thu hồi tin gateway gửi, ghim, tắt báo, lưu trữ, nhãn, tin nhắn nhanh, trả lời tự động |
 | `POST /v1/actions/{id}/run` | `--outbox` | chạy thật, chỉ khi `SEND_MODE=approve`, body `{"confirm": true}`; gateway không tự chạy, app phải để người bấm. Việc nặng trả 202 và chờ chủ tài khoản đồng ý |
+| `GET /v1/transcripts/pending`, `PUT /v1/messages/{id}/transcript` | `--transcribe` | app nhận giọng nói lấy tin thoại chờ nghe và ghi chữ, xem [stt](stt/README.md) |
 | `POST /v1/confirmations` | `--manage` | app đang đọc bot Telegram chuyển lượt bấm nút xác nhận về gateway |
 | `POST /v1/events` | `--events` | job phát sự kiện |
 | `GET /v1/events`, `GET /v1/events/{id}` | `--events-read` | đọc sự kiện |

@@ -119,7 +119,7 @@ export function isAwaitingReply(activity: ThreadActivity, ownerUid: string): boo
 
 const messageBody = (message: GatewayMessage): string => {
   const contact = contactText(message);
-  if (contact !== null) return contact;
+  if (contact !== null) return truncateCodePoints(contact, PROMPT_TEXT_LIMIT);
   const text = message.recalled_at ? "" : (message.text ?? "").replace(/\s+/g, " ").trim();
   // Chặn tin tự đóng thẻ dữ liệu để thoát khỏi khối <tin_nhan>.
   const safe = neutralizeTags(text).trim();

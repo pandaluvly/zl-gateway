@@ -270,9 +270,12 @@ describe.skipIf(!testDatabaseUrl)("MessageStore database", () => {
     const message = messageFixture({ msgId: "123", uidFrom: "u1", dName: "Minh", ts: String(Date.now()), content: "once" });
     await store.saveMessage(message);
     await store.saveMessage(message);
+    await client.query("INSERT INTO message_transcripts (msg_id,status,text) VALUES ('123','done','x'), ('124','done','y')");
     await store.saveUndo(undoFixture({ uidFrom: "u1", ts: String(Date.now()), content: { globalMsgId: 123, cliMsgId: 1, deleteMsg: 1, srcId: 1, destId: 1 } }));
     await expect(client.query("SELECT count(*)::int AS count, bool_or(recalled_at IS NOT NULL) AS recalled FROM messages")).resolves.toMatchObject({ rows: [{ count: 1, recalled: true }] });
     await expect(client.query("SELECT type FROM events WHERE type='undo'")).resolves.toMatchObject({ rows: [{ type: "undo" }] });
+    // Thu hồi thì chữ máy nghe được của đúng tin đó cũng mất.
+    await expect(client.query("SELECT msg_id FROM message_transcripts")).resolves.toMatchObject({ rows: [{ msg_id: "124" }] });
     await store.saveGroupEvent(groupEventFixture());
     await store.saveGroupEvent(groupEventFixture(GroupEventType.LEAVE));
     await expect(client.query("SELECT left_at IS NOT NULL AS left FROM members WHERE thread_id='group-1' AND uid='member'")).resolves.toMatchObject({ rows: [{ left: true }] });

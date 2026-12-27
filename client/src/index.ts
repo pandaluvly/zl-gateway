@@ -42,6 +42,8 @@ export type Message = {
   recalled_at: string | null;
   /** File tải được của tin (ảnh, file, video, tin thoại, gif), null nếu không có. Tải bằng `downloadFile(msg_id)`. Gateway cũ (trước 18/12/2026) không trả trường này. */
   file?: MessageFile | null;
+  /** Chữ máy nghe được từ tin thoại, có thể sai; rỗng là không có lời nào; null khi chưa nghe hay không phải tin thoại. */
+  transcript?: string | null;
   /** Tin này trả lời tin nào (gateway từ 22/12/2026). */
   quote?: { msg_id: string | null; sender_uid: string | null; sender_name: string | null; text: string | null; ts: string | null } | null;
   /** Người được nhắc tên @: vị trí, độ dài đoạn tên trong `text`. */

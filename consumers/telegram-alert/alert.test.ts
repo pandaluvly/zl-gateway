@@ -47,6 +47,15 @@ describe("windowOf", () => {
   });
 });
 
+describe("findKeywordCandidates with voice", () => {
+  it("looks for urgent words in what was heard too", () => {
+    const u = thread("u1", "Chị Lan", "user");
+    const voice = (transcript: string | null) => msg("u1", "2026-12-13T02:50:00Z", { type: "chat.voice", text: null, transcript });
+    expect(findKeywordCandidates([voice("cần gấp nha anh")], byId(u), OWNER)).toHaveLength(1);
+    expect(findKeywordCandidates([voice("chào anh"), voice(null)], byId(u), OWNER)).toEqual([]);
+  });
+});
+
 describe("findContactHits", () => {
   const u = thread("u1", "Chị Lan", "user");
   const g = thread("g1", "Nhóm");
