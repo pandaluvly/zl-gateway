@@ -10,6 +10,7 @@ import { registerActionRoutes } from "./actions.js";
 import { registerOutboxRoutes, type ZaloClientSource } from "./outbox.js";
 import { inScope, tagScope } from "./scope.js";
 import { registerTaskRoutes } from "./tasks.js";
+import { registerTranscriptRoutes } from "./transcripts.js";
 import { CONFIRM_OFF, type ConfirmSettings } from "../confirm/settings.js";
 import { createZaloReads, registerZaloReadRoutes, type ZaloReaderSource } from "./zaloReads.js";
 import { checkWebhookUrl, WebhookUrlError, type Resolver } from "./ssrf.js";
@@ -194,7 +195,9 @@ export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => 
       const key = keyOf(request);
       const { q, tag, thread, from, to, sender, limit: size } = request.query;
       const params: unknown[] = [q];
-      const where = ["m.search @@ plainto_tsquery('simple', f_unaccent($1))", inScope(key.scope, "m.thread_id", params)];
+      const query = "plainto_tsquery('simple', f_unaccent($1))";
+      // Cả chữ máy nghe được từ tin thoại; tin đã thu hồi thì chữ đó không được tìm thấy nữa.
+      const where = [`(m.search @@ ${query} OR (m.recalled_at IS NULL AND m.msg_id IN (SELECT x.msg_id FROM message_transcripts x WHERE x.status = 'done' AND x.search @@ ${query})))`, inScope(key.scope, "m.thread_id", params)];
       if (tag) where.push(inScope(tagScope(tag), "m.thread_id", params));
       if (thread) where.push(`m.thread_id = $${params.push(thread)}`);
       if (sender) where.push(`m.sender_uid = $${params.push(sender)}`);
@@ -297,6 +300,7 @@ export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => 
     return reply.code(204).send();
   });
 
+  registerTranscriptRoutes(v1, pool, keyOf);
   registerMessageFileRoute(v1, pool, keyOf, fetchMedia, maxDownloadBytes === undefined ? {} : { maxBytes: maxDownloadBytes });
   registerTaskRoutes(v1, pool, keyOf);
   const zaloReads = createZaloReads(zaloReader, now);

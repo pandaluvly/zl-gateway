@@ -2,7 +2,7 @@
 // Luật NĐ 13: tin Telegram chỉ có tên thread, giờ và lý do (câu cố định, hoặc câu Claude diễn đạt lại), không nguyên văn tin.
 // `raw` của tin chỉ được đọc ở mentionsOwner; không đi vào prompt, log hay Telegram.
 import { isAckOnly } from "../lib/ack.js";
-import { callKind, contactText, isVoice, voiceSeconds } from "../lib/contact.js";
+import { callKind, contactText, heardText, isVoice, voiceSeconds } from "../lib/contact.js";
 import type { GatewayMessage, GatewayRawMessage, GatewayThread } from "../lib/gateway.js";
 import { formatTimeVN, truncateCodePoints } from "../lib/format.js";
 import { ownerWords, type OwnerProfile } from "../lib/profile.js";
@@ -140,7 +140,7 @@ export type KeywordCandidate = Readonly<{ thread: GatewayThread; matches: AlertM
 export function findKeywordCandidates(messages: readonly AlertMessage[], threads: ReadonlyMap<string, GatewayThread>, ownerUid: string): KeywordCandidate[] {
   const byThread = new Map<string, AlertMessage[]>();
   for (const message of messages) {
-    if (message.sender_uid === ownerUid || message.recalled_at || !hasUrgentKeyword(message.text)) continue;
+    if (message.sender_uid === ownerUid || message.recalled_at || !hasUrgentKeyword(message.text ?? heardText(message))) continue;
     const list = byThread.get(message.thread_id) ?? [];
     list.push(message);
     byThread.set(message.thread_id, list);
@@ -165,7 +165,7 @@ export const kindLabel = (thread: GatewayThread): string => (thread.type === "us
 
 const messageBody = (message: GatewayMessage): string => {
   const contact = contactText(message);
-  if (contact !== null) return contact;
+  if (contact !== null) return truncateCodePoints(contact, PROMPT_TEXT_LIMIT);
   // Chặn tin tự đóng thẻ dữ liệu để thoát khỏi khối <ngu_canh> / <tin_can_xet>; gộp khoảng trắng sau cùng.
   const text = message.recalled_at ? "" : neutralizeTags(message.text ?? "").replace(/\s+/g, " ").trim();
   return truncateCodePoints(text || NO_TEXT, PROMPT_TEXT_LIMIT);

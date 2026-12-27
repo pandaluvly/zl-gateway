@@ -2,8 +2,9 @@
 // `action` là `recommened.misscall` (không ai nghe) hoặc `recommened.calltime` (đã nói chuyện), người gửi tin là người gọi.
 // Chữ của tin cuộc gọi là mã nội bộ của Zalo ("sendBubbleMessage"), nên không bao giờ dùng làm nội dung.
 import type { GatewayMessage } from "./gateway.js";
+import { neutralizeTags } from "./promptSafe.js";
 
-type ContactFields = Pick<GatewayMessage, "type"> & Partial<Pick<GatewayMessage, "attachment" | "file">>;
+type ContactFields = Pick<GatewayMessage, "type"> & Partial<Pick<GatewayMessage, "attachment" | "file" | "transcript">>;
 
 export type CallKind = "missed" | "answered";
 /** null: không phải cuộc gọi. */
@@ -28,5 +29,13 @@ export function contactText(message: ContactFields & Pick<GatewayMessage, "recal
   if (call !== null) return call === "missed" ? "(cuộc gọi nhỡ)" : "(cuộc gọi, hai bên đã nói chuyện)";
   if (!isVoice(message)) return null;
   const seconds = voiceSeconds(message);
-  return seconds === null ? "(tin thoại, chưa nghe được nội dung)" : `(tin thoại ${seconds} giây, chưa nghe được nội dung)`;
+  const heard = heardText(message);
+  const label = seconds === null ? "tin thoại" : `tin thoại ${seconds} giây`;
+  // Máy nghe có thể sai: Claude phải biết đây không phải chữ người ta gõ.
+  return heard === null ? `(${label}, chưa nghe được nội dung)` : `(${label}, máy nghe) ${neutralizeTags(heard).replace(/\s+/g, " ").trim()}`;
+}
+
+/** Chữ máy nghe được từ tin thoại; null khi chưa nghe hay không có lời nào. */
+export function heardText(message: ContactFields): string | null {
+  return isVoice(message) && message.transcript?.trim() ? message.transcript : null;
 }
