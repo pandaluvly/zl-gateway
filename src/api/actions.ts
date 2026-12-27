@@ -101,7 +101,7 @@ function present(row: Row, key: ApiKey): Record<string, unknown> {
       result: result && { ...result, ...(result.done ? { done: unnamed(result.done) } : {}), ...(result.not_done ? { not_done: unnamed(result.not_done) } : {}) } };
   }
   // Ngày sinh, tiểu sử của chủ tài khoản: chỉ key được làm việc nặng mới thấy.
-  if (target?.kind === "profile" && !key.canManage) return { ...item, target: { kind: "profile" } };
+  if (target?.kind === "profile" && !key.canManage) return { ...item, params: {}, target: { kind: "profile" } };
   return { ...item, target };
 }
 const unnamed = (people: unknown): unknown => Array.isArray(people) ? people.map((person: object) => ({ ...person, name: null })) : people;

@@ -396,4 +396,4 @@ Mọi thao tác ở đây đều cần chủ tài khoản đồng ý. `conversat
 - Hai thao tác trên không đụng tới tin đã lưu ở gateway.
 - Zalo ghi đè cả tên, ngày sinh và giới tính mỗi lần đổi hồ sơ. Gateway đọc bản hiện tại rồi chỉ thay mục được yêu cầu. Không đọc được đủ ba mục, hoặc không chắc đây là tài khoản cá nhân, thì từ chối (`not_supported`).
 - Gateway đọc lại sau khi ghi. Lệch thì báo `conversation_mismatch`, `profile_mismatch`; không đọc được thì báo `conversation_unverified`, `profile_unverified`. `conversation.delete` không đọc lại được nên chỉ có thể báo `conversation_unverified`.
-- `target` của `profile.*` có ngày sinh, tiểu sử của chủ tài khoản: key không có quyền `manage` chỉ thấy `{"kind": "profile"}`.
+- `target` của `profile.*` có ngày sinh, tiểu sử của chủ tài khoản: key không có quyền `manage` chỉ thấy `{"kind": "profile"}`, và `params` rỗng.

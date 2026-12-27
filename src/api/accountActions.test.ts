@@ -263,6 +263,13 @@ describe.skipIf(!testDatabaseUrl)("API v1 chat and profile actions", () => {
       expect(response.body).toContain('"target":{"kind":"profile"}');
       expect(response.body).not.toContain("1990");
     }
+    // Giá trị mới trong `params` cũng là hồ sơ của chủ tài khoản.
+    await drafted("profile.update", { birthday: "1991-12-01" });
+    await drafted("profile.bio", { text: "Riêng tư" });
+    const listed = await call("GET", "/v1/actions", undefined, keys.outbox);
+    expect(listed.body).toContain("profile.bio");
+    expect(listed.body).not.toMatch(/1991|Riêng tư/);
+    expect((await call("GET", "/v1/actions")).body).toContain("1991-12-01");
   });
 
   it("holds later changes to a chat while its delete is still hanging, but not other chats", async () => {
