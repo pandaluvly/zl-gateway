@@ -41,6 +41,7 @@ describe("waiting on Minh: 48 hour and 30 day edges", () => {
     expect(waitingEntry(t, message("u1", ago(48 * HOUR - 1), "999"), OWNER, NOW)).toBeNull();
     expect(waitingEntry(t, message("u1", ago(30 * DAY_MS + 1), "999"), OWNER, NOW)).toBeNull();
     expect(waitingEntry(t, null, OWNER, NOW)).toBeNull();
+    expect(waitingEntry(t, { ...message("u1", ago(3 * DAY_MS), "999"), type: "chat.recommended", attachment: { action: "recommened.calltime" } }, OWNER, NOW)).toBeNull();
     // Người gửi không rõ (null) vẫn là "người kia".
     expect(waitingEntry(t, message("u1", ago(3 * DAY_MS), null), OWNER, NOW)).not.toBeNull();
   });

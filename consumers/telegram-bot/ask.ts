@@ -2,7 +2,7 @@
 // gọi Claude, parse chặt JSON lần 1, gộp kết quả tìm, cắt câu trả lời. Không gọi mạng, không log.
 // Luật NĐ 13: câu hỏi và tin chỉ đi giữa chủ hộp thư, bot và Claude; chữ Claude trả lời chỉ đi về chat riêng của chủ hộp thư.
 // /viec (addTask.ts) và /nguoi (person.ts) dùng chung bộ phân loại, hạn mức "một lệnh tốn Claude mỗi lượt", REPLY và các hàm gộp/định dạng tin ở đây.
-import { heardText } from "../lib/contact.js";
+import { contactText } from "../lib/contact.js";
 import { z } from "zod";
 import type { GatewayMessage } from "../lib/gateway.js";
 import { addDaysIso, isoDayVN, isValidIsoDay } from "../lib/vnTime.js";
@@ -263,7 +263,7 @@ export function mergeFound(results: readonly (readonly GatewayMessage[])[], max 
     for (const message of list) {
       if (message.recalled_at || byId.has(message.msg_id)) continue;
       const ts = Date.parse(message.ts);
-      const text = truncateCodePoints(collapse(message.text ?? (heardText(message) === null ? "" : `(tin thoại, máy nghe) ${heardText(message)}`)), FOUND_TEXT_LIMIT).trimEnd();
+      const text = truncateCodePoints(collapse(contactText(message) ?? message.text ?? ""), FOUND_TEXT_LIMIT).trimEnd();
       if (Number.isNaN(ts) || text === "") continue;
       byId.set(message.msg_id, { msgId: message.msg_id, threadId: message.thread_id, ts, sender: message.sender_name, senderUid: message.sender_uid, text });
     }

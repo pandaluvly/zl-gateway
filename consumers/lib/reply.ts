@@ -3,7 +3,7 @@
 // trong thread đó (30 ngày, để giữ cách xưng hô), bộ luật giọng `reply_style` của profile, lý do cần trả lời và ý chủ (nếu có).
 // Không ảnh, không tệp. Mọi chữ không tin được (tin, tên người, tên chat, ý chủ) qua neutralizeTags rồi nằm trong khối thẻ, ghi rõ là dữ liệu.
 // Không log prompt, nháp hay nội dung tin.
-import { contactText } from "./contact.js";
+import { callKind, contactText } from "./contact.js";
 import type { GatewayClient, GatewayMessage, GatewayThread } from "./gateway.js";
 import { DEFAULT_REPLY_STYLE, ownerWords, type OwnerProfile } from "./profile.js";
 import { neutralizeTags } from "./promptSafe.js";
@@ -174,7 +174,7 @@ export async function loadReplyContext(
   const recentSince = now.getTime() - REPLY_WINDOW_MS;
   return {
     recent: live.filter((message) => Date.parse(message.ts) >= recentSince).slice(-REPLY_MAX_MESSAGES),
-    ownerSamples: live.filter((message) => message.sender_uid === ownerUid && (message.text ?? "").trim() !== "").slice(-OWNER_SAMPLE_MAX),
+    ownerSamples: live.filter((message) => message.sender_uid === ownerUid && callKind(message) === null && (message.text ?? "").trim() !== "").slice(-OWNER_SAMPLE_MAX),
   };
 }
 

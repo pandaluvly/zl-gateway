@@ -1,6 +1,7 @@
 // Phần thuần của job telegram-weekly: từ thread, việc và tin cuối ⇒ bản tổng kết tuần plain text
 // (các mảng theo `weekly_sections` của profile, rồi mục riêng "Việc anh tự thêm" cho việc `manual` không gắn cuộc chat).
 // Không gọi Claude, chỉ đếm và liệt kê. Luật NĐ 13: tin chỉ có tên thread, số ngày và chữ việc (Claude đã diễn đạt lại), không nguyên văn tin.
+import { callKind } from "../lib/contact.js";
 import type { GatewayMessage, GatewayTask, GatewayThread } from "../lib/gateway.js";
 import { dayDiff, isoDayVN } from "../lib/vnTime.js";
 import { formatTimeVN } from "../lib/format.js";
@@ -71,7 +72,7 @@ export function waitingCandidates(threads: readonly GatewayThread[], now: Date):
 
 /** Tin cuối của người kia (không phải chủ hộp thư) trong cửa sổ ⇒ "<thread> · chờ k ngày". */
 export function waitingEntry(thread: GatewayThread, last: GatewayMessage | null, ownerUid: string, now: Date): { line: string; days: number } | null {
-  if (!last || last.sender_uid === ownerUid) return null;
+  if (!last || last.sender_uid === ownerUid || callKind(last) === "answered") return null;
   const at = Date.parse(last.ts);
   if (Number.isNaN(at) || at > now.getTime() - WAITING_AFTER_MS || at < now.getTime() - WAITING_MAX_MS) return null;
   const days = wholeDays(at, now);

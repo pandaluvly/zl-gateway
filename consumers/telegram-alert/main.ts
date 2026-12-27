@@ -204,7 +204,9 @@ async function emitAlertEvents(
   for (const alert of alerts) {
     const contact = sources.find((item) => item.threadId === alert.thread.id && item.contactReason !== undefined && alert.reasons.includes(item.contactReason));
     const isContact = (reason: string): boolean => sources.some((item) => item.threadId === alert.thread.id && item.contactReason === reason);
-    const types = [...new Set(alert.reasons.map((reason) => isContact(reason) ? "alert.waiting" : alertEventType(reason, reasons)))];
+    // Claude có thể viết lý do trùng chữ với "gọi nhỡ": loại lấy thêm từ tin nguồn, để không mất sự kiện báo gấp.
+    const types = [...new Set([...alert.reasons.map((reason) => isContact(reason) ? "alert.waiting" as const : alertEventType(reason, reasons)),
+      ...sources.filter((item) => item.threadId === alert.thread.id).map((item) => item.type)])];
     for (const type of types) {
       const source = sources
         .filter((item) => item.threadId === alert.thread.id && item.type === type)
@@ -282,13 +284,14 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
       threadLists.push(await listTaggedThreads(gateway, tag));
       messageLists.push((await gateway.listMessagesWithRaw(tag, since)).map((message) => toAlertMessage(message, env.OWNER_UID, env.OWNER_MENTION_NAMES)));
     }
+    // Đọc tới lúc chạy: chủ hộp thư đã trả lời sau cuối ô thì không báo gọi nhỡ nữa; tin mới của ô sau vẫn bị lọc theo ô.
     // Mọi chat riêng (spec 2026-12-17 §1). Tin: chỉ đọc chat riêng chưa nằm trong luồng theo nhãn VÀ có tin cuối từ đầu ô 15 phút
     // (lý do 1, 4 chỉ cho group; lý do 3 đọc tin cuối riêng), mỗi chat một lượt.
     const taggedIds = new Set(mergeThreads(threadLists).map((thread) => thread.id));
     const direct = await listDirectThreads(gateway);
     const freshDirect = activeDirectThreads(direct.filter((thread) => !taggedIds.has(thread.id)), window.start);
     const directReads = freshDirect.length;
-    messageLists.push((await loadDirectMessagesWithRaw(gateway, freshDirect, new Date(window.start).toISOString(), new Date(window.end).toISOString()))
+    messageLists.push((await loadDirectMessagesWithRaw(gateway, freshDirect, new Date(window.start).toISOString(), new Date(Math.max(window.end, now.getTime())).toISOString()))
       .map((message) => toAlertMessage(message, env.OWNER_UID, env.OWNER_MENTION_NAMES)));
     const threads = mergeThreads([...threadLists, direct]).filter((thread) => inJobScope(thread, scopeTags));
     const byId = new Map(threads.map((thread) => [thread.id, thread]));

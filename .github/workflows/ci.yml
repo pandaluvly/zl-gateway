@@ -86,3 +86,14 @@ jobs:
           grep -q "docker compose stop gateway" login.txt
       - if: failure()
         run: docker compose logs --no-color
+
+  stt:
+    # Model không có ở đây: chỉ kiểm image build được và thư viện nạp được.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: docker build -t zl-gateway-stt stt
+      - run: docker run --rm --network none zl-gateway-stt python -c "import faster_whisper, worker"
