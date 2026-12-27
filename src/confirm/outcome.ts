@@ -7,9 +7,15 @@ const names = (people: unknown): string => Array.isArray(people) && people.lengt
   ? people.map((person: { id?: unknown; name?: unknown }) => typeof person.name === "string" ? person.name : `mã …${String(person.id).slice(-6)}`).join(", ") : "không ai";
 
 export function outcomeText(action: Readonly<{ status: string; error: string | null; result: unknown }>): string {
-  const detail = (action.result ?? {}) as { verified?: unknown; done?: unknown; not_done?: unknown; group_id?: unknown; different?: unknown; requested_ok?: unknown; friend?: unknown };
+  const detail = (action.result ?? {}) as { verified?: unknown; done?: unknown; not_done?: unknown; group_id?: unknown; different?: unknown; requested_ok?: unknown; friend?: unknown; total?: unknown; ok?: unknown; refused?: unknown; unknown?: unknown; skipped?: unknown };
   if (action.status === "done") return detail.verified === false ? "Zalo báo đã nhận. Gateway không kiểm lại được, mở Zalo xem." : "Đã làm xong.";
   if (action.status === "failed") {
+    // Thu hồi, xoá nhiều tin: nói từng tin theo số thứ tự trong tin xác nhận.
+    if (Array.isArray(detail.ok)) {
+      const say = (what: string, items: unknown): string[] => Array.isArray(items) && items.length > 0 ? [`${what}: tin số ${items.map((item: { no?: unknown }) => String(item.no)).join(", ")}.`] : [];
+      const unsure = [...say("Chưa rõ", detail.unknown), ...say("Chưa thử", detail.skipped)];
+      return [`Được ${detail.ok.length}/${String(detail.total)} tin.`, ...say("Zalo không nhận", detail.refused), ...unsure, ...(unsure.length > 0 ? ["Mở Zalo xem trước khi làm lại."] : [])].join("\n");
+    }
     // Đã ghi mà đọc lại không khớp hay không đọc được: có kèm kết quả cũng vẫn là chưa rõ.
     if (action.error === "group_mismatch" && detail.requested_ok === true && Array.isArray(detail.different)) {
       return `Đã đổi đúng mục được yêu cầu, nhưng mục khác của nhóm cũng khác lúc trước (${detail.different.join(", ")}). Mở Zalo xem lại cài đặt nhóm.`;

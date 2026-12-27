@@ -104,6 +104,7 @@ export type ZaloActionCall =
   | Readonly<{ name: "addReaction"; threadId: string; kind: ZaloThreadKind; icon: string; msgId: string; cliMsgId: string }>
   | Readonly<{ name: "undo"; threadId: string; kind: ZaloThreadKind; msgId: string; cliMsgId: string }>
   | Readonly<{ name: "deleteMessageForMe"; threadId: string; kind: ZaloThreadKind; msgId: string; cliMsgId: string; uidFrom: string }>
+  | Readonly<{ name: "deleteMessageForAll"; threadId: string; msgId: string; cliMsgId: string; uidFrom: string }>
   | Readonly<{ name: "setPinnedConversations"; threadId: string; kind: ZaloThreadKind; pinned: boolean }>
   | Readonly<{ name: "setMute"; threadId: string; kind: ZaloThreadKind; mute: boolean; duration: number | "until8AM" }>
   | Readonly<{ name: "updateArchivedChatList"; threadId: string; kind: ZaloThreadKind; archived: boolean }>
@@ -377,6 +378,10 @@ export class RealZaloClient implements ZaloClient {
       case "deleteMessageForMe": return this.api.deleteMessage({
         data: { msgId: call.msgId, cliMsgId: call.cliMsgId, uidFrom: call.uidFrom }, threadId: call.threadId, type: type(call.kind),
       }, true);
+      // Tin của người khác, cho cả nhóm: chỉ nhóm mới có.
+      case "deleteMessageForAll": return this.api.deleteMessage({
+        data: { msgId: call.msgId, cliMsgId: call.cliMsgId, uidFrom: call.uidFrom }, threadId: call.threadId, type: type("group"),
+      }, false);
       case "setPinnedConversations": return this.api.setPinnedConversations(call.pinned, call.threadId, type(call.kind));
       case "setMute": return this.api.setMute(
         call.mute ? { action: 1, duration: call.duration as never } : { action: 3 }, call.threadId, type(call.kind));

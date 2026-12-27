@@ -154,13 +154,11 @@ describe.skipIf(!testDatabaseUrl)("API v1 actions", () => {
     expect(react).toBeNull();
     await query("INSERT INTO messages (msg_id,cli_msg_id,thread_id,sender_uid,ts,text,raw) VALUES ('m-k','c-k','u-khach','u-khach',now(),'hi','{}')");
     const like = await created({ action: "reaction.add", thread_id: "u-khach", params: { msg_id: "m-k", icon: "like" } });
-    const hide = await created({ action: "message.delete_for_me", thread_id: "g-bep", params: { msg_id: "m-1" } });
     const mute = await created({ action: "conversation.mute", thread_id: "g-bep", params: { duration: "until_8am" } });
-    for (const action of [vote, like, hide, mute]) expect((await run(action.id)).statusCode).toBe(200);
+    for (const action of [vote, like, mute]) expect((await run(action.id)).statusCode).toBe(200);
     expect(client.acts).toEqual([
       { name: "votePoll", pollId: 4242, optionIds: [1, 2] },
       { name: "addReaction", threadId: "u-khach", kind: "user", icon: "/-strong", msgId: "m-k", cliMsgId: "c-k" },
-      { name: "deleteMessageForMe", threadId: "g-bep", kind: "group", msgId: "m-1", cliMsgId: "c-1", uidFrom: "u-an" },
       { name: "setMute", threadId: "g-bep", kind: "group", mute: true, duration: "until8AM" },
     ]);
   });

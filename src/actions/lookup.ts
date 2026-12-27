@@ -7,6 +7,7 @@ import { sameAccountTarget } from "./account.js";
 import type { CheckedTarget } from "./checked.js";
 import { sameFriendTarget } from "./friends.js";
 import { sameGroupTarget } from "./groups.js";
+import { sameMessagesTarget } from "./messages.js";
 import type { CheckedPlan } from "./plan.js";
 import { isLabelAction, type ActionName } from "./catalog.js";
 import { parseLabels, planLabels, type LabelPlan, type LabelTarget } from "./labels.js";
@@ -91,7 +92,8 @@ export function sameTarget(stored: unknown, current: StoredTarget): boolean {
   if (current.kind === "auto_reply") return old.rule_id === current.rule_id && old.modified === current.modified && sameRule(old.before, current.before);
   if (current.kind === "friend") return sameFriendTarget(stored, current);
   if (current.kind === "group") return sameGroupTarget(stored, current);
-  if (current.kind === "conversation" || current.kind === "own_message" || current.kind === "profile") return sameAccountTarget(stored, current);
+  if (current.kind === "messages") return sameMessagesTarget(stored, current);
+  if (current.kind === "conversation" || current.kind === "profile") return sameAccountTarget(stored, current);
   if (current.kind === "label") return old.label === current.label && old.current_label === current.current_label;
   if (old.title !== current.title) return false;
   return current.kind !== "reminder" || old.start_at === current.start_at;

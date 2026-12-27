@@ -233,7 +233,7 @@ export type SendDraftResult = { status: "sent"; draft: Draft } | { status: "send
 export type ActionName =
   | "poll.create" | "poll.vote" | "poll.lock" | "poll.add_options" | "poll.share"
   | "reminder.create" | "reminder.edit" | "reminder.remove" | "note.create" | "note.edit"
-  | "reaction.add" | "message.undo" | "message.delete_for_me"
+  | "reaction.add" | "message.undo" | "message.recall" | "message.delete_for_me" | "message.delete_for_all"
   | "conversation.pin" | "conversation.unpin" | "conversation.mute" | "conversation.unmute" | "conversation.archive" | "conversation.unarchive"
   | "conversation.mark_unread" | "conversation.mark_read" | "label.add" | "label.remove"
   | "quick_message.add" | "quick_message.update" | "quick_message.remove";

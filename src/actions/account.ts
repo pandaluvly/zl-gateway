@@ -1,16 +1,13 @@
-// Hội thoại và hồ sơ (spec 2026-12-24 B4 §6), thu hồi tin gõ tay (spec 2026-12-28): thu hồi tin, xoá cuộc chat, tự xoá tin, tên, ngày sinh, giới tính, tiểu sử, hiện đang online. Đều là việc nặng.
+// Hội thoại và hồ sơ (spec 2026-12-24 B4 §6): xoá cuộc chat, tự xoá tin, tên, ngày sinh, giới tính, tiểu sử, hiện đang online. Đều là việc nặng.
 import type { ZaloThreadKind } from "../zalo/client.js";
 import { PlanError, record, settle, type Checked, type CheckedPlan, type PlanRead } from "./plan.js";
-import { oneLine } from "./text.js";
+import { oneLine, vietnamTime } from "./text.js";
 
-export const ACCOUNT_ACTIONS = ["message.recall", "conversation.delete", "conversation.auto_delete", "profile.update", "profile.bio", "profile.show_online"] as const;
+export const ACCOUNT_ACTIONS = ["conversation.delete", "conversation.auto_delete", "profile.update", "profile.bio", "profile.show_online"] as const;
 export type AccountActionName = (typeof ACCOUNT_ACTIONS)[number];
 export const isAccountAction = (action: string): action is AccountActionName => (ACCOUNT_ACTIONS as readonly string[]).includes(action);
 
 const DAY_MS = 86_400_000;
-/** Đủ để nhận ra tin nào; tin dài vẫn phải thu hồi được. */
-const EXCERPT = 300;
-const WORDLESS: ReadonlyMap<string | null, string> = new Map([["chat.photo", "ảnh"], ["share.file", "file"], ["chat.video.msg", "video"], ["chat.voice", "tin thoại"], ["chat.sticker", "sticker"], ["chat.gif", "ảnh động"]]);
 export const AUTO_DELETE = { off: 0, "1d": DAY_MS, "7d": 7 * DAY_MS, "14d": 14 * DAY_MS } as const;
 export const GENDERS = { male: 0, female: 1 } as const;
 type Gender = keyof typeof GENDERS;
@@ -18,16 +15,14 @@ type Gender = keyof typeof GENDERS;
 const autoDeleteMs = (after: unknown): number | undefined => typeof after === "string" && Object.hasOwn(AUTO_DELETE, after) ? AUTO_DELETE[after as keyof typeof AUTO_DELETE] : undefined;
 
 export type ConversationTarget = { kind: "conversation"; last_message?: { msg_id: string; ts: string }; auto_delete_ms?: number };
-/** Tin sẽ thu hồi, như chủ tài khoản đọc trong tin xác nhận. `text`: phần đầu, null khi tin không có chữ. */
-export type OwnMessageTarget = { kind: "own_message"; msg_id: string; ts: string; type: string | null; text: string | null };
 /** Chỉ những mục thao tác này dựa vào. `updateProfile` ghi đè cả ba mục đầu nên luôn đi cùng nhau. */
 export type ProfileState = { name?: string; birthday?: string; gender?: Gender; bio?: string; show_online?: boolean };
 export type ProfileTarget = { kind: "profile"; before: ProfileState; after: ProfileState };
-export type AccountTarget = ConversationTarget | OwnMessageTarget | ProfileTarget;
+export type AccountTarget = ConversationTarget | ProfileTarget;
 export type AccountResult = { changed: boolean; verified?: boolean };
 
 /** Tin cuối của cuộc chat (`msgId` null) hay đúng một tin; null: không có, hoặc thiếu mã để xoá. */
-export type LastMessage = Readonly<{ msg_id: string; cli_msg_id: string; sender_uid: string; ts: Date; type: string | null; text: string | null; recalled_at: Date | null }>;
+export type LastMessage = Readonly<{ msg_id: string; cli_msg_id: string; sender_uid: string; ts: Date }>;
 export type MessageOf = (threadId: string, msgId: string | null) => Promise<LastMessage | null>;
 export type Chat = Readonly<{ id: string; type: ZaloThreadKind }>;
 
@@ -63,7 +58,7 @@ const same = (left: ProfileState, right: ProfileState): boolean => {
 };
 
 export async function planAccount(action: AccountActionName, params: Record<string, unknown>, chat: Chat | null,
-  deps: Readonly<{ read: PlanRead; messageOf: MessageOf; writeKey: string; ownId: string; stored?: unknown; running?: boolean; recheckMs?: number }>): Promise<Plan> {
+  deps: Readonly<{ read: PlanRead; messageOf: MessageOf; writeKey: string; stored?: unknown; running?: boolean; recheckMs?: number }>): Promise<Plan> {
   const { read, writeKey, running = false, recheckMs = 5_000 } = deps;
   const need = <T>(value: T | null, what = "Zalo did not answer in a form the gateway understands"): T => {
     if (value === null) throw new PlanError("not_supported", what);
@@ -81,25 +76,6 @@ export async function planAccount(action: AccountActionName, params: Record<stri
   };
 
   switch (action) {
-    case "message.recall": {
-      const { id, type } = needChat();
-      const msgId = params.msg_id as string;
-      const found = await deps.messageOf(id, msgId);
-      if (!found) throw new PlanError("not_supported", "The gateway does not have this message with the ids Zalo needs");
-      if (found.sender_uid !== deps.ownId) throw new PlanError("not_allowed", "Only a message sent by this account can be recalled");
-      if (found.recalled_at) throw new PlanError("nothing_to_do", "This message is already recalled");
-      // Gộp khoảng trắng rồi mới cắt: tin bị cắt luôn có dấu “…” để chủ tài khoản biết còn phần sau.
-      const text = oneLine(found.text ?? "", EXCERPT) || null;
-      return { target: { kind: "own_message", msg_id: found.msg_id, ts: found.ts.toISOString(), type: found.type, text }, writeKey,
-        call: { name: "undo", threadId: id, kind: type, msgId: found.msg_id, cliMsgId: found.cli_msg_id },
-        // Zalo báo lại việc thu hồi qua listener. Chưa thấy báo thì không nói chắc là đã xong.
-        check: async (response, accepted) => {
-          const now = await settle(() => deps.messageOf(id, msgId), (message) => message.recalled_at !== null, recheckMs);
-          if (now?.recalled_at) return { error: null, result: { changed: true, verified: true } };
-          const taken = accepted && [undefined, 0].includes(record(response).status as number | undefined);
-          return taken ? { error: null, result: { changed: true, verified: false } } : { error: "conversation_unverified", result: { changed: true } };
-        } };
-    }
     case "conversation.delete": {
       const { id, type } = needChat();
       // Lúc chạy dùng đúng tin chủ tài khoản đã đồng ý: tin tới sau không bị xoá theo.
@@ -148,26 +124,14 @@ export function sameAccountTarget(stored: unknown, current: AccountTarget): bool
   const old = record(stored);
   if (old.kind !== current.kind) return false;
   if (current.kind === "profile") return same(record(old.before), current.before) && same(record(old.after), current.after);
-  if (current.kind === "own_message") return old.msg_id === current.msg_id && old.type === current.type && old.text === current.text;
   return record(old.last_message).msg_id === current.last_message?.msg_id && old.auto_delete_ms === current.auto_delete_ms;
 }
 
-const two = (value: number): string => String(value).padStart(2, "0");
-/** Giờ Việt Nam: 14:05, 24/12/2026. */
-const vietnamTime = (iso: string): string => {
-  const at = new Date(Date.parse(iso) + 7 * 3_600_000);
-  return `${two(at.getUTCHours())}:${two(at.getUTCMinutes())}, ${two(at.getUTCDate())}/${two(at.getUTCMonth() + 1)}/${at.getUTCFullYear()}`;
-};
 const duration = (value: number): string => value === 0 ? "tắt" : value % DAY_MS === 0 ? `sau ${value / DAY_MS} ngày` : `sau ${Math.round(value / 60_000)} phút`;
 const KEPT = "Bản lưu ở gateway vẫn còn.";
 
 /** Các dòng cho tin xác nhận. */
 export function describeAccount(action: AccountActionName, params: Record<string, unknown>, target: AccountTarget): string[] {
-  if (target.kind === "own_message") {
-    return [`THU HỒI TIN mình đã gửi lúc ${vietnamTime(target.ts)}.`,
-      ...(target.text === null ? [`Loại tin: ${WORDLESS.get(target.type) ?? "tin không có chữ"}.`] : ["Nội dung:", `> ${target.text}`, ...(target.text.endsWith("…") ? ["(Tin có thể còn dài hơn, cả tin sẽ bị gỡ.)"] : [])]),
-      "Mọi người trong cuộc chat sẽ không còn thấy tin này.", KEPT];
-  }
   if (target.kind === "conversation") {
     if (action === "conversation.delete") return ["XOÁ CUỘC CHAT ở phía mình.", `Xoá tới tin lúc ${vietnamTime(target.last_message!.ts)}.`, "Người khác trong cuộc chat vẫn còn tin.", KEPT];
     const wanted = autoDeleteMs(params.after)!;
