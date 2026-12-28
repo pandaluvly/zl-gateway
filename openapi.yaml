@@ -1114,6 +1114,44 @@ paths:
         "409": { $ref: "#/components/responses/Conflict" }
         "500": { $ref: "#/components/responses/Internal" }
         "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/confirmations/answer:
+    post:
+      tags: [actions]
+      operationId: answerConfirmation
+      summary: App cầu nối trả lời một yêu cầu xác nhận
+      description: |
+        Dùng khi `CONFIRM_CHANNEL=webhook`; kênh khác thì 404. Không cần API key, thay bằng chữ ký của khoá `CONFIRM_WEBHOOK_SECRET`.
+        Mỗi yêu cầu chỉ trả lời được một lần. Kết quả chạy tới sau, qua webhook `confirmation.closed`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConfirmationAnswer"
+      responses:
+        "200":
+          description: Đã xét câu trả lời.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [result, message]
+                properties:
+                  result:
+                    type: string
+                    enum: [accepted, declined, expired]
+                    description: "`expired`: hết hạn, đã trả lời, hoặc không có mã này."
+                  message: { type: string, description: Câu để hiện cho chủ tài khoản. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401":
+          description: Chữ ký sai hoặc quá cũ (`bad_signature`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
   /v1/events:
     get:
       tags: [events]
@@ -2285,6 +2323,15 @@ components:
         callback_data: { type: string, minLength: 1, maxLength: 64 }
         user_id: { type: string, pattern: '^\d{1,20}$' }
         chat_id: { type: string, pattern: '^-?\d{1,20}$' }
+    ConfirmationAnswer:
+      type: object
+      additionalProperties: false
+      required: [code, answer, timestamp, signature]
+      properties:
+        code: { type: string, pattern: '^[A-Za-z0-9_-]{22}$', description: Mã dùng một lần trong câu hỏi. }
+        answer: { type: string, enum: [approve, decline] }
+        timestamp: { type: string, pattern: '^\d{10}$', description: Giây epoch lúc ký; lệch quá 300 giây thì bị từ chối. }
+        signature: { type: string, pattern: '^[0-9a-f]{64}$', description: "hex HMAC-SHA256(`CONFIRM_WEBHOOK_SECRET`, `<timestamp>.<code>.<answer>`)." }
     ActionCreate:
       type: object
       additionalProperties: false
@@ -2350,7 +2397,7 @@ components:
           description: Chỉ có trong câu trả lời 202 của `run`.
           required: [channel, expires_at]
           properties:
-            channel: { type: string, enum: [cli, telegram] }
+            channel: { type: string, enum: [cli, telegram, webhook] }
             expires_at: { type: string, format: date-time }
         created_at: { type: string, format: date-time }
     ActionList:

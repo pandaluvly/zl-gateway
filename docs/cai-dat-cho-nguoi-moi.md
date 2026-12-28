@@ -30,7 +30,7 @@ Biến môi trường (xem `.env.example`):
 | `API_HOST`, `API_PORT` | `0.0.0.0`, `8790` trong container |
 | `SEND_MODE` | `off`. Đổi sang `approve` là quyết định riêng của chủ mới, sau khi đã thử kỹ |
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` | bot và chat của người mới (nhận mã QR, báo động) |
-| `CONFIRM_CHANNEL` | `off`. Muốn dùng việc nặng thì đặt `telegram` hoặc `cli`; xem [cách xác nhận](tich-hop-su-kien.md#việc-nặng-chủ-tài-khoản-phải-đồng-ý) |
+| `CONFIRM_CHANNEL` | `off`. Muốn dùng việc nặng thì đặt `telegram`, `webhook` hoặc `cli`; xem [cách xác nhận](tich-hop-su-kien.md#việc-nặng-chủ-tài-khoản-phải-đồng-ý) |
 | `KUMA_PUSH_URL` | tuỳ chọn |
 | `OUTBOX_FILES_DIR` | tuỳ chọn: thư mục trên volume để cất file chờ gửi (vd `/data/outbox-files`). Có thì gửi được file tới 100 MB; không có thì file nằm trong Postgres, tối đa 20 MB |
 | `SEND_MAX_PER_DAY` | tuỳ chọn: trần tin gửi đi trong 24 giờ, mặc định 50, tối đa 100. Càng cao thì tài khoản càng dễ bị Zalo khoá. |

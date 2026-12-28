@@ -255,8 +255,11 @@ Chọn cách đồng ý bằng `CONFIRM_CHANNEL`:
 | `off` (mặc định) | không có, mọi việc nặng bị từ chối |
 | `cli` | gõ `node dist/cli.js confirm` trong container để xem việc đang chờ, rồi `node dist/cli.js confirm <số việc>` để trả lời |
 | `telegram` | bấm **Đồng ý** hoặc **Bỏ** trên tin của bot (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) |
+| `webhook` | bấm ở kênh bạn tự chọn (Discord, Slack, trang web…), qua một [app cầu nối](#xác-nhận-qua-kênh-bạn-tự-chọn) của bạn |
 
-Tin xác nhận có tên nhóm Zalo và việc sắp làm. `TELEGRAM_CHAT_ID` đang là nhóm nhiều người thì đặt `CONFIRM_TELEGRAM_CHAT_ID` là chat riêng của bạn với bot, báo động vẫn vào nhóm như cũ.
+Mỗi lúc chỉ dùng một cách. Đổi cách thì yêu cầu đang chờ ở cách cũ tự hết hạn.
+
+Với Telegram, tin xác nhận có tên nhóm Zalo và việc sắp làm. `TELEGRAM_CHAT_ID` đang là nhóm nhiều người thì đặt `CONFIRM_TELEGRAM_CHAT_ID` là chat riêng của bạn với bot, báo động vẫn vào nhóm như cũ.
 
 Muốn nhận xác nhận trong nhóm thì phải đặt thêm `TELEGRAM_OWNER_ID` là mã Telegram của bạn. Người khác trong nhóm bấm thì không có gì xảy ra.
 
@@ -274,7 +277,7 @@ Luật chạy:
 - Đồng ý xong, gateway kiểm lại key, phạm vi, nội dung và kết nối Zalo rồi chạy đúng một lần. Kiểm không qua thì thao tác quay về nháp, trường `error` ghi lý do.
 - Bấm Bỏ, hết hạn, hoặc app rút lại bằng `reject` thì thao tác thành `rejected`.
 - Nội dung quá dài để hiện hết trong một tin thì báo 409 `too_long_to_confirm`, vì bạn phải đọc được hết thứ mình đồng ý.
-- Telegram không nhận được yêu cầu thì báo 503 `confirm_unavailable`. Gateway không tự chuyển sang cách khác.
+- Telegram hay app cầu nối không nhận được yêu cầu thì báo 503 `confirm_unavailable`. Gateway không tự chuyển sang cách khác.
 
 ### Bot đang có app khác đọc
 
@@ -292,6 +295,56 @@ Telegram chỉ cho một nơi đọc nút bấm của mỗi bot. Mặc định g
 App phải chuyển đúng mã người bấm mà Telegram đưa, không tự điền: gateway tin app ở chỗ này. Ai chiếm được cả app đang đọc bot lẫn key có `--manage` thì đồng ý thay bạn được. Đừng ghi `callback_data` của nút `zg:` hay mã lượt bấm (`callback_query.id`) của **bất kỳ** nút nào trên bot này vào log, và đừng đưa cho mô hình AI đọc.
 
 Đừng để `poll` khi bot đã có app khác đọc: hai bên giành nhau, app kia có thể mất tin. Chế độ `poll` cũng làm bot chỉ còn nhận lượt bấm nút, app nào đọc sau phải tự khai lại `allowed_updates`.
+
+### Xác nhận qua kênh bạn tự chọn
+
+Gateway không biết Discord hay Slack. Nó gửi câu hỏi tới một app nhỏ của bạn, app đó hiện câu hỏi ở kênh bạn muốn rồi gửi câu trả lời về. Đặt trong `.env`:
+
+```bash
+CONFIRM_CHANNEL=webhook
+CONFIRM_WEBHOOK_URL=http://confirm-bridge:3000/zalo   # https, hoặc http trong mạng nội bộ
+CONFIRM_WEBHOOK_SECRET=…                              # openssl rand -hex 32, app cầu nối giữ cùng khoá này
+```
+
+**1. Gateway hỏi.** App nhận `POST` có `X-Webhook-Timestamp` và `X-Webhook-Signature-V2`, [kiểm chữ ký](#5-kiểm-chữ-ký) bằng `CONFIRM_WEBHOOK_SECRET`, rồi trả 2xx trong 10 giây. Không trả kịp thì thao tác quay về nháp, gateway không gửi lại.
+
+```json
+{"event_type": "confirmation.requested", "confirmation": {"id": "12", "action_id": "27", "text": "Cần xác nhận việc số 27\n\n…", "code": "<mã dùng một lần>", "expires_at": "2026-12-28T07:09:31.319Z"}}
+```
+
+**2. App hiện `text` kèm hai nút Đồng ý và Bỏ.** `text` dài tới khoảng 3.500 ký tự. Phải hiện đủ, kênh giới hạn ngắn hơn (Discord 2.000) thì chia nhiều tin.
+
+**3. App trả lời.** Không cần API key. `signature` là hex HMAC-SHA256 của `<timestamp>.<code>.<answer>`:
+
+```js
+import { createHmac } from "node:crypto";
+
+async function answer(code, choice) { // choice: "approve" hoặc "decline"
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = createHmac("sha256", process.env.CONFIRM_WEBHOOK_SECRET).update(`${timestamp}.${code}.${choice}`).digest("hex");
+  const response = await fetch("http://zl-gateway:8790/v1/confirmations/answer", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code, answer: choice, timestamp, signature }),
+  });
+  return response.json(); // {"result": "accepted" | "declined" | "expired", "message": "câu để hiện cho bạn"}
+}
+```
+
+**4. Gateway báo kết quả** vào cùng địa chỉ, cùng cách ký. App dùng `id` để tìm lại câu hỏi và bỏ hai nút:
+
+```json
+{"event_type": "confirmation.closed", "confirmation": {"id": "12", "action_id": "27", "status": "finished", "action_status": "done", "text": "Đã làm xong."}}
+```
+
+`status` là `finished`, `declined`, `expired` hoặc `cancelled` (app xin việc đã rút). `finished` chưa chắc là thành công: xem `action_status` và `text`. App không trả 2xx thì gateway gửi lại, giãn dần, tối đa 8 lần, nên có thể nhận trùng.
+
+App cầu nối thay bạn nói “đồng ý”, nên phải giữ mấy điều này:
+- Kiểm người bấm đúng là bạn, bằng mã người dùng mà kênh đó đưa. Gateway không biết ai đã bấm.
+- Tách khỏi app xin việc. Bot hay AI đang giữ API key mà đọc được `CONFIRM_WEBHOOK_SECRET` thì tự đồng ý được.
+- Không ghi `code` hay khoá vào log, không đưa câu hỏi cho mô hình AI trả lời thay.
+- Hiện `text` dạng chữ thuần. Trong đó có tên nhóm và tin do người lạ viết. Trang web thì dùng `textContent`, không chèn vào HTML, nếu không người lạ cài được script tự bấm Đồng ý. Discord, Slack thì tắt định dạng và tắt nhắc tên (`@everyone`).
+- `text` có tên người và trích tin Zalo, nên nó đi tới đâu là bạn quyết.
 
 ## Câu trả lời tự động
 

@@ -5,7 +5,7 @@ import type { Pool, PoolClient } from "pg";
 
 export const CONFIRM_LIMITS = Object.freeze({ minutes: 10, perDay: 10, stuckMinutes: 10 });
 
-export type ConfirmChannel = "cli" | "telegram";
+export type ConfirmChannel = "cli" | "telegram" | "webhook";
 export type Confirmation = { id: string; action_id: string; key_id: string; channel: ConfirmChannel; params_hash: string; summary: string; message_id: string | null; expires_at: Date };
 const COLUMNS = "id::text AS id, action_id::text AS action_id, key_id::text AS key_id, channel, params_hash, summary, message_id::text AS message_id, expires_at";
 const CONFIRM_LOCK = "zalo_gateway_confirm";
@@ -54,7 +54,7 @@ export async function openConfirmation(pool: Pool, input: { actionId: string; ke
   });
 }
 
-export async function saveMessageId(pool: Pool, id: string, messageId: number): Promise<void> {
+export async function saveMessageId(pool: Pool, id: string, messageId: number | string): Promise<void> {
   await pool.query("UPDATE action_confirmations SET message_id = $2 WHERE id = $1", [id, messageId]);
 }
 
@@ -66,19 +66,19 @@ export async function markUndelivered(pool: Pool, id: string): Promise<boolean> 
   return result.rows.length > 0;
 }
 
-/** Tìm yêu cầu bằng mã trong nút (Telegram) hoặc đúng yêu cầu vừa đọc trên màn hình (CLI); mỗi cách chỉ dùng được cho đúng kênh của nó. */
-export type ConfirmRef = Readonly<{ nonce: string }> | Readonly<{ confirmationId: string }>;
+/** Tìm yêu cầu bằng mã dùng một lần (Telegram, webhook) hoặc đúng yêu cầu vừa đọc trên màn hình (CLI); mỗi cách chỉ dùng được cho đúng kênh của nó. */
+export type ConfirmRef = Readonly<{ channel: "telegram" | "webhook"; nonce: string }> | Readonly<{ confirmationId: string }>;
 
 /** Ghi câu trả lời, đúng một lần. Null: không có, đã trả lời, hoặc đã hết hạn. */
 export async function answerConfirmation(pool: Pool, ref: ConfirmRef, approve: boolean): Promise<Confirmation | null> {
-  const [where, value] = "nonce" in ref ? ["channel = 'telegram' AND nonce_hash = $1", hashNonce(ref.nonce)] : ["channel = 'cli' AND id = $1", ref.confirmationId];
+  const [where, value, channel] = "nonce" in ref ? ["nonce_hash = $1", hashNonce(ref.nonce), ref.channel] : ["id = $1", ref.confirmationId, "cli"];
   const answered = await pool.query<Confirmation>(
     `WITH c AS (
-       UPDATE action_confirmations SET status = $2, answered_at = now() WHERE ${where} AND status = 'pending' AND expires_at > now() RETURNING *
+       UPDATE action_confirmations SET status = $2, answered_at = now() WHERE ${where} AND channel = $3 AND status = 'pending' AND expires_at > now() RETURNING *
      ), a AS (
        UPDATE zalo_actions SET status = 'rejected', error = 'confirm_declined' FROM c WHERE zalo_actions.id = c.action_id AND c.status = 'declined' AND zalo_actions.status = 'waiting_confirm'
      ) SELECT ${COLUMNS} FROM c`,
-    [value, approve ? "approved" : "declined"]);
+    [value, approve ? "approved" : "declined", channel]);
   return answered.rows[0] ?? null;
 }
 
@@ -116,20 +116,20 @@ export async function saveOutcome(pool: Pool, id: string, outcome: string): Prom
   await pool.query("UPDATE action_confirmations SET outcome = $2 WHERE id = $1", [id, outcome]);
 }
 
-export type Ended = { id: string; message_id: string; summary: string; confirmation_status: string; outcome: string | null; status: string; error: string | null; result: unknown };
+export type Ended = { id: string; action_id: string; message_id: string; summary: string; confirmation_status: string; outcome: string | null; status: string; error: string | null; result: unknown };
 
 /**
- * Lấy các yêu cầu Telegram đã ngã ngũ mà tin chưa đổi thành kết quả. Lấy rồi mà không gọi markSettled thì được đưa ra lại sau
+ * Lấy các yêu cầu của kênh đang bật đã ngã ngũ mà chủ tài khoản chưa thấy kết quả. Lấy rồi mà không gọi markSettled thì được đưa ra lại sau
  * 10, 20, 40 giây… tối đa 8 lần. Gồm cả yêu cầu gateway sập giữa chừng,
  * và yêu cầu bị rút lúc tin còn đang gửi (mã tin về sau).
  */
-export async function takeEnded(pool: Pool): Promise<Ended[]> {
+export async function takeEnded(pool: Pool, channel: "telegram" | "webhook"): Promise<Ended[]> {
   return (await pool.query<Ended>(
     `UPDATE action_confirmations c SET settle_attempts = c.settle_attempts + 1, settle_after = now() + make_interval(secs => 10 * 2 ^ c.settle_attempts) FROM zalo_actions a
-     WHERE a.id = c.action_id AND c.channel = 'telegram' AND c.settled_at IS NULL AND c.message_id IS NOT NULL
+     WHERE a.id = c.action_id AND c.channel = $1 AND c.settled_at IS NULL AND c.message_id IS NOT NULL
        AND c.settle_attempts < 8 AND (c.settle_after IS NULL OR c.settle_after <= now())
        AND (c.status IN ('declined', 'expired', 'cancelled') OR (c.status = 'used' AND (c.outcome IS NOT NULL OR a.status IN ('done', 'failed', 'rejected'))))
-     RETURNING c.id::text AS id, c.message_id::text AS message_id, c.summary, c.status AS confirmation_status, c.outcome, a.status, a.error, a.result`)).rows;
+     RETURNING c.id::text AS id, c.action_id::text AS action_id, c.message_id::text AS message_id, c.summary, c.status AS confirmation_status, c.outcome, a.status, a.error, a.result`, [channel])).rows;
 }
 
 export async function markSettled(pool: Pool, id: string): Promise<void> {

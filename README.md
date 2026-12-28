@@ -25,7 +25,7 @@ Gateway chỉ có tin từ lúc bắt đầu chạy, nên hãy nhờ ai đó nh�
 | Xem gateway có ổn không | `curl http://127.0.0.1:8790/healthz`, `docker compose logs -f gateway` |
 | Đăng nhập lại khi mất phiên | `docker compose stop gateway`, chạy lại bước 2 rồi bước 3 |
 | Cho phép gửi tin | đổi `SEND_MODE=approve` trong `.env`, chạy `docker compose up -d`, tạo key có `--outbox` |
-| Cho phép việc nặng, có bạn đồng ý từng việc | đặt `SEND_MODE=approve` và `CONFIRM_CHANNEL=telegram` (hoặc `cli`) trong `.env`, chạy `docker compose up -d`, tạo key có `--manage`; xem [cách xác nhận](docs/tich-hop-su-kien.md#việc-nặng-chủ-tài-khoản-phải-đồng-ý) |
+| Cho phép việc nặng, có bạn đồng ý từng việc | đặt `SEND_MODE=approve` và `CONFIRM_CHANNEL=telegram` (hoặc `cli`, hoặc `webhook` để hỏi ở kênh bạn chọn) trong `.env`, chạy `docker compose up -d`, tạo key có `--manage`; xem [cách xác nhận](docs/tich-hop-su-kien.md#việc-nặng-chủ-tài-khoản-phải-đồng-ý) |
 | Cập nhật bản mới | `git pull && docker compose up -d --build` |
 | Thêm Telegram sau này | ghi `TELEGRAM_BOT_TOKEN` và `TELEGRAM_CHAT_ID` vào `.env`, chạy `docker compose up -d` |
 | Sao lưu | `docker compose exec -T db pg_dump -U zalo_gateway zalo_gateway > sao-luu.sql`; file này chứa toàn bộ tin, cất như mật khẩu. Giữ kèm một bản `.env` |
@@ -95,6 +95,7 @@ Chi tiết từng route, tham số và mã lỗi ở [`openapi.yaml`](openapi.ya
 | `POST /v1/actions/{id}/run` | `--outbox` | chạy thật, chỉ khi `SEND_MODE=approve`, body `{"confirm": true}`; gateway không tự chạy, app phải để người bấm. Việc nặng trả 202 và chờ chủ tài khoản đồng ý |
 | `GET /v1/transcripts/pending`, `PUT /v1/messages/{id}/transcript` | `--transcribe` | app nhận giọng nói lấy tin thoại chờ nghe và ghi chữ, xem [stt](stt/README.md) |
 | `POST /v1/confirmations` | `--manage` | app đang đọc bot Telegram chuyển lượt bấm nút xác nhận về gateway |
+| `POST /v1/confirmations/answer` | không cần key, có chữ ký riêng | app cầu nối trả lời xác nhận khi `CONFIRM_CHANNEL=webhook` |
 | `POST /v1/events` | `--events` | job phát sự kiện |
 | `GET /v1/events`, `GET /v1/events/{id}` | `--events-read` | đọc sự kiện |
 

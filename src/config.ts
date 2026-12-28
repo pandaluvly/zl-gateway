@@ -1,4 +1,16 @@
+import { isIP } from "node:net";
 import { z } from "zod";
+import { isAllowedAddress } from "./api/ssrf.js";
+
+/** Câu hỏi xác nhận mang mã dùng một lần: ra ngoài mạng nội bộ thì phải là https. Tên không có dấu chấm là tên trong mạng Docker. */
+function isConfirmWebhookUrl(raw: string): boolean {
+  let url: URL;
+  try { url = new URL(raw); } catch { return false; }
+  if (url.username || url.password || url.hash) return false;
+  if (url.protocol === "https:") return true;
+  const host = url.hostname;
+  return url.protocol === "http:" && (isIP(host) ? host === "127.0.0.1" || isAllowedAddress(host) : /^[a-z0-9_-]+$/.test(host));
+}
 
 const sessionEncryptionKey = z.string().superRefine((value, context) => {
   const normalized = value.replace(/\s/g, "");
@@ -36,7 +48,10 @@ const environmentSchema = z.object({
   TELEGRAM_BOT_TOKEN: z.string().min(1).optional(),
   TELEGRAM_CHAT_ID: z.string().min(1).optional(),
   /** Cách chủ tài khoản đồng ý việc nặng. off: việc nặng bị từ chối. */
-  CONFIRM_CHANNEL: z.enum(["off", "cli", "telegram"]).default("off"),
+  CONFIRM_CHANNEL: z.enum(["off", "cli", "telegram", "webhook"]).default("off"),
+  /** Kênh webhook: app cầu nối nhận câu hỏi, và khoá chung ký cả hai chiều. */
+  CONFIRM_WEBHOOK_URL: z.string().refine(isConfirmWebhookUrl, "must be https, or http to a private address").optional(),
+  CONFIRM_WEBHOOK_SECRET: z.string().min(32).max(256).optional(),
   /** poll: gateway tự đọc nút bấm. relay: app đang đọc bot chuyển lượt bấm về POST /v1/confirmations. */
   CONFIRM_TELEGRAM_RECEIVE: z.enum(["poll", "relay"]).default("poll"),
   /** Bot riêng cho xác nhận; không đặt thì dùng TELEGRAM_BOT_TOKEN. */
@@ -51,8 +66,12 @@ const environmentSchema = z.object({
   /** Thư mục (đường dẫn tuyệt đối, trên volume) cất byte tệp kèm của nháp. Không đặt ⇒ byte nằm trong Postgres, trần 20/25 MB như cũ. */
   OUTBOX_FILES_DIR: z.string().regex(/^\//, "must be an absolute path").optional()
 }).superRefine((value, context) => {
-  if (value.CONFIRM_CHANNEL !== "telegram") return;
   const missing = (name: string, message: string) => context.addIssue({ code: "custom", path: [name], message });
+  if (value.CONFIRM_CHANNEL === "webhook") {
+    if (!value.CONFIRM_WEBHOOK_URL) missing("CONFIRM_WEBHOOK_URL", "is required when CONFIRM_CHANNEL=webhook");
+    if (!value.CONFIRM_WEBHOOK_SECRET) missing("CONFIRM_WEBHOOK_SECRET", "is required when CONFIRM_CHANNEL=webhook");
+  }
+  if (value.CONFIRM_CHANNEL !== "telegram") return;
   if (!value.CONFIRM_TELEGRAM_BOT_TOKEN && !value.TELEGRAM_BOT_TOKEN) missing("TELEGRAM_BOT_TOKEN", "is required when CONFIRM_CHANNEL=telegram");
   const chatId = value.CONFIRM_TELEGRAM_CHAT_ID ?? value.TELEGRAM_CHAT_ID ?? "";
   if (!/^-?[1-9]\d*$/.test(chatId)) missing(value.CONFIRM_TELEGRAM_CHAT_ID ? "CONFIRM_TELEGRAM_CHAT_ID" : "TELEGRAM_CHAT_ID", "must be a numeric chat id when CONFIRM_CHANNEL=telegram");

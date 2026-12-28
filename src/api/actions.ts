@@ -16,6 +16,7 @@ import { PlanError } from "../actions/plan.js";
 import { ConfirmTooLongError, isHeavy } from "../actions/heavy.js";
 import { lookUpTarget, needsLookup, type StoredTarget } from "../actions/lookup.js";
 import { CONFIRM_OFF, type ConfirmSettings } from "../confirm/settings.js";
+import type { Answer } from "../confirm/webhook.js";
 import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
 import type { ZaloClient, ZaloReadCall } from "../zalo/client.js";
@@ -64,6 +65,18 @@ export const confirmationPressSchema = {
     callback_data: { type: "string", minLength: 1, maxLength: 64 },
     user_id: { type: "string", pattern: "^\\d{1,20}$" },
     chat_id: { type: "string", pattern: "^-?\\d{1,20}$" },
+  },
+} as const;
+
+export const confirmationAnswerSchema = {
+  type: "object",
+  additionalProperties: false,
+  required: ["code", "answer", "timestamp", "signature"],
+  properties: {
+    code: { type: "string", pattern: "^[A-Za-z0-9_-]{22}$" },
+    answer: { type: "string", enum: ["approve", "decline"] },
+    timestamp: { type: "string", pattern: "^\\d{10}$" },
+    signature: { type: "string", pattern: "^[0-9a-f]{64}$" },
   },
 } as const;
 
@@ -327,6 +340,15 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
       return { result, message: PRESS_TEXT[result] };
     },
   );
+
+  // App cầu nối trả lời thay chủ tài khoản (CONFIRM_CHANNEL=webhook). Không dùng key: app xin việc có key, nên key không chứng minh được gì;
+  // khoá CONFIRM_WEBHOOK_SECRET thì chỉ app cầu nối có.
+  v1.post<{ Body: Answer }>("/confirmations/answer", { config: { signed: true }, schema: { body: confirmationAnswerSchema } }, async (request) => {
+    const result = await flow.answered(request.body);
+    if (result === "closed") throw notFound();
+    if (result === "forbidden") throw new ApiError(401, "bad_signature", "The signature is wrong or older than 5 minutes");
+    return { result, message: PRESS_TEXT[result] };
+  });
 
   v1.post<{ Params: { id: string }; Body: { confirm: true } }>(
     "/actions/:id/run",

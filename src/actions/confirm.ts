@@ -13,6 +13,7 @@ import {
 } from "../confirm/store.js";
 import { outcomeText, UNKNOWN_TEXT } from "../confirm/outcome.js";
 import { parseButton, TelegramConfirmChannel, TelegramConfirmError } from "../confirm/telegram.js";
+import { WebhookConfirmChannel, WebhookConfirmError, type Answer, type Closing } from "../confirm/webhook.js";
 import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
 import type { ZaloClient } from "../zalo/client.js";
@@ -66,6 +67,7 @@ class KeyGoneError extends Error {
 
 export class ConfirmationFlow {
   private readonly telegram: TelegramConfirmChannel | null;
+  private readonly webhook: WebhookConfirmChannel | null;
   private work: Promise<void> = Promise.resolve();
   private readonly abort = new AbortController();
   private timer: NodeJS.Timeout | undefined;
@@ -77,6 +79,7 @@ export class ConfirmationFlow {
   constructor(private readonly pool: Pool, private readonly service: ActionService, private readonly settings: ConfirmSettings, private readonly reads: ZaloReads,
     private readonly zaloClient: () => ZaloClient | null, request: typeof fetch = fetch) {
     this.telegram = settings.channel === "telegram" ? new TelegramConfirmChannel(settings.telegram, request) : null;
+    this.webhook = settings.channel === "webhook" ? new WebhookConfirmChannel(settings.webhook, request) : null;
   }
 
   get channel(): ConfirmSettings["channel"] { return this.settings.channel; }
@@ -93,20 +96,23 @@ export class ConfirmationFlow {
       `SELECT a.id::text AS id, a.action, a.params, a.target, a.thread_id, t.name AS thread_name, t.type AS thread_type, ${PARAMS_HASH_SQL} AS params_hash FROM zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id WHERE a.id = $1`, [id]);
     const item = found.rows[0];
     if (!item || !isHeavy(item.action)) throw new ActionStateError(id, "run");
-    const nonce = this.telegram ? newNonce() : null;
+    const nonce = this.telegram || this.webhook ? newNonce() : null;
     const opened = await openConfirmation(this.pool, { actionId: id, keyId: key.id, channel: this.settings.channel, nonceHash: nonce === null ? null : hashNonce(nonce), shownHash: item.params_hash,
       summary: summarize({ ...item, action: item.action }, key.name, CONFIRM_LIMITS.minutes) });
     if (!opened.ok) throw opened.reason === "daily_limit" ? new ConfirmLimitError() : new ActionStateError(id, "run");
     const { confirmation } = opened;
-    if (this.telegram && nonce !== null) {
+    if (nonce !== null) {
       try {
-        await saveMessageId(this.pool, confirmation.id, await this.telegram.ask(confirmation.summary, nonce));
+        if (this.telegram) await saveMessageId(this.pool, confirmation.id, await this.telegram.ask(confirmation.summary, nonce));
+        else await this.webhook?.ask(confirmation, nonce);
       } catch (error) {
         if (await markUndelivered(this.pool, confirmation.id)) {
-          if (!(error instanceof TelegramConfirmError)) throw error;
+          if (!(error instanceof TelegramConfirmError || error instanceof WebhookConfirmError)) throw error;
           throw new ConfirmUndeliveredError();
         }
       }
+      // Tới đây là app cầu nối đã có câu hỏi (kể cả khi chỉ câu trả lời của nó bị mất): từ giờ mới báo kết quả cho nó.
+      if (this.webhook) await saveMessageId(this.pool, confirmation.id, confirmation.id);
     }
     logger.info("confirmation requested", { id, action: item.action, channel: this.settings.channel });
     return confirmation;
@@ -121,7 +127,7 @@ export class ConfirmationFlow {
       logger.warn("confirmation pressed by someone else");
       return "not_owner";
     }
-    const answered = await answerConfirmation(this.pool, { nonce: button.nonce }, button.approve);
+    const answered = await answerConfirmation(this.pool, { channel: "telegram", nonce: button.nonce }, button.approve);
     if (!answered) return "expired";
     logger.info("confirmation answered", { id: answered.action_id, approve: button.approve });
     if (button.approve) {
@@ -142,6 +148,22 @@ export class ConfirmationFlow {
     const owner = userId === ownerId && chatId === expected;
     if (!await this.telegram.acknowledge(callbackId, owner ? "Đã nhận, kết quả hiện ngay trong tin." : PRESS_TEXT.not_owner)) return "unverified";
     return this.press(data, userId, chatId);
+  }
+
+  /** Câu trả lời do app cầu nối ký. `forbidden`: chữ ký sai hoặc cũ; `closed`: không dùng kênh webhook. */
+  async answered(answer: Answer): Promise<"accepted" | "declined" | "expired" | "forbidden" | "closed"> {
+    if (!this.webhook) return "closed";
+    if (!this.webhook.verify(answer)) {
+      logger.warn("confirmation answer with a bad signature");
+      return "forbidden";
+    }
+    const approve = answer.answer === "approve";
+    const found = await answerConfirmation(this.pool, { channel: "webhook", nonce: answer.code }, approve);
+    if (!found) return "expired";
+    logger.info("confirmation answered", { id: found.action_id, approve });
+    if (approve) void this.drain();
+    else void this.settleEnded();
+    return approve ? "accepted" : "declined";
   }
 
   /** Bỏ nút ngay khi chủ tài khoản đồng ý, để không phải đoán là đã bấm hay chưa. Hỏng thì thôi: tin kết quả vẫn tới sau. */
@@ -261,15 +283,18 @@ export class ConfirmationFlow {
 
   /** Đổi tin của mọi yêu cầu đã ngã ngũ thành kết quả, kể cả yêu cầu dở dang từ lần chạy trước. Không ném. */
   private async settleEnded(): Promise<void> {
-    if (!this.telegram) return;
+    if (this.settings.channel !== "telegram" && this.settings.channel !== "webhook") return;
     try {
-      for (const ended of await takeEnded(this.pool)) {
+      for (const ended of await takeEnded(this.pool, this.settings.channel)) {
         const text = ended.confirmation_status === "declined" ? "Đã bỏ, không chạy."
           : ended.confirmation_status === "expired" ? "Đã hết hạn, không chạy."
           : ended.confirmation_status === "cancelled" ? "App đã rút yêu cầu, không chạy."
           : ended.outcome ?? outcomeText(ended);
         await this.showing.get(ended.id);
-        if (await this.telegram.settle(ended.message_id, ended.summary, text)) await markSettled(this.pool, ended.id);
+        const status = ended.confirmation_status === "used" ? "finished" : ended.confirmation_status as Closing["status"];
+        const shown = this.telegram ? await this.telegram.settle(ended.message_id, ended.summary, text)
+          : await this.webhook?.close({ id: ended.id, action_id: ended.action_id, status, action_status: ended.status, text });
+        if (shown) await markSettled(this.pool, ended.id);
       }
     } catch (error) {
       logger.warn("could not update the confirmation message", { code: errorCode(error) ?? null });
