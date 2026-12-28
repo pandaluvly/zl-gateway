@@ -343,6 +343,7 @@ App cầu nối thay bạn nói “đồng ý”, nên phải giữ mấy điề
 - Kiểm người bấm đúng là bạn, bằng mã người dùng mà kênh đó đưa. Gateway không biết ai đã bấm.
 - Tách khỏi app xin việc. Bot hay AI đang giữ API key mà đọc được `CONFIRM_WEBHOOK_SECRET` thì tự đồng ý được.
 - Không ghi `code` hay khoá vào log, không đưa câu hỏi cho mô hình AI trả lời thay.
+- Hiện `text` dạng chữ thuần. Trong đó có tên nhóm và tin do người lạ viết. Trang web thì dùng `textContent`, không chèn vào HTML, nếu không người lạ cài được script tự bấm Đồng ý. Discord, Slack thì tắt định dạng và tắt nhắc tên (`@everyone`).
 - `text` có tên người và trích tin Zalo, nên nó đi tới đâu là bạn quyết.
 
 ## Câu trả lời tự động
