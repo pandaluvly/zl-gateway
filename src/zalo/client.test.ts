@@ -38,6 +38,16 @@ afterEach(() => {
 });
 
 describe("RealZaloClient", () => {
+  it("deletes for everyone only through its own call, and only in a group", async () => {
+    vi.stubEnv("SEND_MODE", "approve");
+    const client = new RealZaloClient(session, new LoginThrottle(0));
+    await client.login();
+    const data = { msgId: "m1", cliMsgId: "c1", uidFrom: "11" };
+    await client.act({ name: "deleteMessageForMe", threadId: "11", kind: "user", ...data });
+    await client.act({ name: "deleteMessageForAll", threadId: "500", ...data });
+    expect(actions.deleteMessage.mock.calls).toEqual([[{ data, threadId: "11", type: 0 }, true], [{ data, threadId: "500", type: 1 }, false]]);
+  });
+
   it("deletes up to one message, writes the whole profile, and touches only the online setting", async () => {
     vi.stubEnv("SEND_MODE", "approve");
     const client = new RealZaloClient(session, new LoginThrottle(0));

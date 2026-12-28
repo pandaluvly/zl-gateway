@@ -2,6 +2,7 @@
 // Thêm loại ở đây là mở thêm quyền ghi trên tài khoản Zalo thật: phải có trong spec.
 import { z } from "zod";
 import { AUTO_DELETE, GENDERS } from "./account.js";
+import { MAX_MESSAGES } from "./messages.js";
 import { GROUP_SETTING_NAMES, type GroupSettingName } from "./groups.js";
 import { AUDIENCES, AUTO_REPLY_ACTIONS, hasHiddenText, type Audience, type AutoReplyActionName } from "./autoReplies.js";
 
@@ -22,6 +23,7 @@ export const REMINDER_REPEAT = { none: 0, daily: 1, weekly: 2, monthly: 3 } as c
 type Scope = "thread" | "group" | "account";
 type Definition = Readonly<{ scope: Scope; params: z.ZodType }>;
 
+const messages = z.strictObject({ msg_ids: z.array(msgId).min(1).max(MAX_MESSAGES).refine((ids) => new Set(ids).size === ids.length, "must be different") });
 const pollRef = z.strictObject({ poll_msg_id: msgId });
 const reminder = { title: text(200), start_at: time, repeat: z.enum(Object.keys(REMINDER_REPEAT) as [keyof typeof REMINDER_REPEAT]).default("none"),
   emoji: z.string().min(1).max(8).optional() };
@@ -75,9 +77,10 @@ export const ACTIONS = {
   "note.edit": { scope: "group", params: z.strictObject({ note_id: zaloId, text: text(2000), pin: z.boolean().default(false) }) },
   "reaction.add": { scope: "thread", params: z.strictObject({ msg_id: msgId, icon: z.enum(Object.keys(REACTION_ICONS) as [keyof typeof REACTION_ICONS]) }) },
   "message.undo": { scope: "thread", params: z.strictObject({ outbox_id: z.string().regex(/^[1-9]\d{0,17}$/) }) },
-  // Tin chủ tài khoản tự gõ: việc nặng. `message.undo` ở trên chỉ gỡ tin do gateway gửi.
-  "message.recall": { scope: "thread", params: z.strictObject({ msg_id: msgId }) },
-  "message.delete_for_me": { scope: "thread", params: z.strictObject({ msg_id: msgId }) },
+  // Tin bất kỳ trong cuộc chat: việc nặng. `message.undo` ở trên chỉ gỡ tin do gateway gửi.
+  "message.recall": { scope: "thread", params: messages },
+  "message.delete_for_me": { scope: "thread", params: messages },
+  "message.delete_for_all": { scope: "group", params: messages },
   "conversation.pin": { scope: "thread", params: none },
   "conversation.unpin": { scope: "thread", params: none },
   "conversation.mute": { scope: "thread", params: z.strictObject({ duration: z.enum(Object.keys(MUTE_DURATIONS) as [keyof typeof MUTE_DURATIONS]) }) },

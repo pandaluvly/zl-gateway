@@ -70,7 +70,9 @@ export const confirmationPressSchema = {
 const COLUMNS = `a.id::text AS id, a.thread_id, t.name AS thread_name, t.type AS thread_type, a.action, a.params, a.status,
   a.created_by, a.approved_by, a.approved_at, a.done_at, a.result, a.error, a.created_at,
   a.target AS stored_target, m.msg_id AS m_id, m.msg_type AS m_type, m.attachment AS m_attachment, m.recalled_at AS m_recalled_at,
-  left(m.text, 500) AS m_text, m.sender_name AS m_sender_name, m.ts AS m_ts, o.id::text AS o_id, o.kind AS o_kind, left(o.text, 500) AS o_text, o.sent_at AS o_sent_at`;
+  left(m.text, 500) AS m_text, m.sender_name AS m_sender_name, m.ts AS m_ts, o.id::text AS o_id, o.kind AS o_kind, left(o.text, 500) AS o_text, o.sent_at AS o_sent_at,
+  CASE WHEN jsonb_typeof(a.params->'msg_ids') = 'array' THEN ARRAY(SELECT x.msg_id FROM messages x WHERE x.thread_id = a.thread_id AND x.recalled_at IS NULL
+    AND x.msg_id = ANY(ARRAY(SELECT jsonb_array_elements_text(a.params->'msg_ids')))) END AS live_ids`;
 // Tin và nháp phải nằm trong chính cuộc chat của thao tác: phạm vi key đã xét theo a.thread_id.
 const FROM = `zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id
   LEFT JOIN messages m ON m.msg_id = coalesce(a.params->>'msg_id', a.params->>'poll_msg_id') AND m.thread_id = a.thread_id
@@ -78,12 +80,12 @@ const FROM = `zalo_actions a LEFT JOIN threads t ON t.id = a.thread_id
 
 type Row = Record<string, unknown> & {
   stored_target: Record<string, unknown> | null; m_id: string | null; m_type: string | null; m_attachment: unknown; m_recalled_at: unknown; m_text: string | null;
-  m_sender_name: string | null; m_ts: unknown; o_id: string | null; o_kind: string | null; o_text: string | null; o_sent_at: unknown;
+  m_sender_name: string | null; m_ts: unknown; o_id: string | null; o_kind: string | null; o_text: string | null; o_sent_at: unknown; live_ids: string[] | null;
 };
 
 /** Thêm `target`: thứ thao tác sẽ đụng tới, do gateway tự tra (không phải lời app khai), để người bấm biết mình duyệt gì. */
 function present(row: Row, key: ApiKey): Record<string, unknown> {
-  const { stored_target: stored, m_id, m_type, m_attachment, m_recalled_at, m_text, m_sender_name, m_ts, o_id, o_kind, o_text, o_sent_at, ...item } = row;
+  const { stored_target: stored, m_id, m_type, m_attachment, m_recalled_at, m_text, m_sender_name, m_ts, o_id, o_kind, o_text, o_sent_at, live_ids, ...item } = row;
   let target: Record<string, unknown> | null = stored;
   if (m_id !== null) {
     const recalled = m_recalled_at !== null;
@@ -94,8 +96,12 @@ function present(row: Row, key: ApiKey): Record<string, unknown> {
   } else if (o_id !== null) {
     target = { kind: "draft", draft_kind: o_kind, text: o_text, sent_at: o_sent_at };
   }
-  // Tin không còn trong DB: không đưa ra bản chữ lưu kèm nháp.
+  // Tin đã thu hồi hay không còn trong DB: không đưa ra bản chữ lưu kèm nháp. `own_message`: dạng cũ của ngày 28/12/2026.
   if (target?.kind === "own_message") target = { ...target, text: null };
+  if (target?.kind === "messages" && Array.isArray(target.items)) {
+    const live = new Set(live_ids ?? []);
+    target = { ...target, items: target.items.map((message: { msg_id: string }) => live.has(message.msg_id) ? { ...message, recalled: false } : { ...message, text: null, recalled: true }) };
+  }
   // Nháp nhóm do key khác tạo có thể mang tên chat riêng: key hẹp chỉ thấy mã người.
   if (target?.kind === "group" && !key.scope.all && item.created_by !== key.name) {
     const result = item.result as Record<string, unknown> | null;
@@ -224,7 +230,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
         if (!ownId) throw new ApiError(503, "zalo_unavailable", "Zalo session is not ready");
         try {
           const read = (call: ZaloReadCall) => reads(key, call, { fresh: true });
-          target = (await planChecked(action, p, chat, { read, peopleOf: service.peopleOf(key.scope.all), messageOf: service.messageOf, ownId })).target;
+          target = (await planChecked(action, p, chat, { read, peopleOf: service.peopleOf(key.scope.all), messageOf: service.messageOf, messagesOf: service.messagesOf, ownId })).target;
         } catch (error) {
           if (error instanceof PlanError) throw new ApiError(error.code === "invalid_params" ? 400 : 409, error.code, error.message);
           throw error;

@@ -14,7 +14,8 @@ import type { LastMessage, MessageOf } from "./account.js";
 import { isCheckedAction, planChecked, writeKeyOf } from "./checked.js";
 import type { FriendTarget } from "./friends.js";
 import { isGroupAction, type GroupTarget } from "./groups.js";
-import { PlanError, type CheckError, type PeopleOf } from "./plan.js";
+import type { MessagesOf, StoredMessage } from "./messages.js";
+import { callsOf, PlanError, type CallOutcome, type CheckError, type PeopleOf } from "./plan.js";
 import { isHeavy } from "./heavy.js";
 import { parseLabels, sameLabels, type LabelSet } from "./labels.js";
 import { lookUpTarget, needsLookup, sameTarget, type LookupResult, type StoredTarget, type ZaloLookup } from "./lookup.js";
@@ -160,7 +161,8 @@ export class ActionService {
   private readonly heavyWrites = new Map<string, Set<Promise<unknown>>>();
 
   constructor(private readonly database: Pool, private readonly client: () => ZaloClient | null, private readonly environment: NodeJS.ProcessEnv = process.env,
-    private readonly timeoutMs: number = ACTION_LIMITS.timeoutMs, private readonly recheckMs = 5_000) {}
+    private readonly timeoutMs: number = ACTION_LIMITS.timeoutMs, private readonly recheckMs = 5_000,
+    private readonly batchPauseMs = 400) {}
 
   async create(threadId: string | null, action: ActionName, params: Record<string, unknown>, createdBy: string, target: StoredTarget | null = null): Promise<ActionItem> {
     const result = await this.database.query<ActionItem>(
@@ -220,9 +222,9 @@ export class ActionService {
         const shown = new Map(shownPeople(row.target).map((person) => [person.id, person.name]));
         const peopleOf: PeopleOf = async (uids) => new Map([...await this.peopleOf(false)(uids)].map(([id, name]) => [id, shown.get(id) ?? name]));
         const chat = row.thread_id && row.thread_type ? { id: row.thread_id, type: row.thread_type } : null;
-        const plan = await planChecked(row.action, row.params, chat, { read, peopleOf, messageOf: this.messageOf, ownId, stored: row.target, running: true, recheckMs: this.recheckMs });
+        const plan = await planChecked(row.action, row.params, chat, { read, peopleOf, messageOf: this.messageOf, messagesOf: this.messagesOf, ownId, stored: row.target, running: true, recheckMs: this.recheckMs });
         // `call` null: Zalo đã đúng như muốn, không ghi gì nên không cần so.
-        if (plan.call && !sameTarget(row.target, plan.target)) throw new ActionTargetError("The group, person, chat or profile changed on Zalo after this draft was made; create a new draft");
+        if (callsOf(plan).length > 0 && !sameTarget(row.target, plan.target)) throw new ActionTargetError("The group, person, chat or profile changed on Zalo after this draft was made; create a new draft");
         return { target: plan.target, checked: plan };
       } catch (error) {
         if (error instanceof PlanError) throw new ActionTargetError(error.message);
@@ -254,7 +256,7 @@ export class ActionService {
     if (!ownId) throw new ActionUnavailableError();
     try {
       const chat = row.thread_id && row.thread_type ? { id: row.thread_id, type: row.thread_type } : null;
-      const { target } = await planChecked(row.action, row.params, chat, { read, peopleOf: this.peopleOf(chatNames && row.creator_all), messageOf: this.messageOf, ownId });
+      const { target } = await planChecked(row.action, row.params, chat, { read, peopleOf: this.peopleOf(chatNames && row.creator_all), messageOf: this.messageOf, messagesOf: this.messagesOf, ownId });
       await this.database.query("UPDATE zalo_actions SET target = $2 WHERE id = $1 AND status = 'draft'", [id, JSON.stringify(target)]);
     } catch (error) {
       if (error instanceof PlanError) throw new ActionTargetError(error.message);
@@ -349,9 +351,12 @@ export class ActionService {
     });
 
     const results: unknown[] = [];
+    const batch = looked?.checked?.batch !== undefined;
+    const outcomes: CallOutcome[] = [];
     try {
-      // Thu hồi một nháp có nhiều tin: từng tin một, dừng ở lỗi đầu tiên.
-      for (const call of calls) {
+      // Thu hồi một nháp có nhiều tin: từng tin một, dừng ở lỗi đầu tiên. `batch` thì chỉ dừng khi không chắc Zalo còn trả lời.
+      for (const [index, call] of calls.entries()) {
+        if (batch && index > 0) await new Promise((resolve) => setTimeout(resolve, this.batchPauseMs));
         let timer: NodeJS.Timeout | undefined;
         try {
           const acting = client.act(call);
@@ -369,11 +374,19 @@ export class ActionService {
             const write: Promise<unknown> = acting.then(() => undefined, () => undefined).then(() => { writes.delete(write); if (writes.size === 0) this.heavyWrites.delete(writeKey); });
             this.heavyWrites.set(writeKey, writes.add(write));
           }
-          results.push(await Promise.race([
+          const response = await Promise.race([
             acting,
             new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("zalo_action_timeout")), this.timeoutMs); }),
-          ]));
+          ]);
+          results.push(response);
+          outcomes.push({ kind: "answered", response });
         } catch (error) {
+          if (batch) {
+            const code = actionErrorCode(error);
+            outcomes.push(code.startsWith("zalo_") ? { kind: "refused", code } : { kind: "unknown" });
+            if (code === "timeout_unknown" || code === "network") break;
+            continue;
+          }
           // zca-js đọc phần trả lời SAU khi Zalo đã nhận: lỗi không có mã Zalo thì chưa chắc là bị từ chối. Đọc lại bên dưới mới biết.
           // Mã 222: người kia đã mời trước nên Zalo có thể coi lời mời này là đồng ý (ghi chú của zca-js). Không phải bị từ chối.
           const alreadyAsked = call.name === "sendFriendRequest" && actionErrorCode(error) === "zalo_222";
@@ -399,8 +412,8 @@ export class ActionService {
         const [response] = results;
         const accepted = results.length > 0;
         results.length = 0;
-        if (looked.checked.call) {
-          const { error, result } = await looked.checked.check(response, accepted);
+        if (calls.length > 0) {
+          const { error, result } = await looked.checked.check(batch ? outcomes : response, accepted);
           results.push(result);
           if (error) throw new ReadBackError(error);
         } else results.push({ changed: false });
@@ -458,13 +471,16 @@ export class ActionService {
     return new Map(found.rows.map((row) => [row.id, row.name]));
   };
 
-  /** Tin để xoá cuộc chat tới đó hay để thu hồi: tin cuối có đủ mã, hoặc đúng một tin. */
+  /** Tin để xoá cuộc chat tới đó: tin cuối có đủ mã, hoặc đúng tin đã được đồng ý. */
   readonly messageOf: MessageOf = async (threadId, msgId) => {
     const found = await this.database.query<LastMessage>(
-      `SELECT msg_id, cli_msg_id, sender_uid, ts, msg_type AS type, text, recalled_at FROM messages WHERE thread_id = $1 AND ($2::text IS NULL OR msg_id = $2) AND cli_msg_id IS NOT NULL AND sender_uid IS NOT NULL
+      `SELECT msg_id, cli_msg_id, sender_uid, ts FROM messages WHERE thread_id = $1 AND ($2::text IS NULL OR msg_id = $2) AND cli_msg_id IS NOT NULL AND sender_uid IS NOT NULL
        ORDER BY ts DESC, id DESC LIMIT 1`, [threadId, msgId]);
     return found.rows[0] ?? null;
   };
+
+  readonly messagesOf: MessagesOf = async (threadId, msgIds) => (await this.database.query<StoredMessage>(
+    "SELECT msg_id, cli_msg_id, sender_uid, sender_name, ts, msg_type AS type, text, recalled_at FROM messages WHERE thread_id = $1 AND msg_id = ANY($2::text[])", [threadId, msgIds])).rows;
 
   /** Dựng lệnh Zalo từ tham số đã kiểm; thứ nó trỏ tới đọc lại trong khoá. Hình dạng sai (sửa ngoài API) thì không chạy. */
   private async calls(db: PoolClient, action: ActionName, p: Record<string, unknown>, target: Target | null, looked: LookupResult | null): Promise<ZaloActionCall[]> {
@@ -518,7 +534,7 @@ export class ActionService {
 
     if (isCheckedAction(action)) {
       if (!looked?.checked) throw new ActionTargetError("The target was not read");
-      return looked.checked.call ? [looked.checked.call] : [];
+      return callsOf(looked.checked);
     }
     switch (action) {
       case "poll.create": {
@@ -547,11 +563,6 @@ export class ActionService {
         const row = await message(str("msg_id"));
         if (!row.cli_msg_id) throw new ActionTargetError("This message cannot take a reaction");
         return [{ name: "addReaction", ...chat(), icon, msgId: row.msg_id, cliMsgId: row.cli_msg_id }];
-      }
-      case "message.delete_for_me": {
-        const row = await message(str("msg_id"));
-        if (!row.cli_msg_id || !row.sender_uid) throw new ActionTargetError("This message cannot be deleted");
-        return [{ name: "deleteMessageForMe", ...chat(), msgId: row.msg_id, cliMsgId: row.cli_msg_id, uidFrom: row.sender_uid }];
       }
       case "message.undo": {
         // Chỉ tin do gateway gửi: nháp outbox đã `sent` trong chính cuộc chat này, mã tin Zalo đã lưu.

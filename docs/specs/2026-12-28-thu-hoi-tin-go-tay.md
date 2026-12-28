@@ -1,6 +1,6 @@
 # SPEC: thu hồi tin chủ tài khoản tự gõ
 
-- **Ngày:** 28/12/2026 · Trạng thái: chủ tài khoản đã yêu cầu làm.
+- **Ngày:** 28/12/2026 · Trạng thái: đã chạy. Phần một tin (`msg_id`) thay bởi `2026-12-28-thu-hoi-xoa-nhieu-tin.md`.
 - **Rủi ro:** 🔴. Mở thêm một lệnh ghi trên Zalo thật, không lùi lại được. Không đổi schema.
 
 ## Vì sao
