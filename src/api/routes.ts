@@ -17,6 +17,10 @@ import { checkWebhookUrl, WebhookUrlError, type Resolver } from "./ssrf.js";
 import { createWebhookSecret, type ThreadFilter } from "./webhooks.js";
 
 declare module "fastify" {
+  interface FastifyContextConfig {
+    /** Route không cần key vì tự kiểm chữ ký. */
+    signed?: boolean;
+  }
   interface FastifyRequest {
     apiKey: ApiKey | null;
     rowsReturned: number | null;
@@ -127,6 +131,8 @@ function peopleQuery(key: ApiKey, params: unknown[]): string {
 export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => null, publishEvent = () => undefined, now = Date.now, fetchMedia = fetch, maxDownloadBytes, outboxFilesDir, zaloReader = () => null, confirm = CONFIRM_OFF, confirmFetch }: RouteDependencies): FastifyPluginAsync => async (v1) => {
   // Hook gắn vào route của plugin, không so chuỗi URL: /%761/… vẫn khớp route /v1.
   v1.addHook("onRequest", async (request) => {
+    // Đường duy nhất không cần key: tự kiểm chữ ký (POST /v1/confirmations/answer).
+    if (request.routeOptions.config.signed === true) return;
     request.apiKey = await authenticate(pool, request.headers.authorization);
     keyOf(request);
   });

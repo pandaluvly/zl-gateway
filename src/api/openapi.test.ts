@@ -165,20 +165,24 @@ describe("openapi.yaml", () => {
       if (node.items) out.items = shape(node.items as Json);
       return out;
     };
-    for (const key of ["POST /v1/tasks", "PATCH /v1/tasks/{id}", "POST /v1/outbox", "PATCH /v1/outbox/{id}", "POST /v1/outbox/{id}/send", "POST /v1/outbox/{id}/files", "POST /v1/events", "POST /v1/confirmations"]) {
+    for (const key of ["POST /v1/tasks", "PATCH /v1/tasks/{id}", "POST /v1/outbox", "PATCH /v1/outbox/{id}", "POST /v1/outbox/{id}/send", "POST /v1/outbox/{id}/files", "POST /v1/events", "POST /v1/confirmations", "POST /v1/confirmations/answer"]) {
       const body = (routes().get(key)?.schema as { body: Json }).body;
       const declared = spec().get(key)?.requestBody?.content["application/json"]?.schema as Json;
       expect(shape(declared), key).toEqual(shape(body));
     }
   });
 
-  it("requires a key on every /v1 route and none on /healthz, as the code does", async () => {
+  it("requires a key on every /v1 route except the signed one, and none on /healthz, as the code does", async () => {
     const server = await build();
     for (const [key, operation] of spec()) {
       const [method = "", path = ""] = key.split(" ");
       const url = path.replace(/\{\w+\}/g, "1");
       const response = await server.inject({ method: method as "GET", url });
-      if (path.startsWith("/v1/")) {
+      if (key === "POST /v1/confirmations/answer") {
+        // Đường duy nhất trong /v1 không cần key: câu trả lời có chữ ký riêng (src/api/confirmWebhook.test.ts).
+        expect(operation.security, key).toEqual([]);
+        expect(response.statusCode, key).toBe(400);
+      } else if (path.startsWith("/v1/")) {
         expect(operation.security, key).toBeUndefined();
         expect(response.statusCode, key).toBe(401);
         expect(response.json(), key).toEqual({ error: { code: "unauthorized", message: "Missing or invalid API key" } });
