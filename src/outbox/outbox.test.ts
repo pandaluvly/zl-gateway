@@ -184,6 +184,34 @@ describe.skipIf(!testDatabaseUrl)("outbox records", () => {
     expect(client.sent).toHaveLength(2);
   });
 
+  it("uses SEND_MAX_PER_DAY for the 24 hour cap and keeps the 10 minute cap", async () => {
+    const raised = new OutboxService(database.pool, () => client, { SEND_MODE: "approve", SEND_MAX_PER_DAY: "90" });
+    const seed = (count: number, age: string) => database.pool.query(
+      `INSERT INTO outbox (thread_id,text,source,status,sent_at,approved_at)
+       SELECT 'g1','x','llm','sent', now() - $2::interval, now() - $2::interval FROM generate_series(1,$1)`,
+      [count, age],
+    );
+    await seed(89, "3 hours");
+    const last = await raised.createDraft("g1", "thứ 90", "llm", "bot");
+    await expect(service.send(last.id, "bot")).rejects.toMatchObject({ window: "24h" });
+    await raised.send(last.id, "bot");
+    const over = await raised.createDraft("g1", "thứ 91", "llm", "bot");
+    await expect(raised.send(over.id, "bot")).rejects.toMatchObject({ window: "24h" });
+
+    await database.pool.query("TRUNCATE outbox, outbox_files, api_events RESTART IDENTITY");
+    await seed(10, "1 minute");
+    const fast = await raised.createDraft("g1", "thứ 11", "llm", "bot");
+    await expect(raised.send(fast.id, "bot")).rejects.toMatchObject({ window: "10m" });
+    expect(client.sent).toHaveLength(1);
+
+    const faster = new OutboxService(database.pool, () => client, { SEND_MODE: "approve", SEND_MAX_PER_10_MIN: "30" });
+    await seed(19, "1 minute");
+    await faster.send(fast.id, "bot");
+    const tooFast = await faster.createDraft("g1", "thứ 31", "llm", "bot");
+    await expect(faster.send(tooFast.id, "bot")).rejects.toMatchObject({ window: "10m" });
+    expect(client.sent).toHaveLength(2);
+  });
+
   it("lets only one of two concurrent sends of the same draft reach Zalo", async () => {
     const draft = await service.createDraft("g1", "Một lần", "llm", "bot");
     const results = await Promise.allSettled([service.send(draft.id, "a"), service.send(draft.id, "b")]);
