@@ -15,7 +15,7 @@ Dữ liệu cần đọc nằm trong Zalo **cá nhân** của chủ hộp thư (
 6. **Mã gửi đã có, chạy chỉ khi `SEND_MODE=approve`** (bổ sung 17/12/2026, spec `docs/specs/2026-12-17-tra-loi-tin-doc-file-mo-rong-chat-rieng.md` §4.2):
    - API `/v1/outbox` (quyền `can_draft`, CLI `key:create --outbox`) tạo, sửa, bỏ nháp. `POST /v1/outbox/{id}/send` cần `{"confirm": true}`.
    - `SEND_MODE` đọc lúc bấm gửi; khác `approve` (kể cả `auto`, chưa có luồng tự gửi) ⇒ 409 `send_disabled`, nháp giữ nguyên, không gọi Zalo. Mặc định vẫn `off`.
-   - Chặn trước khi gửi: chỉ nháp `draft`; thread phải có tin của người khác trong 30 ngày (không nhắn lạnh); trần 10 tin/10 phút, 50 tin/24 giờ; listener phải đang kết nối (dùng lại phiên của listener, không đăng nhập mới).
+   - Chặn trước khi gửi: chỉ nháp `draft`; thread phải có tin của người khác trong 30 ngày (không nhắn lạnh); trần 10 tin/10 phút, 50 tin/24 giờ (từ 28/12/2026 đặt được bằng `SEND_MAX_PER_10_MIN`, tối đa 30, và `SEND_MAX_PER_DAY`, tối đa 100); listener phải đang kết nối (dùng lại phiên của listener, không đăng nhập mới).
    - Gọi Zalo đúng một lần, không tự thử lại. Lỗi ⇒ `failed` + mã ngắn. Log chỉ id, trạng thái, mã lỗi, không log chữ.
    - Đường gửi duy nhất: `src/outbox/index.ts` → `ZaloClient.sendMessage` → `this.api.sendMessage` trong `RealZaloClient.sendMessage` (`src/zalo/client.ts`, có kiểm `SEND_MODE` lần hai). `test/read-only-source.test.ts` chặn `.sendMessage(` ở mọi file khác.
    - **Đổi `SEND_MODE` sang `approve` là việc 🔴: chủ hộp thư duyệt từng lần, kèm restart gateway.** Đổi lại `off` để tắt ngay sau lần restart kế.
