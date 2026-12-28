@@ -1,5 +1,5 @@
 // Lấy bù tin lỡ trong lúc gateway không nghe (khởi động lại, rớt mạng) — spec 2026-12-29.
-// Hỏi qua chính websocket đang mở, mỗi loại chat một yêu cầu, như Zalo Web làm lúc mở lên; không gọi API theo từng nhóm.
+// Hỏi qua chính websocket đang mở, mỗi loại chat một yêu cầu, không gọi API theo từng nhóm.
 // Không log nội dung tin, không log message của lỗi.
 import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
@@ -7,16 +7,20 @@ import type { ZaloClient, ZaloThreadKind } from "../zalo/client.js";
 import { ThreadType, type Message, type Undo } from "../zalo/zcaTypes.js";
 import type { MessageStore } from "./store.js";
 
-/** Lùi thêm chừng này trước tin cuối đã lưu: tin tới muộn hay lệch giờ vẫn được xét. Trùng thì bỏ theo msg_id. */
+/** Lùi thêm chừng này trước mốc: tin tới muộn hay lệch giờ vẫn được xét. Trùng thì bỏ theo msg_id. */
 const MARGIN_MS = 2 * 60_000;
 /** Không lấy tin cũ hơn chừng này, dù gateway tắt lâu hơn. */
 const MAX_AGE_MS = 7 * 86_400_000;
 const ANSWER_TIMEOUT_MS = 15_000;
 const PAGE_GAP_MS = 1_000;
 const MAX_PAGES = 10;
+/** Chưa xong thì thử lại trong cùng kết nối; hết lượt thì chờ lần nối sau. */
+const RETRY_MS = [60_000, 300_000, 900_000] as const;
 
 export type MissedItem = { event: "message"; data: Message } | { event: "undo"; data: Undo };
-type Store = Pick<MessageStore, "lastMessageAt" | "unknownMessages" | "awaitsUndo">;
+type Store = Pick<MessageStore, "markMissed" | "clearMissed" | "unknownMessages" | "awaitsUndo">;
+/** `done`: không cần hỏi lại; `retry`: Zalo chưa trả đủ, giữ mốc. */
+type Collected = Readonly<{ messages: Message[]; done: boolean }>;
 
 const idOf = (message: Message): string => String(message.data?.msgId ?? "");
 const timeOf = (message: Message): number => Number(message.data?.ts);
@@ -28,31 +32,46 @@ const recalledId = (message: Message): string | null => {
 const iso = (ms: number): string | null => Number.isFinite(ms) ? new Date(ms).toISOString() : null;
 
 export class MissedMessages {
-  /** Tin cuối đã lưu trước khoảng lỡ. Giữ tới khi lấy bù xong: lần nối này hỏng thì lần nối sau lấy từ đúng chỗ đó. */
+  /** Mốc đang phải lấy bù, bản sao của accounts.missed_since. */
   private since: number | null = null;
-  /** Tăng mỗi lần nối lại: lượt lấy bù của kết nối cũ tự dừng. */
+  /** Lúc rớt kết nối, chưa kịp ghi vào database. */
+  private lostAt: number | null = null;
+  /** Tăng mỗi lần dừng: lượt lấy bù của kết nối cũ tự bỏ. */
   private generation = 0;
-  private waiting?: { kind: ZaloThreadKind; settle: (messages: Message[] | null) => void };
+  private running = false;
+  private retries = 0;
+  private retryTimer?: NodeJS.Timeout;
+  private waiting?: { kind: ZaloThreadKind; settle: (messages: unknown) => void };
   private wake?: () => void;
 
+  /** `save` phải ném khi database hỏng: lưu chưa được thì chưa xong. */
   constructor(private readonly client: Pick<ZaloClient, "requestOldMessages">, private readonly store: Store,
     private readonly save: (item: MissedItem) => Promise<void>, private readonly now = () => Date.now()) {}
 
-  /** Gọi TRƯỚC khi mở kết nối: tin mới lưu sau đó sẽ đẩy mốc "tin cuối" qua khỏi khoảng lỡ. Không ném. */
+  /** Kết nối vừa rớt. Mốc này dùng khi lúc nối lại không hỏi được database. */
+  lost(): void {
+    this.stop();
+    this.lostAt ??= this.now();
+  }
+
+  /** Gọi TRƯỚC khi mở kết nối: tin mới lưu sau đó sẽ đẩy "tin cuối" qua khỏi khoảng lỡ. Không ném. */
   async mark(): Promise<void> {
     this.stop();
+    this.retries = 0;
     try {
-      const last = await this.store.lastMessageAt();
-      // Chưa có tin nào: máy mới cài, không kéo lịch sử cũ về.
-      if (last !== null) this.since = Math.min(this.since ?? Infinity, last.getTime());
+      this.since = (await this.store.markMissed(this.lostAt === null ? null : new Date(this.lostAt)))?.getTime() ?? null;
+      this.lostAt = null;
     } catch (error) {
-      logger.warn("could not find the last saved message", { code: errorCode(error) ?? null });
+      if (this.lostAt !== null) this.since = Math.min(this.since ?? Infinity, this.lostAt);
+      logger.warn("could not record where missed messages start", { code: errorCode(error) ?? null });
     }
   }
 
-  /** Dừng lượt đang chạy (nối lại, tắt). Mốc vẫn giữ. */
+  /** Dừng lượt đang chạy (rớt, nối lại, tắt). Mốc vẫn giữ. */
   stop(): void {
     this.generation += 1;
+    this.running = false;
+    clearTimeout(this.retryTimer);
     this.waiting?.settle(null);
     this.wake?.();
   }
@@ -60,67 +79,81 @@ export class MissedMessages {
   /** Zalo trả lời một yêu cầu. Không ai chờ thì bỏ qua. */
   received(messages: unknown, type: unknown): void {
     const kind = type === ThreadType.Group ? "group" : "user";
-    if (this.waiting?.kind === kind) this.waiting.settle(Array.isArray(messages) ? messages as Message[] : []);
+    if (this.waiting?.kind === kind) this.waiting.settle(messages);
   }
 
-  /** Gọi khi kết nối đã có khoá giải mã. Không ném. */
+  /** Gọi khi kết nối đã có khoá giải mã. Đang chạy rồi thì thôi. Không ném. */
   async run(): Promise<void> {
-    if (this.since === null) return;
-    this.stop();
+    if (this.since === null || this.running) return;
+    clearTimeout(this.retryTimer);
+    this.running = true;
     const generation = this.generation;
-    const cutoff = Math.max(this.since - MARGIN_MS, this.now() - MAX_AGE_MS);
+    const oldest = this.now() - MAX_AGE_MS;
+    if (this.since < oldest) logger.warn("missed messages older than seven days are not recovered", { since: iso(this.since) });
+    const cutoff = Math.max(this.since - MARGIN_MS, oldest);
     let complete = true;
-    for (const kind of ["user", "group"] as const) {
-      try {
-        if (!await this.fill(kind, cutoff, generation)) complete = false;
-      } catch (error) {
-        complete = false;
-        logger.warn("could not recover missed messages", { type: kind, code: errorCode(error) ?? null });
+    try {
+      for (const kind of ["user", "group"] as const) {
+        const { messages, done } = await this.collect(kind, cutoff, generation);
+        if (generation !== this.generation) return;
+        const recovered = await this.saveUnknown(messages, kind, generation);
+        if (generation !== this.generation) return;
+        if (recovered > 0) logger.info("missed messages recovered", { type: kind, recovered });
+        complete &&= done;
       }
-      if (generation !== this.generation) return;
+      if (complete) {
+        await this.store.clearMissed();
+        if (generation === this.generation) { this.since = null; this.lostAt = null; }
+      }
+    } catch (error) {
+      complete = false;
+      logger.warn("could not recover missed messages", { code: errorCode(error) ?? null });
     }
-    if (complete) this.since = null;
+    if (generation !== this.generation) return;
+    this.running = false;
+    const wait = RETRY_MS[this.retries];
+    if (complete || wait === undefined) return;
+    this.retries += 1;
+    this.retryTimer = setTimeout(() => void this.run(), wait);
   }
 
-  /** Đi từ tin mới nhất lùi về mốc. False: chưa xong, lần nối sau làm lại. */
-  private async fill(kind: ZaloThreadKind, cutoff: number, generation: number): Promise<boolean> {
-    const seen = new Set<string>();
-    let cursor: string | null = null;
-    let recovered = 0;
+  /** Gom tin từ mới nhất lùi về mốc, chưa lưu gì: lưu dở từ đầu mới sẽ che mất phần cũ, và lệnh thu hồi phải xét sau tin gốc. */
+  private async collect(kind: ZaloThreadKind, cutoff: number, generation: number): Promise<Collected> {
+    const found = new Map<string, Message>();
     let newest = Number.NEGATIVE_INFINITY;
     let oldest = Number.POSITIVE_INFINITY;
-    for (let page = 1; ; page += 1) {
+    let cursor: string | null = null;
+    let page = 0;
+    // `newest`, `oldest` cho biết Zalo thật sự trả khoảng nào.
+    const finish = (end: "reached" | "no_answer" | "wrong_order" | "no_more" | "page_limit"): Collected => {
+      logger[end === "reached" ? "info" : "warn"]("missed messages checked", { type: kind, end, since: iso(cutoff), pages: page, received: found.size, newest: iso(newest), oldest: iso(oldest) });
+      const messages = [...found.values()].filter((message) => timeOf(message) >= cutoff).sort((left, right) => timeOf(left) - timeOf(right));
+      // no_more, page_limit: hỏi lại cũng chỉ được chừng đó. Đã cảnh báo trong log.
+      return { messages, done: end === "reached" || end === "no_more" || end === "page_limit" };
+    };
+    for (;;) {
+      page += 1;
       const answer = await this.ask(kind, cursor);
-      if (generation !== this.generation) return false;
-      if (answer === null) {
-        logger.warn("Zalo did not answer the missed message request", { type: kind, page, recovered });
-        return false;
+      if (generation !== this.generation) return { messages: [], done: false };
+      if (!Array.isArray(answer)) return finish("no_answer");
+      const fresh = (answer as Message[]).filter((message) => idOf(message) !== "" && Number.isFinite(timeOf(message)) && !found.has(idOf(message)));
+      // Trang đầu mà rỗng thì giống chưa trả lời hơn là không có tin nào.
+      if (fresh.length === 0) return finish(page === 1 ? "no_answer" : "no_more");
+      const previousOldest = oldest;
+      for (const message of fresh) {
+        found.set(idOf(message), message);
+        newest = Math.max(newest, timeOf(message));
+        if (timeOf(message) < oldest) { oldest = timeOf(message); cursor = idOf(message); }
       }
-      const fresh = answer.filter((message) => idOf(message) !== "" && Number.isFinite(timeOf(message)) && !seen.has(idOf(message)))
-        .sort((left, right) => timeOf(left) - timeOf(right));
-      for (const message of fresh) seen.add(idOf(message));
-      const first = fresh[0];
-      const last = fresh.at(-1);
-      if (first && last) {
-        oldest = Math.min(oldest, timeOf(first));
-        newest = Math.max(newest, timeOf(last));
-      }
-      recovered += await this.saveUnknown(fresh.filter((message) => timeOf(message) >= cutoff), kind, generation);
-      if (generation !== this.generation) return false;
-
-      const reached = first === undefined || timeOf(first) < cutoff;
-      if (reached || page >= MAX_PAGES) {
-        // `newest`, `oldest` cho biết Zalo thật sự trả khoảng nào; `reached: false` là còn tin cũ hơn chưa lấy.
-        logger[reached ? "info" : "warn"]("missed messages checked", { type: kind, since: iso(cutoff), pages: page, received: seen.size, recovered, newest: iso(newest), oldest: iso(oldest), reached });
-        return true;
-      }
-      cursor = idOf(first);
+      if (oldest < cutoff) return finish("reached");
+      if (oldest >= previousOldest) return finish("wrong_order");
+      if (page >= MAX_PAGES) return finish("page_limit");
       await this.pause();
-      if (generation !== this.generation) return false;
+      if (generation !== this.generation) return { messages: [], done: false };
     }
   }
 
-  /** Lưu theo đúng thứ tự gửi, chỉ thứ chưa có. Trả số tin (và lần thu hồi) vừa thêm. */
+  /** Lưu theo thứ tự gửi, chỉ thứ chưa có. Trả số tin (và lần thu hồi) vừa thêm. */
   private async saveUnknown(messages: Message[], kind: ZaloThreadKind, generation: number): Promise<number> {
     if (messages.length === 0) return 0;
     const unknown = await this.store.unknownMessages(messages.map(idOf));
@@ -141,9 +174,9 @@ export class MissedMessages {
     return saved;
   }
 
-  private ask(kind: ZaloThreadKind, cursor: string | null): Promise<Message[] | null> {
+  private ask(kind: ZaloThreadKind, cursor: string | null): Promise<unknown> {
     return new Promise((resolve) => {
-      const settle = (messages: Message[] | null): void => {
+      const settle = (messages: unknown): void => {
         clearTimeout(timer);
         this.waiting = undefined;
         resolve(messages);

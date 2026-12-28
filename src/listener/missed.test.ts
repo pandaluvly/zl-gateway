@@ -4,7 +4,7 @@ import { createTestDatabase } from "../test/database.js";
 import { messageFixture, userMessageFixture } from "../test/zcaFixtures.js";
 import { FakeZaloClient } from "../zalo/client.js";
 import { ZaloRateLimit } from "../zalo/rateLimit.js";
-import { ThreadType, type Message } from "../zalo/zcaTypes.js";
+import { ThreadType } from "../zalo/zcaTypes.js";
 import { MissedMessages, type MissedItem } from "./missed.js";
 import { MessageStore } from "./store.js";
 import { ListenerSupervisor } from "./supervisor.js";
@@ -21,7 +21,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function setup(options: { last?: Date | null; known?: string[] } = {}) {
+function setup(options: { last?: number | null; known?: string[] } = {}) {
   vi.useFakeTimers({ now: NOW });
   const info = vi.spyOn(logger, "info").mockImplementation(() => undefined);
   const warn = vi.spyOn(logger, "warn").mockImplementation(() => undefined);
@@ -29,9 +29,14 @@ function setup(options: { last?: Date | null; known?: string[] } = {}) {
   const known = new Set(options.known ?? []);
   const recalled = new Set<string>();
   const saved: string[] = [];
-  const state = { last: options.last === undefined ? new Date(NOW - 10 * MINUTE) : options.last };
+  const state = { mark: null as Date | null, last: options.last === undefined ? 10 : options.last };
   const store = {
-    lastMessageAt: vi.fn(async () => state.last),
+    markMissed: vi.fn(async (lostAt: Date | null) => {
+      if (state.last === null) return null;
+      const times = [NOW - state.last * MINUTE, state.mark?.getTime(), lostAt?.getTime()].filter((value) => value !== undefined);
+      return state.mark = new Date(Math.min(...times));
+    }),
+    clearMissed: vi.fn(async () => { state.mark = null; }),
     unknownMessages: vi.fn(async (ids: readonly string[]) => new Set(ids.filter((id) => !known.has(id)))),
     awaitsUndo: vi.fn(async (id: string) => known.has(id) && !recalled.has(id)),
   };
@@ -39,151 +44,177 @@ function setup(options: { last?: Date | null; known?: string[] } = {}) {
     if (item.event === "message") { known.add(item.data.data.msgId); saved.push(item.data.data.msgId); }
     else { recalled.add(String(item.data.data.content.globalMsgId)); saved.push(`undo:${item.data.data.content.globalMsgId}`); }
   });
-  const missed = new MissedMessages(client, store, save);
+  const make = () => new MissedMessages(client, store, save);
+  const missed = make();
   const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
-  const answer = async (type: ThreadType, messages: Message[]) => { missed.received(messages, type); await tick(); };
-  return { client, store, save, saved, missed, info, warn, state, tick, answer };
+  const answer = async (type: ThreadType, messages: unknown, to = missed) => { to.received(messages, type); await tick(); };
+  const begin = async (to = missed) => { await to.mark(); void to.run(); await tick(); };
+  const ends = () => [...info.mock.calls, ...warn.mock.calls].filter(([msg]) => msg === "missed messages checked").map(([, data]) => `${String(data?.type)}:${String(data?.end)}`);
+  return { client, store, save, saved, missed, make, info, warn, state, tick, answer, begin, ends };
 }
+const USER = ThreadType.User;
+const GROUP = ThreadType.Group;
 
 describe("MissedMessages", () => {
   it("asks once per chat type and saves only what is missing, oldest first", async () => {
     const context = setup({ known: ["g-known"] });
-    await context.missed.mark();
-    void context.missed.run();
-    await context.tick();
+    await context.begin();
     expect(context.client.oldRequests).toEqual([{ kind: "user", before: null }]);
-    await context.answer(ThreadType.User, [user("u-new", 5), user("u-old", 60)]);
-    expect(context.client.oldRequests.at(-1)).toEqual({ kind: "group", before: null });
-    await context.answer(ThreadType.Group, [group("g-2", 3), group("g-1", 4), group("g-known", 6), group("g-old", 90)]);
-    expect(context.saved).toEqual(["u-new", "g-1", "g-2"]);
-    expect(context.info).toHaveBeenCalledWith("missed messages checked", expect.objectContaining({ type: "group", received: 4, recovered: 2, reached: true }));
-    // Xong rồi: khoá giải mã đổi giữa chừng thì không hỏi lại.
+    // Khoá giải mã gửi lại giữa lượt: không chạy chồng.
     await context.missed.run();
+    await context.answer(USER, [user("u-new", 5), user("u-old", 60)]);
+    expect(context.client.oldRequests).toEqual([{ kind: "user", before: null }, { kind: "group", before: null }]);
+    await context.answer(GROUP, [group("g-2", 3), group("g-1", 4), group("g-known", 6), group("g-old", 90)]);
+    expect(context.saved).toEqual(["u-new", "g-1", "g-2"]);
+    expect(context.ends()).toEqual(["user:reached", "group:reached"]);
+    expect(context.state.mark).toBeNull();
+    await context.missed.run();
+    await context.tick(3_600_000);
     expect(context.client.oldRequests).toHaveLength(2);
   });
 
   it("asks for nothing on a new install", async () => {
     const context = setup({ last: null });
-    await context.missed.mark();
-    await context.missed.run();
+    await context.begin();
     expect(context.client.oldRequests).toEqual([]);
   });
 
-  it("pages back until it reaches the last saved message, and stops when a page brings nothing new", async () => {
-    const context = setup({ last: new Date(NOW - 30 * MINUTE) });
-    await context.missed.mark();
-    void context.missed.run();
-    await context.tick();
-    await context.answer(ThreadType.User, []);
-    await context.answer(ThreadType.Group, [group("g-5", 5), group("g-4", 10)]);
-    expect(context.client.oldRequests).toHaveLength(2);
+  it("collects every page before saving, so a restart half way loses nothing and a recall finds its message", async () => {
+    const context = setup({ last: 30 });
+    await context.begin();
+    await context.answer(USER, [user("u-old", 60)]);
+    await context.answer(GROUP, [undoOf("x1", "g-3", 4), group("g-5", 5), group("g-4", 10)]);
+    expect(context.saved).toEqual([]);
     await context.tick(1_000);
     expect(context.client.oldRequests.at(-1)).toEqual({ kind: "group", before: "g-4" });
-    await context.answer(ThreadType.Group, [group("g-4", 10), group("g-3", 20)]);
+
+    // Tiến trình mới: tin mới đã lưu, nhưng mốc trong database vẫn là mốc cũ.
+    context.missed.stop();
+    context.state.last = 0;
+    const next = context.make();
+    await context.begin(next);
+    await context.answer(USER, [user("u-old", 60)], next);
+    await context.answer(GROUP, [undoOf("x1", "g-3", 4), group("g-5", 5), group("g-4", 10)], next);
     await context.tick(1_000);
-    expect(context.client.oldRequests.at(-1)).toEqual({ kind: "group", before: "g-3" });
-    await context.answer(ThreadType.Group, [group("g-3", 20)]);
-    await context.tick(60_000);
-    expect(context.client.oldRequests).toHaveLength(4);
-    expect(context.saved).toEqual(["g-4", "g-5", "g-3"]);
+    await context.answer(GROUP, [group("g-4", 10), group("g-3", 20), group("g-old", 90)], next);
+    expect(context.saved).toEqual(["g-3", "g-4", "g-5", "undo:g-3"]);
+    expect(context.state.mark).toBeNull();
   });
 
-  it("gives up after ten pages and says so", async () => {
-    const context = setup({ last: new Date(NOW - 600 * MINUTE) });
-    await context.missed.mark();
-    void context.missed.run();
-    await context.tick();
-    await context.answer(ThreadType.User, []);
+  it("says so when Zalo has nothing older, or after ten pages, and keeps what it got", async () => {
+    const context = setup({ last: 600 });
+    await context.begin();
+    await context.answer(USER, [user("u-1", 5)]);
+    await context.tick(1_000);
+    await context.answer(USER, [user("u-1", 5)]);
     for (let page = 1; page <= 12; page += 1) {
-      await context.answer(ThreadType.Group, [group(`g-${page}`, page)]);
+      await context.answer(GROUP, [group(`g-${page}`, page)]);
       await context.tick(1_000);
     }
-    expect(context.client.oldRequests.filter(({ kind }) => kind === "group")).toHaveLength(10);
-    expect(context.warn).toHaveBeenCalledWith("missed messages checked", expect.objectContaining({ pages: 10, reached: false }));
+    expect(context.ends()).toEqual(["user:no_more", "group:page_limit"]);
+    expect(context.saved).toHaveLength(11);
+    expect(context.state.mark).toBeNull();
   });
 
-  it("keeps the old mark when Zalo does not answer, even though newer messages were saved since", async () => {
+  it("keeps the mark when pages come in the wrong order, or the answer is empty or malformed", async () => {
+    for (const reply of [[], null, {}, [{ type: 0, threadId: "u1" }, user("", 1), { ...user("u-bad", 1), data: { msgId: "u-bad", ts: "abc" } }]]) {
+      const context = setup();
+      await context.begin();
+      await context.answer(USER, reply);
+      await context.answer(GROUP, [group("g-new", 5)]);
+      await context.tick(1_000);
+      await context.answer(GROUP, [group("g-newer", 1)]);
+      expect(context.ends()).toEqual(["user:no_answer", "group:wrong_order"]);
+      expect(context.saved).toEqual(["g-new", "g-newer"]);
+      expect(context.state.mark).toEqual(new Date(NOW - 10 * MINUTE));
+      context.missed.stop();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("tries again three times on the same connection when Zalo does not answer, then waits for the next one", async () => {
     const context = setup();
-    await context.missed.mark();
-    const run = context.missed.run();
-    await context.tick(15_000);
-    await context.tick(15_000);
-    await run;
-    expect(context.warn).toHaveBeenCalledWith("Zalo did not answer the missed message request", expect.objectContaining({ type: "user" }));
-    expect(context.saved).toEqual([]);
+    await context.begin();
+    await context.tick(3_600_000);
+    expect(context.client.oldRequests).toHaveLength(8);
+    expect(context.state.mark).not.toBeNull();
 
-    context.state.last = new Date(NOW);
-    await context.missed.mark();
-    void context.missed.run();
-    await context.tick();
-    await context.answer(ThreadType.User, [user("u-gap", 9), user("u-old", 60)]);
+    context.state.last = 0;
+    await context.begin();
+    await context.answer(USER, [user("u-gap", 9), user("u-old", 200)]);
+    await context.answer(GROUP, [group("g-old", 200)]);
     expect(context.saved).toEqual(["u-gap"]);
+    expect(context.state.mark).toBeNull();
   });
 
-  it("never goes back more than seven days", async () => {
-    const context = setup({ last: new Date(NOW - 30 * 1440 * MINUTE) });
-    await context.missed.mark();
-    void context.missed.run();
-    await context.tick();
-    await context.answer(ThreadType.User, [user("u-6d", 6 * 1440), user("u-8d", 8 * 1440)]);
+  it("does not call it done when saving fails", async () => {
+    const context = setup();
+    context.save.mockRejectedValueOnce(Object.assign(new Error("secret text"), { code: "ECONNRESET" }));
+    await context.begin();
+    await context.answer(USER, [user("u-1", 1), user("u-old", 60)]);
+    expect(context.saved).toEqual([]);
+    expect(context.store.clearMissed).not.toHaveBeenCalled();
+    await context.tick(60_000);
+    await context.answer(USER, [user("u-1", 1), user("u-old", 60)]);
+    await context.answer(GROUP, [group("g-old", 60)]);
+    expect(context.saved).toEqual(["u-1"]);
+    expect(context.state.mark).toBeNull();
+    expect(JSON.stringify(context.warn.mock.calls)).not.toContain("secret text");
+  });
+
+  it("starts from the moment the connection was lost when the database cannot be asked", async () => {
+    const context = setup();
+    context.missed.lost();
+    await context.tick(5 * MINUTE);
+    context.store.markMissed.mockRejectedValueOnce(Object.assign(new Error("down"), { code: "ECONNRESET" }));
+    await context.begin();
+    context.missed.stop();
+    // Database hồi, đệm đã xả nên tin cuối đã là "bây giờ".
+    context.state.last = -5;
+    await context.begin();
+    expect(context.store.markMissed).toHaveBeenLastCalledWith(new Date(NOW));
+    expect(context.state.mark).toEqual(new Date(NOW));
+  });
+
+  it("never goes back more than seven days, and says what it leaves out", async () => {
+    const context = setup({ last: 30 * 1440 });
+    await context.begin();
+    await context.answer(USER, [user("u-6d", 6 * 1440), user("u-8d", 8 * 1440)]);
     expect(context.saved).toEqual(["u-6d"]);
+    expect(context.warn).toHaveBeenCalledWith("missed messages older than seven days are not recovered", expect.anything());
   });
 
   it("drops the run of the previous connection, and ignores answers nobody waits for", async () => {
     const context = setup();
-    context.missed.received([user("u-stray", 1)], ThreadType.User);
-    await context.missed.mark();
-    const first = context.missed.run();
-    await context.tick();
-    await context.missed.mark();
-    await first;
-    void context.missed.run();
-    await context.tick();
-    // Trả lời của loại khác không được tính là trả lời của lượt đang chờ.
-    await context.answer(ThreadType.Group, [group("g-early", 1)]);
+    context.missed.received([user("u-stray", 1)], USER);
+    await context.begin();
+    context.missed.lost();
+    await context.answer(USER, [user("u-late", 1), user("u-old", 60)]);
     expect(context.saved).toEqual([]);
-    await context.answer(ThreadType.User, [user("u-1", 1), user("u-old", 60)]);
+    await context.begin();
+    await context.answer(GROUP, [group("g-early", 1)]);
+    expect(context.saved).toEqual([]);
+    await context.answer(USER, [user("u-1", 1), user("u-old", 60)]);
     expect(context.saved).toEqual(["u-1"]);
   });
 
   it("marks a recalled message once, and does not store the recall as a message", async () => {
     const context = setup({ known: ["g-known"] });
     for (let round = 0; round < 2; round += 1) {
-      await context.missed.mark();
-      void context.missed.run();
-      await context.tick();
-      await context.answer(ThreadType.User, []);
-      await context.answer(ThreadType.Group, [undoOf("x1", "g-known", 2), undoOf("x2", "g-never-seen", 2), undoOf("x3", "g-new", 1), group("g-new", 3), group("g-old", 60)]);
+      await context.begin();
+      await context.answer(USER, [user("u-old", 60)]);
+      await context.answer(GROUP, [undoOf("x1", "g-known", 2), undoOf("x2", "g-never-seen", 2), undoOf("x3", "g-new", 1), group("g-new", 3), group("g-old", 60)]);
     }
     expect(context.saved).toEqual(["g-new", "undo:g-known", "undo:g-new"]);
   });
 
-  it("survives a failing database, a failing request and malformed answers", async () => {
+  it("survives a socket that is already gone", async () => {
     const context = setup();
-    context.store.lastMessageAt.mockRejectedValueOnce(Object.assign(new Error("secret text"), { code: "ECONNRESET" }));
-    await context.missed.mark();
-    await context.missed.run();
-    expect(context.client.oldRequests).toEqual([]);
-
-    await context.missed.mark();
-    context.store.unknownMessages.mockRejectedValueOnce(Object.assign(new Error("secret text"), { code: "ECONNRESET" }));
-    const run = context.missed.run();
-    await context.tick();
-    await context.answer(ThreadType.User, [user("u-1", 1), user("u-old", 60)]);
-    missingFields(context);
-    await context.tick();
-    await run;
-    expect(JSON.stringify(context.warn.mock.calls)).not.toContain("secret text");
-    expect(context.saved).toEqual([]);
-
     vi.spyOn(context.client, "requestOldMessages").mockImplementation(() => { throw new Error("no socket"); });
-    await context.missed.mark();
-    await context.missed.run();
-    expect(context.saved).toEqual([]);
+    await context.begin();
+    expect(context.ends()).toEqual(["user:no_answer", "group:no_answer"]);
+    context.missed.stop();
   });
-
-  const missingFields = (context: ReturnType<typeof setup>) =>
-    context.missed.received([{ type: 1, threadId: "g1" }, group("", 1), { ...group("g-bad", 1), data: { msgId: "g-bad", ts: "abc" } }], ThreadType.Group);
 });
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
@@ -203,9 +234,8 @@ describe.skipIf(!testDatabaseUrl)("recovering missed messages into the database"
     const client = new FakeZaloClient();
     const published = vi.fn();
     const store = new MessageStore(database.pool, 1, new ZaloRateLimit(client), undefined, published);
-    expect(await store.lastMessageAt()).toBeNull();
+    expect(await store.markMissed(new Date())).toBeNull();
     await store.saveMessage(real("m1", 10));
-    expect((await store.lastMessageAt())?.getTime()).toBeLessThan(Date.now() - 9 * MINUTE);
     published.mockClear();
 
     const missedPage = () => [real("m3", 1), real("x1", 2, { deleteMsg: 1, globalMsgId: "m1" }), real("m2", 3), real("m1", 10), real("m0", 60)];
@@ -215,13 +245,13 @@ describe.skipIf(!testDatabaseUrl)("recovering missed messages into the database"
       await supervisor.start(true);
       client.emit("cipher_key", "key");
       await vi.waitFor(() => { expect(client.oldRequests).toHaveLength(before + 1); });
-      client.emit("old_messages", [], ThreadType.User);
+      client.emit("old_messages", [userMessageFixture({ msgId: "u-old", ts: ago(60) }, "u1")], ThreadType.User);
       await vi.waitFor(() => { expect(client.oldRequests).toHaveLength(before + 2); });
       client.emit("old_messages", missedPage(), ThreadType.Group);
       await vi.waitFor(async () => {
         expect((await database.pool.query("SELECT msg_id FROM messages ORDER BY ts")).rows.map((row) => row.msg_id)).toEqual(["m1", "m2", "m3"]);
       });
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      await vi.waitFor(async () => { expect((await database.pool.query("SELECT missed_since FROM accounts")).rows).toEqual([{ missed_since: null }]); });
       client.handlers.clear();
       await supervisor.stop();
     }
@@ -230,9 +260,34 @@ describe.skipIf(!testDatabaseUrl)("recovering missed messages into the database"
     expect((await database.pool.query("SELECT recalled_at IS NOT NULL AS gone FROM messages WHERE msg_id='m1'")).rows[0].gone).toBe(true);
   });
 
-  it("does not let a message dated in the future hide the gap", async () => {
+  it("keeps the earliest mark until it is cleared, and ignores a message dated in the future", async () => {
     const store = new MessageStore(database.pool, 1, new ZaloRateLimit(new FakeZaloClient()));
-    await store.saveMessage(real("future", -600));
-    expect((await store.lastMessageAt())!.getTime()).toBeLessThanOrEqual(Date.now() + 1_000);
+    await store.saveMessage(real("m1", 10));
+    await store.saveMessage(messageFixture({ msgId: "future", ts: ago(-600) }, "g2"));
+    const first = await store.markMissed(null);
+    expect(first!.getTime()).toBeLessThan(Date.now() - 9 * MINUTE);
+    await store.saveMessage(real("m2", 0));
+    expect(await store.markMissed(new Date())).toEqual(first);
+    const lost = new Date(Date.now() - 20 * MINUTE);
+    expect(await store.markMissed(lost)).toEqual(lost);
+    await store.clearMissed();
+    expect((await store.markMissed(null))!.getTime()).toBeGreaterThan(first!.getTime());
+  });
+
+  it("keeps the mark, instead of buffering, when the database refuses a recovered message", async () => {
+    const client = new FakeZaloClient();
+    const store = new MessageStore(database.pool, 1, new ZaloRateLimit(client));
+    await store.clearMissed();
+    await store.saveMessage(real("m1", 10));
+    const supervisor = new ListenerSupervisor(client, store, database.pool, 1, { alert: vi.fn(async () => undefined) });
+    await supervisor.start(true);
+    vi.spyOn(store, "saveMessage").mockRejectedValue(Object.assign(new Error("reset"), { code: "ECONNRESET" }));
+    client.emit("cipher_key", "key");
+    await vi.waitFor(() => { expect(client.oldRequests).toHaveLength(1); });
+    client.emit("old_messages", [userMessageFixture({ msgId: "u-new", ts: ago(1) }, "u1"), userMessageFixture({ msgId: "u-old", ts: ago(60) }, "u1")], ThreadType.User);
+    await vi.waitFor(() => { expect(store.saveMessage).toHaveBeenCalledTimes(1); });
+    await supervisor.stop();
+    expect(store.saveMessage).toHaveBeenCalledTimes(1);
+    expect((await database.pool.query("SELECT missed_since IS NOT NULL AS kept FROM accounts")).rows).toEqual([{ kept: true }]);
   });
 });

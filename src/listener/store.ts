@@ -51,10 +51,19 @@ export class MessageStore {
   private infoWork: Promise<void> = Promise.resolve();
   private lastInfoAlert = Number.NEGATIVE_INFINITY;
   constructor(private readonly pool: Pool, private readonly accountId: number, private readonly rateLimit: ZaloRateLimit, private readonly notifier?: Notifier, private readonly onMessageSaved?: (msgId: string) => void) {}
-  /** Giờ của tin cuối đã lưu; null khi chưa có tin nào. Không vượt giờ hiện tại, kẻo một tin sai giờ làm bỏ qua khoảng lỡ. */
-  async lastMessageAt(): Promise<Date | null> {
-    const result = await this.pool.query<{ at: Date | null }>("SELECT least(max(last_message_at), now()) AS at FROM threads WHERE account_id=$1 AND last_message_at IS NOT NULL HAVING count(*) > 0", [this.accountId]);
-    return result.rows[0]?.at ?? null;
+  /**
+   * Ghi mốc lấy bù: sớm nhất trong mốc còn dang dở, tin cuối đã lưu và lúc rớt kết nối. Null khi chưa có tin nào (máy mới cài).
+   * Bỏ qua cuộc chat mang giờ tương lai, kẻo một tin sai giờ che mất khoảng lỡ.
+   */
+  async markMissed(lostAt: Date | null): Promise<Date | null> {
+    const result = await this.pool.query<{ missed_since: Date | null }>(
+      `UPDATE accounts a SET missed_since = least(a.missed_since, t.last, CASE WHEN t.last IS NOT NULL THEN $2::timestamptz END)
+       FROM (SELECT max(last_message_at) FILTER (WHERE last_message_at <= now()) AS last FROM threads WHERE account_id=$1) t
+       WHERE a.id=$1 RETURNING a.missed_since`, [this.accountId, lostAt]);
+    return result.rows[0]?.missed_since ?? null;
+  }
+  async clearMissed(): Promise<void> {
+    await this.pool.query("UPDATE accounts SET missed_since=NULL WHERE id=$1", [this.accountId]);
   }
   /** Các msg_id chưa có trong database. */
   async unknownMessages(ids: readonly string[]): Promise<Set<string>> {

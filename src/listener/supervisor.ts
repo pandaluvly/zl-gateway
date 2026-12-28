@@ -64,7 +64,7 @@ export class ListenerSupervisor {
     private readonly kumaUrl?: string,
     private readonly now = () => Date.now(),
   ) {
-    this.missed = new MissedMessages(client, store, (item) => this.persist(item), now);
+    this.missed = new MissedMessages(client, store, (item) => this.saveMissed(item), now);
   }
 
   async start(alreadyLoggedIn = false): Promise<void> {
@@ -146,6 +146,7 @@ export class ListenerSupervisor {
   private async closed(code: number): Promise<void> {
     // Đóng trước khi mở xong: huỷ lượt chờ, kẻo hết 30s nó dừng nhầm lượt nối sau.
     this.settleOpen?.("aborted");
+    this.missed.lost();
     if (this.stopped || this.status === "need_qr" || this.reconnectScheduled) return;
     logger.warn("Zalo listener closed", { code });
     const lifetime = this.connectedAt === undefined ? undefined : this.now() - this.connectedAt;
@@ -214,6 +215,16 @@ export class ListenerSupervisor {
     else if (item.event === "undo") await this.store.saveUndo(item.data);
     else if (item.event === "reaction") await this.store.saveReaction(item.data);
     else await this.store.saveGroupEvent(item.data);
+  }
+
+  /** Tin lấy bù: database hỏng thì ném để giữ mốc, không vào đệm. Tin hỏng thì bỏ như tin mới. */
+  private async saveMissed(item: BufferedEvent): Promise<void> {
+    try {
+      await this.save(item);
+    } catch (error) {
+      if (isConnectionError(error)) throw error;
+      this.logDiscarded(item, error);
+    }
   }
 
   // Không log nội dung tin, kể cả error.message (Postgres có thể chép giá trị cột vào đó).
