@@ -51,6 +51,21 @@ export class MessageStore {
   private infoWork: Promise<void> = Promise.resolve();
   private lastInfoAlert = Number.NEGATIVE_INFINITY;
   constructor(private readonly pool: Pool, private readonly accountId: number, private readonly rateLimit: ZaloRateLimit, private readonly notifier?: Notifier, private readonly onMessageSaved?: (msgId: string) => void) {}
+  /** Giờ của tin cuối đã lưu; null khi chưa có tin nào. Không vượt giờ hiện tại, kẻo một tin sai giờ làm bỏ qua khoảng lỡ. */
+  async lastMessageAt(): Promise<Date | null> {
+    const result = await this.pool.query<{ at: Date | null }>("SELECT least(max(last_message_at), now()) AS at FROM threads WHERE account_id=$1 AND last_message_at IS NOT NULL HAVING count(*) > 0", [this.accountId]);
+    return result.rows[0]?.at ?? null;
+  }
+  /** Các msg_id chưa có trong database. */
+  async unknownMessages(ids: readonly string[]): Promise<Set<string>> {
+    const known = await this.pool.query<{ msg_id: string }>("SELECT msg_id FROM messages WHERE msg_id = ANY($1::text[])", [ids]);
+    const found = new Set(known.rows.map((row) => row.msg_id));
+    return new Set(ids.filter((id) => !found.has(id)));
+  }
+  /** Tin này đã lưu mà chưa đánh dấu thu hồi. */
+  async awaitsUndo(msgId: string): Promise<boolean> {
+    return (await this.pool.query("SELECT 1 FROM messages WHERE msg_id=$1 AND recalled_at IS NULL", [msgId])).rows.length > 0;
+  }
   async saveMessage(message: Message): Promise<void> {
     const item = mapMessage(message);
     if (!item.msgId || !item.threadId) return;

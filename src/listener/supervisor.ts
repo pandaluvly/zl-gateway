@@ -5,6 +5,7 @@ import type { AlertKind, Notifier } from "../notify/index.js";
 import type { ZaloClient } from "../zalo/client.js";
 import { isLoginRejected } from "../zalo/loginError.js";
 import { CloseReason, type GroupEvent, type Message, type Reaction, type Undo } from "../zalo/zcaTypes.js";
+import { MissedMessages } from "./missed.js";
 import type { MessageStore } from "./store.js";
 
 export type ListenerStatus = "connected" | "reconnecting" | "need_qr" | "db_down" | "stopped";
@@ -52,6 +53,7 @@ export class ListenerSupervisor {
   private drainWork?: Promise<void>;
   private lastOverflowAlert = Number.NEGATIVE_INFINITY;
   private buffer: BufferedEvent[] = [];
+  private readonly missed: MissedMessages;
 
   constructor(
     private readonly client: ZaloClient,
@@ -61,7 +63,9 @@ export class ListenerSupervisor {
     private readonly notifier: Notifier,
     private readonly kumaUrl?: string,
     private readonly now = () => Date.now(),
-  ) {}
+  ) {
+    this.missed = new MissedMessages(client, store, (item) => this.persist(item), now);
+  }
 
   async start(alreadyLoggedIn = false): Promise<void> {
     this.client.on("connected", () => this.settleOpen?.("open"));
@@ -69,6 +73,8 @@ export class ListenerSupervisor {
     this.client.on("undo", (data) => void this.persist({ event: "undo", data: data as Undo }));
     this.client.on("group_event", (data) => void this.persist({ event: "group_event", data: data as GroupEvent }));
     this.client.on("reaction", (data) => void this.persist({ event: "reaction", data: data as Reaction }));
+    this.client.on("cipher_key", () => void this.missed.run());
+    this.client.on("old_messages", (messages, type) => this.missed.received(messages, type));
     this.client.on("closed", (code) => void this.closed(Number(code)));
     // "error" không có nghĩa là mất kết nối; đứt thật thì zca-js phát thêm "closed".
     this.client.on("error", (error) => logger.warn("Zalo listener error", errorSummary(error)));
@@ -105,6 +111,7 @@ export class ListenerSupervisor {
         this.client.stop();
         await this.client.login();
       }
+      await this.missed.mark();
       if (this.stopped) return;
       opened = this.waitForOpen(); // đặt trước start() để không lỡ "connected"
       this.client.start();
@@ -306,6 +313,7 @@ export class ListenerSupervisor {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.drainTimer) clearTimeout(this.drainTimer);
     this.settleOpen?.("aborted");
+    this.missed.stop();
     this.client.stop();
 
     // Hạn chung 10s cho cả xả đệm lẫn flushInfo (flushInfo gọi Zalo, có thể kẹt lâu).
