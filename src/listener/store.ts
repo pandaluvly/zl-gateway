@@ -102,9 +102,10 @@ export class MessageStore {
     const content = asRecord(data.content);
     const msgId = String(content.globalMsgId ?? "");
     if (msgId) {
-      await this.pool.query("UPDATE messages SET recalled_at=now() WHERE msg_id=$1", [msgId]);
-      // Chữ máy nghe được là do gateway tạo thêm: người gửi thu hồi thì không giữ nữa.
+      // Chữ máy nghe được là do gateway tạo thêm: người gửi thu hồi thì không giữ nữa. Xoá trước: hỏng giữa chừng thì lượt
+      // lấy bù sau vẫn thấy tin chưa đánh dấu và làm lại.
       await this.pool.query("DELETE FROM message_transcripts WHERE msg_id=$1", [msgId]);
+      await this.pool.query("UPDATE messages SET recalled_at=now() WHERE msg_id=$1", [msgId]);
     }
     if (undo.threadId) {
       await this.pool.query(

@@ -126,6 +126,7 @@ export class ListenerSupervisor {
     if (result === "aborted") return;
     if (result === "timeout") {
       logger.warn("Zalo listener did not connect in time", { timeoutMs: OPEN_TIMEOUT_MS });
+      this.missed.lost();
       this.client.stop();
       this.scheduleReconnect();
       return;
@@ -138,6 +139,7 @@ export class ListenerSupervisor {
       await this.drain();
     } catch (error) {
       this.connectedAt = undefined;
+      this.missed.lost();
       this.client.stop();
       throw error;
     }

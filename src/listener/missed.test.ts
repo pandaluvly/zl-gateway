@@ -132,6 +132,30 @@ describe("MissedMessages", () => {
     }
   });
 
+  it("does not call it done when Zalo reads the cursor backwards and sends the same page again", async () => {
+    const context = setup({ last: 30 });
+    await context.begin();
+    await context.answer(USER, [user("u-old", 60)]);
+    await context.answer(GROUP, [group("g-2", 1), group("g-1", 5)]);
+    await context.tick(1_000);
+    await context.answer(GROUP, [group("g-2", 1), group("g-1", 5)]);
+    expect(context.ends()).toEqual(["user:reached", "group:wrong_order"]);
+    expect(context.state.mark).not.toBeNull();
+    context.missed.stop();
+  });
+
+  it("writes the mark before recovering when it could not be written earlier", async () => {
+    const context = setup();
+    context.missed.lost();
+    context.store.markMissed.mockRejectedValueOnce(Object.assign(new Error("down"), { code: "ECONNRESET" }));
+    await context.begin();
+    expect(context.store.markMissed).toHaveBeenCalledTimes(2);
+    expect(context.store.markMissed).toHaveBeenLastCalledWith(new Date(NOW));
+    expect(context.state.mark).toEqual(new Date(NOW - 10 * MINUTE));
+    expect(context.client.oldRequests).toHaveLength(1);
+    context.missed.stop();
+  });
+
   it("tries again three times on the same connection when Zalo does not answer, then waits for the next one", async () => {
     const context = setup();
     await context.begin();
@@ -152,12 +176,14 @@ describe("MissedMessages", () => {
     context.save.mockRejectedValueOnce(Object.assign(new Error("secret text"), { code: "ECONNRESET" }));
     await context.begin();
     await context.answer(USER, [user("u-1", 1), user("u-old", 60)]);
-    expect(context.saved).toEqual([]);
+    // Chat riêng hỏng thì nhóm vẫn được lấy.
+    await context.answer(GROUP, [group("g-1", 2), group("g-old", 60)]);
+    expect(context.saved).toEqual(["g-1"]);
     expect(context.store.clearMissed).not.toHaveBeenCalled();
     await context.tick(60_000);
     await context.answer(USER, [user("u-1", 1), user("u-old", 60)]);
-    await context.answer(GROUP, [group("g-old", 60)]);
-    expect(context.saved).toEqual(["u-1"]);
+    await context.answer(GROUP, [group("g-1", 2), group("g-old", 60)]);
+    expect(context.saved).toEqual(["g-1", "u-1"]);
     expect(context.state.mark).toBeNull();
     expect(JSON.stringify(context.warn.mock.calls)).not.toContain("secret text");
   });
@@ -166,9 +192,12 @@ describe("MissedMessages", () => {
     const context = setup();
     context.missed.lost();
     await context.tick(5 * MINUTE);
-    context.store.markMissed.mockRejectedValueOnce(Object.assign(new Error("down"), { code: "ECONNRESET" }));
+    context.store.markMissed.mockRejectedValue(Object.assign(new Error("down"), { code: "ECONNRESET" }));
     await context.begin();
     context.missed.stop();
+    expect(context.client.oldRequests).toEqual([]);
+    context.store.markMissed.mockReset();
+    context.store.markMissed.mockImplementation(async (lostAt) => context.state.mark = lostAt);
     // Database hồi, đệm đã xả nên tin cuối đã là "bây giờ".
     context.state.last = -5;
     await context.begin();

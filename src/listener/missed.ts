@@ -36,6 +36,8 @@ export class MissedMessages {
   private since: number | null = null;
   /** Lúc rớt kết nối, chưa kịp ghi vào database. */
   private lostAt: number | null = null;
+  /** Lần ghi mốc gần nhất hỏng: phải ghi lại trước khi lấy bù. */
+  private unmarked = false;
   /** Tăng mỗi lần dừng: lượt lấy bù của kết nối cũ tự bỏ. */
   private generation = 0;
   private running = false;
@@ -59,12 +61,17 @@ export class MissedMessages {
     this.stop();
     this.retries = 0;
     try {
-      this.since = (await this.store.markMissed(this.lostAt === null ? null : new Date(this.lostAt)))?.getTime() ?? null;
-      this.lostAt = null;
+      await this.writeMark();
     } catch (error) {
-      if (this.lostAt !== null) this.since = Math.min(this.since ?? Infinity, this.lostAt);
+      this.unmarked = true;
       logger.warn("could not record where missed messages start", { code: errorCode(error) ?? null });
     }
+  }
+
+  private async writeMark(): Promise<void> {
+    this.since = (await this.store.markMissed(this.lostAt === null ? null : new Date(this.lostAt)))?.getTime() ?? null;
+    this.lostAt = null;
+    this.unmarked = false;
   }
 
   /** Dừng lượt đang chạy (rớt, nối lại, tắt). Mốc vẫn giữ. */
@@ -84,37 +91,55 @@ export class MissedMessages {
 
   /** Gọi khi kết nối đã có khoá giải mã. Đang chạy rồi thì thôi. Không ném. */
   async run(): Promise<void> {
-    if (this.since === null || this.running) return;
+    if (this.running || (this.since === null && !this.unmarked)) return;
     clearTimeout(this.retryTimer);
     this.running = true;
     const generation = this.generation;
-    const oldest = this.now() - MAX_AGE_MS;
-    if (this.since < oldest) logger.warn("missed messages older than seven days are not recovered", { since: iso(this.since) });
-    const cutoff = Math.max(this.since - MARGIN_MS, oldest);
-    let complete = true;
-    try {
-      for (const kind of ["user", "group"] as const) {
-        const { messages, done } = await this.collect(kind, cutoff, generation);
-        if (generation !== this.generation) return;
-        const recovered = await this.saveUnknown(messages, kind, generation);
-        if (generation !== this.generation) return;
-        if (recovered > 0) logger.info("missed messages recovered", { type: kind, recovered });
-        complete &&= done;
-      }
-      if (complete) {
-        await this.store.clearMissed();
-        if (generation === this.generation) { this.since = null; this.lostAt = null; }
-      }
-    } catch (error) {
-      complete = false;
-      logger.warn("could not recover missed messages", { code: errorCode(error) ?? null });
-    }
+    const complete = await this.recover(generation);
     if (generation !== this.generation) return;
     this.running = false;
     const wait = RETRY_MS[this.retries];
     if (complete || wait === undefined) return;
     this.retries += 1;
     this.retryTimer = setTimeout(() => void this.run(), wait);
+  }
+
+  /** Một lượt lấy bù. True: xong, mốc đã xoá. Không ném. */
+  private async recover(generation: number): Promise<boolean> {
+    const failed = (error: unknown): false => {
+      logger.warn("could not recover missed messages", { code: errorCode(error) ?? null });
+      return false;
+    };
+    try {
+      if (this.unmarked) await this.writeMark();
+    } catch (error) {
+      return failed(error);
+    }
+    if (this.since === null) return true;
+    const oldest = this.now() - MAX_AGE_MS;
+    if (this.since < oldest) logger.warn("missed messages older than seven days are not recovered", { since: iso(this.since) });
+    const cutoff = Math.max(this.since - MARGIN_MS, oldest);
+    let complete = true;
+    for (const kind of ["user", "group"] as const) {
+      if (generation !== this.generation) return false;
+      // Loại này hỏng thì vẫn thử loại kia.
+      try {
+        const { messages, done } = await this.collect(kind, cutoff, generation);
+        const recovered = await this.saveUnknown(messages, kind, generation);
+        if (recovered > 0) logger.info("missed messages recovered", { type: kind, recovered });
+        complete &&= done;
+      } catch (error) {
+        complete = failed(error);
+      }
+    }
+    if (!complete || generation !== this.generation) return false;
+    try {
+      await this.store.clearMissed();
+    } catch (error) {
+      return failed(error);
+    }
+    if (generation === this.generation) this.since = null;
+    return true;
   }
 
   /** Gom tin từ mới nhất lùi về mốc, chưa lưu gì: lưu dở từ đầu mới sẽ che mất phần cũ, và lệnh thu hồi phải xét sau tin gốc. */
@@ -138,7 +163,9 @@ export class MissedMessages {
       if (!Array.isArray(answer)) return finish("no_answer");
       const fresh = (answer as Message[]).filter((message) => idOf(message) !== "" && Number.isFinite(timeOf(message)) && !found.has(idOf(message)));
       // Trang đầu mà rỗng thì giống chưa trả lời hơn là không có tin nào.
-      if (fresh.length === 0) return finish(page === 1 ? "no_answer" : "no_more");
+      if (fresh.length === 0 && page === 1) return finish("no_answer");
+      // Xin tin cũ hơn mà nhận lại tin mới hơn tin mốc: Zalo hiểu ngược, phần cũ chưa lấy được.
+      if (fresh.length === 0) return finish((answer as Message[]).some((message) => timeOf(message) > oldest) ? "wrong_order" : "no_more");
       const previousOldest = oldest;
       for (const message of fresh) {
         found.set(idOf(message), message);
