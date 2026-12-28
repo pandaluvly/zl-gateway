@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 import { confirmSettings } from "./confirm/settings.js";
-import { loadConfig } from "./config.js";
+import { loadConfig, readSendMaxPer10Min, readSendMaxPerDay } from "./config.js";
 
 const validEnvironment = {
   DATABASE_URL: "postgresql://gateway:password@localhost:5432/zalo_gateway",
@@ -66,5 +66,30 @@ describe("loadConfig", () => {
 
   it("defaults SEND_MODE to off", () => {
     expect(loadConfig(validEnvironment).SEND_MODE).toBe("off");
+  });
+
+  it("defaults SEND_MAX_PER_DAY to 50 and refuses to start above 100", () => {
+    expect(loadConfig(validEnvironment).SEND_MAX_PER_DAY).toBe(50);
+    expect(loadConfig({ ...validEnvironment, SEND_MAX_PER_DAY: "90" }).SEND_MAX_PER_DAY).toBe(90);
+    for (const value of ["101", "0", "-1", "1.5", "nhiều", ""]) {
+      expect(() => loadConfig({ ...validEnvironment, SEND_MAX_PER_DAY: value })).toThrow("SEND_MAX_PER_DAY");
+    }
+  });
+
+  it("defaults SEND_MAX_PER_10_MIN to 10, refuses to start above 30 and falls back to 10 when unreadable", () => {
+    expect(loadConfig(validEnvironment).SEND_MAX_PER_10_MIN).toBe(10);
+    expect(loadConfig({ ...validEnvironment, SEND_MAX_PER_10_MIN: "30" }).SEND_MAX_PER_10_MIN).toBe(30);
+    expect(readSendMaxPer10Min({})).toBe(10);
+    expect(readSendMaxPer10Min({ SEND_MAX_PER_10_MIN: "30" })).toBe(30);
+    for (const value of ["31", "0", "-1", "1.5", "nhiều", ""]) {
+      expect(() => loadConfig({ ...validEnvironment, SEND_MAX_PER_10_MIN: value })).toThrow("SEND_MAX_PER_10_MIN");
+      expect(readSendMaxPer10Min({ SEND_MAX_PER_10_MIN: value })).toBe(10);
+    }
+  });
+
+  it("never raises the daily cap on a value it cannot read", () => {
+    expect(readSendMaxPerDay({})).toBe(50);
+    expect(readSendMaxPerDay({ SEND_MAX_PER_DAY: "90" })).toBe(90);
+    for (const value of ["101", "0", "Infinity", "nhiều", ""]) expect(readSendMaxPerDay({ SEND_MAX_PER_DAY: value })).toBe(50);
   });
 });

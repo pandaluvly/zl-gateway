@@ -5,7 +5,7 @@ import { createReadStream } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Pool, PoolClient } from "pg";
-import { readSendMode } from "../config.js";
+import { readSendMaxPer10Min, readSendMaxPerDay, readSendMode } from "../config.js";
 import { errorCode, isNetworkError } from "../errors.js";
 import { logger } from "../logger.js";
 import { hasRecentIncoming, INCOMING_DAYS } from "../recentIncoming.js";
@@ -177,7 +177,7 @@ export class OutboxSendFailedError extends Error {
   constructor(readonly item: OutboxItem) { super("Zalo did not accept the message"); }
 }
 
-export const SEND_LIMITS = Object.freeze({ shortWindowMinutes: 10, perShortWindow: 10, perDay: 50, incomingDays: INCOMING_DAYS, timeoutMs: 30_000, fileTimeoutMs: 120_000 });
+export const SEND_LIMITS = Object.freeze({ shortWindowMinutes: 10, incomingDays: INCOMING_DAYS, timeoutMs: 30_000, fileTimeoutMs: 120_000 });
 
 /** Trần tệp kèm mỗi nháp khi byte nằm trong Postgres (spec 2026-12-18 §3.2): không đặt OUTBOX_FILES_DIR. */
 export const FILE_LIMITS = Object.freeze({ perDraft: 5, maxFileBytes: 20 * 1024 * 1024, maxTotalBytes: 25 * 1024 * 1024 });
@@ -449,7 +449,7 @@ export class OutboxService {
    * Duyệt rồi gửi một nháp, đúng một lần, không tự thử lại.
    *
    * Thứ tự: SEND_MODE (không đụng DB) → khoá gửi → nháp còn `draft` (có chữ hoặc file, file còn byte) → có tin người khác trong 30 ngày
-   * → trần 10 tin/10 phút và 50 tin/24 giờ → có phiên Zalo → `draft`→`approved` → gọi Zalo → `sent` hoặc `failed`.
+   * → trần SEND_MAX_PER_10_MIN tin/10 phút (mặc định 10) và SEND_MAX_PER_DAY tin/24 giờ (mặc định 50) → có phiên Zalo → `draft`→`approved` → gọi Zalo → `sent` hoặc `failed`.
    */
   async send(id: string, approvedBy: string): Promise<OutboxItem> {
     // Đọc tại thời điểm gọi, không nhớ từ lúc khởi động.
@@ -520,8 +520,8 @@ export class OutboxService {
         [SEND_LIMITS.shortWindowMinutes],
       );
       const { short = 0, day = 0 } = counts.rows[0] ?? {};
-      if (short >= SEND_LIMITS.perShortWindow) throw new OutboxRateLimitError("10m");
-      if (day >= SEND_LIMITS.perDay) throw new OutboxRateLimitError("24h");
+      if (short >= readSendMaxPer10Min(this.environment)) throw new OutboxRateLimitError("10m");
+      if (day >= readSendMaxPerDay(this.environment)) throw new OutboxRateLimitError("24h");
 
       if (!client) throw new OutboxUnavailableError();
 

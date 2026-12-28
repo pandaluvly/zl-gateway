@@ -33,6 +33,8 @@ Biến môi trường (xem `.env.example`):
 | `CONFIRM_CHANNEL` | `off`. Muốn dùng việc nặng thì đặt `telegram`, `webhook` hoặc `cli`; xem [cách xác nhận](tich-hop-su-kien.md#việc-nặng-chủ-tài-khoản-phải-đồng-ý) |
 | `KUMA_PUSH_URL` | tuỳ chọn |
 | `OUTBOX_FILES_DIR` | tuỳ chọn: thư mục trên volume để cất file chờ gửi (vd `/data/outbox-files`). Có thì gửi được file tới 100 MB; không có thì file nằm trong Postgres, tối đa 20 MB |
+| `SEND_MAX_PER_DAY` | tuỳ chọn: trần tin gửi đi trong 24 giờ, mặc định 50, tối đa 100. Càng cao thì tài khoản càng dễ bị Zalo khoá. |
+| `SEND_MAX_PER_10_MIN` | tuỳ chọn: trần tin gửi đi trong 10 phút, mặc định 10, tối đa 30. App gửi nhiều nơi nên tự giãn cách từng tin, đừng gửi dồn |
 | `MAX_DOWNLOAD_BYTES` | tuỳ chọn: trần tải hộ file khách gửi, mặc định 2 GB |
 
 Chạy xong thì đăng nhập: trong container gõ `node dist/cli.js login:qr`, quét mã QR gửi về Telegram bằng app Zalo của người mới. Migration tự chạy lúc khởi động.

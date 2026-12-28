@@ -28,12 +28,21 @@ const sessionEncryptionKey = z.string().superRefine((value, context) => {
   }
 });
 
+const DEFAULT_SEND_PER_DAY = 50;
+const MAX_SEND_PER_DAY = 100;
+const DEFAULT_SEND_PER_10_MIN = 10;
+const MAX_SEND_PER_10_MIN = 30;
+
 const environmentSchema = z.object({
   DATABASE_URL: z.url(),
   SESSION_ENC_KEY: sessionEncryptionKey,
   API_HOST: z.string().min(1).default("127.0.0.1"),
   API_PORT: z.coerce.number().int().min(1).max(65535).default(8790),
   SEND_MODE: z.enum(["off", "approve", "auto"]).default("off"),
+  /** Trần tin gửi đi trong 24 giờ. Cao hơn mặc định thì tài khoản dễ bị Zalo khoá hơn; không cho quá 100. */
+  SEND_MAX_PER_DAY: z.coerce.number().int().min(1).max(MAX_SEND_PER_DAY).default(DEFAULT_SEND_PER_DAY),
+  /** Trần tin gửi đi trong 10 phút, cho đợt gửi nhiều nơi. Gửi dồn thì dễ bị Zalo khoá hơn; không cho quá 30. */
+  SEND_MAX_PER_10_MIN: z.coerce.number().int().min(1).max(MAX_SEND_PER_10_MIN).default(DEFAULT_SEND_PER_10_MIN),
   KUMA_PUSH_URL: z.url().optional(),
   ZALO_CREDENTIALS_FILE: z.string().min(1).optional(),
   TELEGRAM_BOT_TOKEN: z.string().min(1).optional(),
@@ -86,4 +95,16 @@ export function loadConfig(environment: NodeJS.ProcessEnv = process.env): Config
 export function readSendMode(environment: NodeJS.ProcessEnv = process.env): Config["SEND_MODE"] {
   const parsed = environmentSchema.shape.SEND_MODE.safeParse(environment.SEND_MODE);
   return parsed.success ? parsed.data : "off";
+}
+
+/** Đọc riêng trần gửi mỗi ngày tại thời điểm cần. Giá trị lạ hay để trống thì về mặc định, không bao giờ nới. */
+export function readSendMaxPerDay(environment: NodeJS.ProcessEnv = process.env): number {
+  const parsed = environmentSchema.shape.SEND_MAX_PER_DAY.safeParse(environment.SEND_MAX_PER_DAY);
+  return parsed.success ? parsed.data : DEFAULT_SEND_PER_DAY;
+}
+
+/** Như trên, cho trần 10 phút. */
+export function readSendMaxPer10Min(environment: NodeJS.ProcessEnv = process.env): number {
+  const parsed = environmentSchema.shape.SEND_MAX_PER_10_MIN.safeParse(environment.SEND_MAX_PER_10_MIN);
+  return parsed.success ? parsed.data : DEFAULT_SEND_PER_10_MIN;
 }
