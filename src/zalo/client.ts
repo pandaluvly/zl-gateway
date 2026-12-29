@@ -7,7 +7,11 @@ import { SessionStoreError, SessionUnavailableError } from "./loginError.js";
 import { processLoginThrottle, type LoginThrottle } from "./loginThrottle.js";
 import { ThreadType, type GroupInfo, type LoginQRCallback, type ProfileInfo, type Reactions as zcaReactions } from "./zcaTypes.js";
 
-export type ListenerEvent = "connected" | "message" | "undo" | "group_event" | "reaction" | "closed" | "error";
+export type ListenerEvent = "connected" | "message" | "undo" | "group_event" | "reaction" | "closed" | "error"
+  /** Đã có khoá giải mã: từ lúc này mới đọc được trả lời của Zalo. */
+  | "cipher_key"
+  /** Trả lời của requestOldMessages: (tin, ThreadType). */
+  | "old_messages";
 export type ListenerHandler = (...args: unknown[]) => void;
 export type ZaloGroupInfo = GroupInfo;
 export type ZaloThreadKind = "user" | "group";
@@ -166,6 +170,8 @@ export interface ZaloClient {
   sendSpecial(send: ZaloSpecialSend, threadId: string, kind: ZaloThreadKind): Promise<ZaloSendResult>;
   /** Thao tác thường (B3). Chỉ hàng chờ thao tác gọi (test nguồn chặn chỗ khác), chỉ khi SEND_MODE=approve. Không thử lại. */
   act(call: ZaloActionCall): Promise<unknown>;
+  /** Xin một trang tin cũ qua websocket đang mở; trả lời tới ở sự kiện `old_messages`. Chỉ đọc. `before`: tin mốc, null là mới nhất. */
+  requestOldMessages(kind: ZaloThreadKind, before: string | null): void;
   on(event: ListenerEvent, handler: ListenerHandler): void;
   start(): void;
   stop(): void;
@@ -439,6 +445,10 @@ export class RealZaloClient implements ZaloClient {
     if (this.attached) this.api.listener.on(event as any, handler as any);
   }
 
+  requestOldMessages(kind: ZaloThreadKind, before: string | null): void {
+    this.api.listener.requestOldMessages(kind === "group" ? ThreadType.Group : ThreadType.User, before);
+  }
+
   start(): void {
     this.attachHandlers();
     this.api.listener.start({ retryOnClose: false });
@@ -507,6 +517,8 @@ export class FakeZaloClient implements ZaloClient {
     return this.actScript(call);
   }
   on(event: ListenerEvent, handler: ListenerHandler): void { this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler]); }
+  readonly oldRequests: { kind: ZaloThreadKind; before: string | null }[] = [];
+  requestOldMessages(kind: ZaloThreadKind, before: string | null): void { this.oldRequests.push({ kind, before }); }
   /** false: test tự emit("connected"), hoặc giả websocket không mở được. */
   autoConnect = true;
   start(): void { this.calls.push("start"); if (this.autoConnect) this.emit("connected"); }

@@ -51,6 +51,30 @@ export class MessageStore {
   private infoWork: Promise<void> = Promise.resolve();
   private lastInfoAlert = Number.NEGATIVE_INFINITY;
   constructor(private readonly pool: Pool, private readonly accountId: number, private readonly rateLimit: ZaloRateLimit, private readonly notifier?: Notifier, private readonly onMessageSaved?: (msgId: string) => void) {}
+  /**
+   * Ghi mốc lấy bù: sớm nhất trong mốc còn dang dở, tin cuối đã lưu và lúc rớt kết nối. Null khi chưa có tin nào (máy mới cài).
+   * Bỏ qua cuộc chat mang giờ tương lai, kẻo một tin sai giờ che mất khoảng lỡ.
+   */
+  async markMissed(lostAt: Date | null): Promise<Date | null> {
+    const result = await this.pool.query<{ missed_since: Date | null }>(
+      `UPDATE accounts a SET missed_since = least(a.missed_since, t.last, CASE WHEN t.last IS NOT NULL THEN $2::timestamptz END)
+       FROM (SELECT max(last_message_at) FILTER (WHERE last_message_at <= now()) AS last FROM threads WHERE account_id=$1) t
+       WHERE a.id=$1 RETURNING a.missed_since`, [this.accountId, lostAt]);
+    return result.rows[0]?.missed_since ?? null;
+  }
+  async clearMissed(): Promise<void> {
+    await this.pool.query("UPDATE accounts SET missed_since=NULL WHERE id=$1", [this.accountId]);
+  }
+  /** Các msg_id chưa có trong database. */
+  async unknownMessages(ids: readonly string[]): Promise<Set<string>> {
+    const known = await this.pool.query<{ msg_id: string }>("SELECT msg_id FROM messages WHERE msg_id = ANY($1::text[])", [ids]);
+    const found = new Set(known.rows.map((row) => row.msg_id));
+    return new Set(ids.filter((id) => !found.has(id)));
+  }
+  /** Tin này đã lưu mà chưa đánh dấu thu hồi. */
+  async awaitsUndo(msgId: string): Promise<boolean> {
+    return (await this.pool.query("SELECT 1 FROM messages WHERE msg_id=$1 AND recalled_at IS NULL", [msgId])).rows.length > 0;
+  }
   async saveMessage(message: Message): Promise<void> {
     const item = mapMessage(message);
     if (!item.msgId || !item.threadId) return;
@@ -78,9 +102,10 @@ export class MessageStore {
     const content = asRecord(data.content);
     const msgId = String(content.globalMsgId ?? "");
     if (msgId) {
-      await this.pool.query("UPDATE messages SET recalled_at=now() WHERE msg_id=$1", [msgId]);
-      // Chữ máy nghe được là do gateway tạo thêm: người gửi thu hồi thì không giữ nữa.
+      // Chữ máy nghe được là do gateway tạo thêm: người gửi thu hồi thì không giữ nữa. Xoá trước: hỏng giữa chừng thì lượt
+      // lấy bù sau vẫn thấy tin chưa đánh dấu và làm lại.
       await this.pool.query("DELETE FROM message_transcripts WHERE msg_id=$1", [msgId]);
+      await this.pool.query("UPDATE messages SET recalled_at=now() WHERE msg_id=$1", [msgId]);
     }
     if (undo.threadId) {
       await this.pool.query(

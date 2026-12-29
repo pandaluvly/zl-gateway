@@ -17,7 +17,7 @@ async function setup(saveMessage = vi.fn(async (): Promise<void> => undefined)) 
   const logged = vi.spyOn(console, "error").mockImplementation(() => undefined);
   vi.spyOn(console, "log").mockImplementation(() => undefined);
   const client = new FakeZaloClient();
-  const store = { saveMessage, saveUndo: vi.fn(async () => undefined), saveGroupEvent: vi.fn(async () => undefined), flush: vi.fn(async () => undefined) };
+  const store = { markMissed: vi.fn(async () => null), saveMessage, saveUndo: vi.fn(async () => undefined), saveGroupEvent: vi.fn(async () => undefined), flush: vi.fn(async () => undefined) };
   const pool = { query: vi.fn(async () => ({ rows: [] })) };
   const alert = vi.fn(async () => undefined);
   const supervisor = new ListenerSupervisor(client, store as never, pool as never, 1, { alert });
@@ -47,7 +47,7 @@ describe("ListenerSupervisor", () => {
     const client = new FakeZaloClient();
     client.autoConnect = false;
     const query = vi.fn(async () => ({ rows: [] }));
-    const supervisor = new ListenerSupervisor(client, { flush: vi.fn() } as never, { query } as never, 1, { alert: vi.fn(async () => undefined) });
+    const supervisor = new ListenerSupervisor(client, { markMissed: vi.fn(async () => null), flush: vi.fn() } as never, { query } as never, 1, { alert: vi.fn(async () => undefined) });
     let started = false;
     void supervisor.start(true).then(() => { started = true; });
     await vi.advanceTimersByTimeAsync(0);

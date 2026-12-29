@@ -7,6 +7,7 @@ Tài liệu cho bên muốn nhận thông báo từ gateway: Hermes, một chat 
   - **Kéo:** `GET /v1/events?after=<id>`. Không mất gì khi bên nhận tắt máy: mở lại thì đọc tiếp từ id cuối đã xử lý.
   - **Đẩy:** đăng ký webhook, gateway gửi ngay khi có sự kiện, ký HMAC.
 - Nên dùng cả hai: webhook để nhanh, kéo để đọc bù. Gateway restart thì sự kiện đang chờ gửi webhook bị mất, nhưng vẫn nằm trong bảng `events` 30 ngày.
+- Gateway nối lại thì tự lấy bù tin lỡ. Tin đó vào muộn nhưng `ts` vẫn là giờ gửi thật, và vẫn phát webhook `message.created`. App kéo tin theo `since` nên lùi lại vài phút so với lần đọc trước rồi bỏ trùng theo `msg_id`.
 - Sự kiện chỉ có tóm tắt và mã tin. Cần đọc tin gốc thì gọi `/v1/threads/{id}/messages` hay `/v1/messages` bằng chính key của mình, nên chỉ thấy đúng phạm vi key đó.
 
 ## 1. Xin key
