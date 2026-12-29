@@ -43,7 +43,7 @@ const environmentSchema = z.object({
   SEND_MAX_PER_DAY: z.coerce.number().int().min(1).max(MAX_SEND_PER_DAY).default(DEFAULT_SEND_PER_DAY),
   /** Trần tin gửi đi trong 10 phút, cho đợt gửi nhiều nơi. Gửi dồn thì dễ bị Zalo khoá hơn; không cho quá 30. */
   SEND_MAX_PER_10_MIN: z.coerce.number().int().min(1).max(MAX_SEND_PER_10_MIN).default(DEFAULT_SEND_PER_10_MIN),
-  /** Id các nhóm quen được gửi dù 30 ngày qua không ai khác nhắn, cách nhau dấu phẩy. Chỉ nhóm, không có cách mở cho mọi cuộc chat. */
+  /** Id các nhóm quen được gửi dù 30 ngày qua không ai khác nhắn, cách nhau dấu phẩy. Chỉ nhóm. Mở cho mọi cuộc chat: RECENT_INCOMING_CHECK. */
   SEND_QUIET_GROUPS: z.string().regex(/^\s*(\d+\s*(,\s*\d+\s*)*)?$/, "must be group ids separated by commas").optional(),
   /** off: bỏ chốt "có người khác nhắn trong 30 ngày" cho mọi cuộc chat, cả gửi tin và thao tác. Dễ bị Zalo coi là spam hơn. */
   RECENT_INCOMING_CHECK: z.enum(["on", "off"]).default("on"),

@@ -1887,7 +1887,7 @@ components:
     Conflict:
       description: |
         Trạng thái không cho phép: `invalid_state` (nháp không còn ở trạng thái cần), `send_disabled` (gửi đang tắt),
-        `no_recent_incoming` (thread không có tin của người khác trong 30 ngày và không nằm trong `SEND_QUIET_GROUPS`), `too_many_files` (nháp đã có 5 file, hoặc nháp `voice`, `video` đã có file ở chỗ đó), `missing_file` (nháp `voice`, `video` thiếu file),
+        `no_recent_incoming` (thread không có tin của người khác trong 30 ngày và không nằm trong `SEND_QUIET_GROUPS`, khi `RECENT_INCOMING_CHECK` là `on`), `too_many_files` (nháp đã có 5 file, hoặc nháp `voice`, `video` đã có file ở chỗ đó), `missing_file` (nháp `voice`, `video` thiếu file),
         `file_expired` (byte file của nháp quá 30 ngày đã bị dọn, tạo nháp mới), `quote_gone` (tin được trích dẫn đã bị thu hồi), `target_gone` (thứ thao tác trỏ tới không còn dùng được), `has_other_label` (nhóm đang ở nhãn khác),
         `image_required`, `confirm_no_image` (đổi ảnh), `not_supported` (gateway không làm an toàn được, hoặc chưa khai `BANK_ACCOUNTS`).
       content:
