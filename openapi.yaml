@@ -831,7 +831,7 @@ paths:
         Gửi không rút lại được: body phải có `{"confirm": true}`, thiếu thì 400.
         Thứ tự kiểm: quyền (403) → body (400) → phạm vi (404) → `SEND_MODE` khác `approve` (409 `send_disabled`, nháp giữ nguyên)
         → nháp phải còn `draft` (409 `invalid_state`) → nháp có chữ hoặc file (400 `empty_message`, nháp giữ nguyên)
-        → byte của file còn (409 `file_expired` khi nháp quá 30 ngày đã bị dọn) → thread có tin của người khác trong 30 ngày, trừ nhóm có id trong `SEND_QUIET_GROUPS` (409 `no_recent_incoming`)
+        → byte của file còn (409 `file_expired` khi nháp quá 30 ngày đã bị dọn) → thread có tin của người khác trong 30 ngày, trừ nhóm có id trong `SEND_QUIET_GROUPS` hoặc khi `RECENT_INCOMING_CHECK=off` (409 `no_recent_incoming`)
         → trần `SEND_MAX_PER_10_MIN` tin/10 phút (mặc định 10) và `SEND_MAX_PER_DAY` tin/24 giờ (mặc định 50) (429 `rate_limited`) → listener đang kết nối (503 `zalo_unavailable`).
         Qua hết thì nháp thành `approved` rồi gateway gọi Zalo đúng một lần, không tự thử lại:
         được thì 200 với `status=sent`; Zalo báo lỗi thì 502 `send_failed`, nháp thành `failed` và `error` là mã ngắn.
@@ -1118,7 +1118,7 @@ paths:
         → nhắc hẹn, ghi chú, lựa chọn poll đọc lại từ Zalo (409 `target_gone` khi không còn hay đã đổi; 429, 502, 503, 504 như các route đọc Zalo, nháp giữ nguyên)
         → còn `draft` (409 `invalid_state`) → thứ thao tác trỏ tới còn dùng được, đọc lại lúc chạy (409 `target_gone`, nháp giữ nguyên;
         vd tin bị thu hồi, hay gateway chưa thấy tin mình gửi quay về để thu hồi)
-        → thao tác người khác thấy thì cuộc chat phải có tin của người khác trong 30 ngày (409 `no_recent_incoming`) → trần 30 thao tác/10 phút và 200/24 giờ,
+        → thao tác người khác thấy thì cuộc chat phải có tin của người khác trong 30 ngày, trừ khi `RECENT_INCOMING_CHECK=off` (409 `no_recent_incoming`) → trần 30 thao tác/10 phút và 200/24 giờ,
         tính riêng với trần gửi tin (429 `rate_limited`) → listener đang kết nối (503 `zalo_unavailable`).
         Qua hết thì `approved` rồi gateway gọi Zalo đúng một lần, chờ tối đa 20 giây, không tự thử lại: được thì 200 `done`
         kèm `result` (Zalo trả gì); lỗi thì 502 `action_failed`, thao tác thành `failed`.

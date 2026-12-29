@@ -259,6 +259,16 @@ describe.skipIf(!testDatabaseUrl)("API v1 image and bank actions", () => {
     expect(client.acts).toEqual([]);
   });
 
+  it("sends a card to a silent chat with RECENT_INCOMING_CHECK=off, still only after the owner agrees", async () => {
+    vi.stubEnv("RECENT_INCOMING_CHECK", "off");
+    await expect(direct((await drafted("bank_card.send", { account: "chinh" }, "500")).id)).resolves.toMatchObject({ status: "done" });
+    expect(client.acts.map(({ name }) => name)).toEqual(["sendBankCard"]);
+    client.acts.length = 0;
+    const waiting = await drafted("bank_card.send", { account: "chinh" }, "500");
+    expect((await run(waiting.id)).statusCode).toBe(202);
+    expect(client.acts).toEqual([]);
+  });
+
   it("saves, changes and removes a bank account, and reads it back", async () => {
     expect((await go("bank_account.create", { account: "chinh" })).status).toBe("done");
     expect(codeOf(await create("bank_account.create", { account: "chinh" }))).toBe("nothing_to_do");
