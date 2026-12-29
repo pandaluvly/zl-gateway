@@ -11,12 +11,14 @@ const sendMessage = vi.fn(async (): Promise<unknown> => ({ message: { msgId: 11 
 const actions = { deleteMessage: vi.fn(async () => ({})), setMute: vi.fn(async () => ({})), addPollOptions: vi.fn(async () => ({})), removeReminder: vi.fn(async () => ({})),
   sendFriendRequest: vi.fn(async () => ""), blockViewFeed: vi.fn(async () => ""), changeFriendAlias: vi.fn(async () => ""),
   deleteChat: vi.fn(async () => ({ status: 0 })), updateProfile: vi.fn(async () => ""), updateSettings: vi.fn(async () => ""),
-  updateProfileBio: vi.fn(async () => ""), updateAutoDeleteChat: vi.fn(async () => "") };
+  updateProfileBio: vi.fn(async () => ""), updateAutoDeleteChat: vi.fn(async () => ""),
+  sendVoice: vi.fn(async () => ({ msgId: 31 })), sendVideo: vi.fn(async () => ({ msgId: 32 })) };
+const uploadAttachment = vi.fn(async (): Promise<unknown> => []);
 const getSentFriendRequest = vi.fn(async (): Promise<unknown> => ({}));
 const login = vi.fn(async () => {
   const listener = new FakeListener();
   listeners.push(listener);
-  return { listener, getOwnId: () => "me", sendMessage, getSentFriendRequest, ...actions };
+  return { listener, getOwnId: () => "me", sendMessage, uploadAttachment, getSentFriendRequest, ...actions };
 });
 
 vi.mock("zca-js", () => ({ Zalo: class { login = login; loginQR = login; } }));
@@ -31,6 +33,7 @@ beforeEach(() => {
   listeners.length = 0;
   login.mockClear();
   sendMessage.mockClear();
+  uploadAttachment.mockClear();
   for (const action of Object.values(actions)) action.mockClear();
 });
 afterEach(() => {
@@ -196,6 +199,44 @@ describe("RealZaloClient", () => {
         { data: file, filename: "bao-gia.pdf", metadata: { totalSize: 4 } },
       ],
     }, "g1", 1);
+  });
+
+  it("uploads media without sending, and returns one link per file in order", async () => {
+    const client = new RealZaloClient(session, new LoginThrottle(0));
+    await client.login();
+    const files = [{ data: Buffer.from("v"), filename: "a.mp4", totalSize: 1 }, { data: Buffer.from("anh"), filename: "a.jpg", totalSize: 3, width: 10, height: 20 }];
+    await expect(client.uploadMedia(files, "g1", "group")).rejects.toThrow("send disabled");
+    expect(uploadAttachment).not.toHaveBeenCalled();
+    vi.stubEnv("SEND_MODE", "approve");
+    uploadAttachment.mockResolvedValueOnce([{ fileType: "video", fileUrl: "https://v" }, { fileType: "image", hdUrl: "", normalUrl: "https://n" }]);
+    expect(await client.uploadMedia(files, "g1", "group")).toEqual(["https://v", "https://n"]);
+    expect(uploadAttachment).toHaveBeenCalledWith([
+      { data: files[0]!.data, filename: "a.mp4", metadata: { totalSize: 1 } },
+      { data: files[1]!.data, filename: "a.jpg", metadata: { totalSize: 3, width: 10, height: 20 } },
+    ], "g1", 1);
+    // Zalo trả thiếu chỗ (mảng thủng) hay không có link.
+    uploadAttachment.mockResolvedValueOnce([undefined, { fileType: "image" }]);
+    expect(await client.uploadMedia(files, "u1", "user")).toEqual([null, null]);
+    expect(sendMessage).not.toHaveBeenCalled();
+    expect(actions.sendVideo).not.toHaveBeenCalled();
+  });
+
+  it("sends voice and video only with SEND_MODE=approve and only with https links on Zalo hosts", async () => {
+    const client = new RealZaloClient(session, new LoginThrottle(0));
+    await client.login();
+    const voice = { name: "sendVoice", voiceUrl: "https://f-gia.dlfl.vn/a" } as const;
+    const video = { name: "sendVideo", videoUrl: "https://v-gia.dlmd.me/a", thumbnailUrl: "https://p-gia.zdn.vn/a", msg: "Chữ", width: 720, height: 1280, durationMs: 5000 } as const;
+    await expect(client.sendSpecial(voice, "u1", "user")).rejects.toThrow("send disabled");
+    vi.stubEnv("SEND_MODE", "approve");
+    for (const bad of [{ ...voice, voiceUrl: "https://example.com/a" }, { ...video, videoUrl: "http://v-gia.dlmd.me/a" }, { ...video, thumbnailUrl: "https://example.com/a" }]) {
+      await expect(client.sendSpecial(bad, "u1", "user")).rejects.toThrow("media url not allowed");
+    }
+    expect(actions.sendVoice).not.toHaveBeenCalled();
+    expect(actions.sendVideo).not.toHaveBeenCalled();
+    expect(await client.sendSpecial(voice, "u1", "user")).toEqual({ msgId: "31", msgIds: ["31"] });
+    expect(actions.sendVoice).toHaveBeenCalledWith({ voiceUrl: voice.voiceUrl }, "u1", 0);
+    expect(await client.sendSpecial(video, "g1", "group")).toEqual({ msgId: "32", msgIds: ["32"] });
+    expect(actions.sendVideo).toHaveBeenCalledWith({ videoUrl: video.videoUrl, thumbnailUrl: video.thumbnailUrl, msg: "Chữ", width: 720, height: 1280, duration: 5000 }, "g1", 1);
   });
 
   it("is ready to listen after a QR login, without a second login", async () => {

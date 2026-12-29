@@ -149,7 +149,7 @@ curl -sS -H "Authorization: Bearer $ZG_KEY" -H "Content-Type: video/mp4" \
 ```
 
 - Mỗi nháp nhận tối đa 5 file. Gateway có `OUTBOX_FILES_DIR` (cất file trên đĩa): 100 MB mỗi file và mỗi nháp. Không có: 20 MB mỗi file, 25 MB tổng. Route base64 luôn chỉ nhận tới 20 MB một file. Zalo còn có trần riêng cho tài khoản; gateway ghi trần đó vào log lúc đăng nhập và báo 413 khi file vượt.
-- Loại được nhận: mọi đuôi, trừ chương trình, script và gói cài đặt (exe, msi, bat, ps1, js, jar, apk, ipa, dmg, pkg, sh, py, dll, html, svg…) và trừ đuôi Zalo cấm. Nội dung là chương trình thì bị từ chối dù đổi đuôi. Ảnh jpg, png, webp, gif, file pdf, Office, txt, csv, zip còn được kiểm chặt: nội dung phải đúng loại theo đuôi. Sai thì 415 `unsupported_media_type`. Video mp4, mov gửi như tệp. Zip không được chứa chương trình, gói cài đặt hay file nén lồng bên trong.
+- Loại được nhận: mọi đuôi, trừ chương trình, script và gói cài đặt (exe, msi, bat, ps1, js, jar, apk, ipa, dmg, pkg, sh, py, dll, html, svg…) và trừ đuôi Zalo cấm. Nội dung là chương trình thì bị từ chối dù đổi đuôi. Ảnh jpg, png, webp, gif, file pdf, Office, txt, csv, zip còn được kiểm chặt: nội dung phải đúng loại theo đuôi. Sai thì 415 `unsupported_media_type`. Trong nháp chữ, video mp4, mov gửi như tệp; muốn có khung xem thì dùng [nháp video](#tin-thoại-và-video-từ-29122026). Zip không được chứa chương trình, gói cài đặt hay file nén lồng bên trong.
 - Bỏ một file khỏi nháp: `DELETE /v1/outbox/<id>/files/<file_id>`. Thêm hay bỏ file chỉ làm được khi nháp còn `draft`.
 - `GET /v1/outbox/<id>` trả nháp kèm danh sách `files` (tên, loại, cỡ), không kèm nội dung file.
 
@@ -202,9 +202,32 @@ Tạo nháp vẫn qua `POST /v1/outbox`, thêm hai trường `kind` và `options
 - **Link**: `"kind": "link"`, `url` là http hoặc https, chữ là lời kèm.
 - **Chuyển tiếp**: `"kind": "forward"`, `msg_id` là tin key đọc được. Gateway chép chữ của tin đó (tối đa 2000 ký tự) vào nháp và gửi vào chính cuộc chat của nháp. Trên Zalo, tin hiện như chữ của chủ tài khoản, không có dòng “chuyển tiếp từ ai”. Nháp chuyển tiếp không sửa chữ được; muốn khác thì bỏ nháp, tạo nháp chữ.
 
-Sửa nháp (`PATCH`) không gửi `options` thì gateway giữ tham số cũ và kiểm lại theo chữ mới. Ví dụ chữ ngắn đi làm @tên lệch ra ngoài thì báo 400 `invalid_options`. Sai tham số luôn là 400 `invalid_options` kèm lý do. File chỉ thêm được vào nháp chữ.
+Sửa nháp (`PATCH`) không gửi `options` thì gateway giữ tham số cũ và kiểm lại theo chữ mới. Ví dụ chữ ngắn đi làm @tên lệch ra ngoài thì báo 400 `invalid_options`. Sai tham số luôn là 400 `invalid_options` kèm lý do. File chỉ thêm được vào nháp chữ, nháp tin thoại và nháp video.
 
 Gửi xong, nháp có `zalo_msg_ids`: mã tin Zalo trả về, dùng sau này để thu hồi tin gateway đã gửi.
+
+## Tin thoại và video (từ 29/12/2026)
+
+File âm thanh trong nháp chữ tới người nhận như một tệp phải tải về. Dùng `"kind": "voice"` thì nó thành tin thoại bấm nghe ngay. `"kind": "video"` cũng vậy: video có ảnh bìa và bấm xem ngay.
+
+```bash
+# 1. Tạo nháp video. Chữ là chú thích, được để rỗng.
+curl -s -H "Authorization: Bearer $ZG_KEY" -H 'content-type: application/json' \
+  -d '{"thread_id": "<id>", "source": "llm", "kind": "video", "text": "Toàn cảnh sân khấu", "options": {"duration": 12}}' \
+  http://zl-gateway:8790/v1/outbox
+# 2. Thêm video và ảnh bìa, thứ tự nào cũng được.
+curl -s -H "Authorization: Bearer $ZG_KEY" -H 'content-type: video/mp4' -T san-khau.mp4 'http://zl-gateway:8790/v1/outbox/<id>/files?filename=san-khau.mp4'
+curl -s -H "Authorization: Bearer $ZG_KEY" -H 'content-type: image/jpeg' -T bia.jpg 'http://zl-gateway:8790/v1/outbox/<id>/files?filename=bia.jpg'
+```
+
+- **Tin thoại** cần đúng một file `.m4a` hoặc `.aac`, chữ rỗng, không có `options`. Mp3 chưa nhận, đổi sang m4a trước.
+- **Video** cần đúng một file `.mp4` và một ảnh bìa `.jpg` hoặc `.png`. `options` có `duration` (giây), `width`, `height`, đều không bắt buộc. Không khai cỡ thì gateway lấy cỡ ảnh bìa, nên hãy dùng một khung hình cắt từ chính video.
+- Đổi file thì xoá file cũ trước, không thì 409 `too_many_files`. Gửi khi thiếu file thì 409 `missing_file`, nháp giữ nguyên.
+- Trần cỡ file, người bấm gửi và mọi chốt gửi giống nháp chữ. Mỗi nháp tính một lần gửi.
+
+Lúc gửi, gateway tải file lên máy chủ Zalo rồi mới gửi tin, nên có thể mất vài phút với file lớn. App gọi `send` phải chờ được chừng đó. Hỏng thì xem mã lỗi:
+- 502 `upload_failed` (cột `error` bắt đầu bằng `upload_`): chưa có gì tới người nhận, tạo nháp mới rồi gửi lại được.
+- 502 `send_failed`: hỏng ở lệnh gửi. Nếu `error` là `timeout_unknown` hay `network` thì tin có thể đã đi, mở Zalo xem trước khi soạn lại.
 
 ## Thao tác thường trên Zalo: poll, nhắc hẹn, ghi chú, cảm xúc, thu hồi (từ 22/12/2026)
 

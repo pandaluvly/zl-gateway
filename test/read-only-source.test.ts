@@ -19,7 +19,12 @@ const OUTBOX = "src/outbox/index.ts";
 const OUTBOX_API = "src/api/outbox.ts";
 const SEND_CALL = /\.sendMessage\s*\(/g;
 // Gửi dạng khác (spec 2026-12-22 B2): các lệnh này chỉ được gọi trong RealZaloClient.sendSpecial; `.sendSpecial(` chỉ ở OUTBOX.
-const SPECIAL_SEND_MEMBERS = new Set(["sendSticker", "sendCard", "sendLink", "forwardMessage"]);
+const SPECIAL_SEND_MEMBERS = new Set(["sendSticker", "sendCard", "sendLink", "forwardMessage",
+  // Tin thoại, video (spec 2026-12-29).
+  "sendVoice", "sendVideo"]);
+// Tải file lên Zalo trước khi gửi tin thoại, video: chỉ trong RealZaloClient.uploadMedia; `.uploadMedia(` chỉ ở OUTBOX.
+const UPLOAD_MEMBER = "uploadAttachment";
+const UPLOAD_CALL = /\.uploadMedia\s*\(/g;
 const SPECIAL_CALL = /\.sendSpecial\s*\(/g;
 // Thao tác thường (spec 2026-12-22 B3): các lệnh này chỉ được gọi trong RealZaloClient.act; `.act(` chỉ ở ACTIONS;
 // module actions chỉ được nạp ở ACTIONS_API.
@@ -122,6 +127,7 @@ export function violations(path: string, text: string): string[] {
       if (member !== undefined) {
         if (member === "sendMessage" && isAllowedSend(path, value)) { /* chỗ gửi duy nhất */ }
         else if (member !== null && SPECIAL_SEND_MEMBERS.has(member) && isInsideClientMethod(path, value, "sendSpecial")) { /* gửi dạng khác */ }
+        else if (member === UPLOAD_MEMBER && isInsideClientMethod(path, value, "uploadMedia")) { /* tải file lên */ }
         else if (member !== null && ACTION_MEMBERS.has(member) && isInsideClientMethod(path, value, "act")) { /* thao tác thường */ }
         else if (member === null || !ALLOWED_API_MEMBERS.has(member)) report(value, "member not in the allow list");
       } else if (!isAssignmentTarget(value) && !isTruthinessCheck(value)) {
@@ -168,6 +174,9 @@ describe("read-only Zalo boundary", () => {
     const specialCalls = (text: string) => [...text.matchAll(SPECIAL_CALL)].length;
     expect(sources.filter(({ path, text }) => path !== OUTBOX && specialCalls(text) > 0).map(({ path }) => path)).toEqual([]);
     expect(specialCalls(sources.find(({ path }) => path === OUTBOX)?.text ?? "")).toBe(1);
+    const uploadCalls = (text: string) => [...text.matchAll(UPLOAD_CALL)].length;
+    expect(sources.filter(({ path, text }) => path !== OUTBOX && uploadCalls(text) > 0).map(({ path }) => path)).toEqual([]);
+    expect(uploadCalls(sources.find(({ path }) => path === OUTBOX)?.text ?? "")).toBe(1);
     // Module outbox chỉ được nạp ở file route outbox.
     expect(others.filter(({ path, text }) => path !== OUTBOX_API && /["'][./]*\/outbox(\/[^"']*)?["']/.test(text)).map(({ path }) => path)).toEqual([]);
   });
@@ -183,7 +192,7 @@ describe("read-only Zalo boundary", () => {
     expect(sources.filter(({ path, text }) => path !== ACTIONS_API && !path.startsWith("src/actions/") && /["'][./]*\/actions(\/[^"']*)?["']/.test(text)).map(({ path }) => path)).toEqual([]);
     // Hàng chờ thao tác không gửi tin.
     const actions = sources.find(({ path }) => path === ACTIONS)?.text ?? "";
-    expect([...actions.matchAll(SEND_CALL)].length + [...actions.matchAll(SPECIAL_CALL)].length).toBe(0);
+    expect([...actions.matchAll(SEND_CALL)].length + [...actions.matchAll(SPECIAL_CALL)].length + [...actions.matchAll(UPLOAD_CALL)].length).toBe(0);
   });
 
   // Việc nặng (spec 2026-12-23): câu trả lời của chủ tài khoản chỉ được ghi từ lượt bấm nút và lệnh CLI.
@@ -208,6 +217,14 @@ describe("read-only Zalo boundary", () => {
     expect(violations(CLIENT, "class RealZaloClient { async sendMessage() { return this.api.sendSticker(a, b, c); } }")).not.toEqual([]);
     expect(violations(CLIENT, "class RealZaloClient { async read() { return this.api.forwardMessage(a, b, c); } }")).not.toEqual([]);
     expect(violations("src/api/x.ts", "class RealZaloClient { async sendSpecial() { return this.api.sendCard(a, b, c); } }")).not.toEqual([]);
+  });
+
+  it("allows uploads only inside RealZaloClient.uploadMedia, and voice and video only as special sends", () => {
+    expect(violations(CLIENT, "class RealZaloClient { async uploadMedia() { return this.api.uploadAttachment(a, b, c); } }")).toEqual([]);
+    expect(violations(CLIENT, "class RealZaloClient { async sendSpecial() { return this.api.uploadAttachment(a, b, c); } }")).not.toEqual([]);
+    expect(violations(CLIENT, "class RealZaloClient { async uploadMedia() { return this.api.sendVoice(a, b, c); } }")).not.toEqual([]);
+    expect(violations(CLIENT, "class RealZaloClient { async sendSpecial() { return this.api.sendVideo(a, b, c); } }")).toEqual([]);
+    expect(violations("src/outbox/index.ts", "class RealZaloClient { async uploadMedia() { return this.api.uploadAttachment(a, b, c); } }")).not.toEqual([]);
   });
 
   it("allows this.api.sendMessage only inside RealZaloClient.sendMessage", () => {

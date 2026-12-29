@@ -713,6 +713,8 @@ paths:
         Ảnh (.jpg, .jpeg, .png, .webp, .gif), pdf, Office (.doc, .xls, .ppt, .docx, .xlsx, .pptx), .txt, .csv, .zip kiểm chặt:
         byte đầu phải khớp đuôi, ảnh phải đọc được cỡ, txt và csv phải là UTF-8. Video (.mp4, .mov) gửi như tệp.
         Sai: 415 `unsupported_media_type`.
+        Nháp `voice` chỉ nhận một file .m4a hoặc .aac; nháp `video` chỉ nhận một .mp4 và một ảnh bìa .jpg, .jpeg hoặc .png. Gateway xét theo đuôi
+        và byte đầu, không theo `media_type`. Chỗ đó đã có file thì 409 `too_many_files`: xoá file cũ rồi thêm file mới.
       parameters:
         - $ref: "#/components/parameters/DraftId"
       requestBody:
@@ -837,6 +839,9 @@ paths:
         quá giờ thì `failed` với `error=timeout_unknown` (có thể đã đi một phần, không thử lại).
         Có file: Zalo nhận thành nhiều tin (mỗi file một tin, nhiều ảnh gom một album). Đúng một ảnh jpg/png/webp thì chữ là chú thích
         của ảnh; còn lại chữ đi thành một tin riêng trước các file.
+        Nháp `voice`, `video`: thiếu file thì 409 `missing_file`, nháp giữ nguyên. Qua các chốt trên, gateway tải file lên Zalo trước
+        (chờ theo cỡ file, từ 120 giây tới 10 phút), rồi mới gọi lệnh gửi (chờ tối đa 30 giây). Hỏng trước lệnh gửi thì 502 `upload_failed`,
+        `error` bắt đầu bằng `upload_`, chắc chắn chưa gửi gì. Nháp bị bỏ trong lúc tải lên thì không gửi, 409 `invalid_state`.
       parameters:
         - $ref: "#/components/parameters/DraftId"
       requestBody:
@@ -864,7 +869,7 @@ paths:
               schema: { $ref: "#/components/schemas/Error" }
         "500": { $ref: "#/components/responses/Internal" }
         "502":
-          description: Zalo không nhận tin (`send_failed`). Kèm nháp ở trạng thái `failed`.
+          description: Zalo không nhận tin (`send_failed`), hoặc file của nháp `voice`, `video` không tải lên Zalo được và chưa gửi gì (`upload_failed`). Kèm nháp ở trạng thái `failed`.
           content:
             application/json:
               schema:
@@ -1785,7 +1790,7 @@ components:
     Conflict:
       description: |
         Trạng thái không cho phép: `invalid_state` (nháp không còn ở trạng thái cần), `send_disabled` (gửi đang tắt),
-        `no_recent_incoming` (thread không có tin của người khác trong 30 ngày và không nằm trong `SEND_QUIET_GROUPS`), `too_many_files` (nháp đã có 5 file),
+        `no_recent_incoming` (thread không có tin của người khác trong 30 ngày và không nằm trong `SEND_QUIET_GROUPS`), `too_many_files` (nháp đã có 5 file, hoặc nháp `voice`, `video` đã có file ở chỗ đó), `missing_file` (nháp `voice`, `video` thiếu file),
         `file_expired` (byte file của nháp quá 30 ngày đã bị dọn, tạo nháp mới), `quote_gone` (tin được trích dẫn đã bị thu hồi), `target_gone` (thứ thao tác trỏ tới không còn dùng được), `has_other_label` (nhóm đang ở nhãn khác).
       content:
         application/json:
@@ -2194,13 +2199,16 @@ components:
         source: { type: string, enum: [llm, manual] }
         kind:
           type: string
-          enum: [message, sticker, card, link, forward]
+          enum: [message, sticker, card, link, forward, voice, video]
           default: message
           description: |
             `message` chữ (và file như cũ). `sticker` (chữ rỗng, `sticker_id` và `cate_id` lấy từ `GET /v1/stickers`).
             `card` danh thiếp (chữ rỗng, `user_id` là người key thấy được ở `GET /v1/people`, không nhận số điện thoại). `link` (chữ là lời kèm).
             `forward` chuyển tiếp chữ (tối đa 2000 ký tự) của một tin key đọc được vào chính thread của nháp; chữ lấy từ tin gốc, không sửa được.
             Tin đi như chữ của chủ tài khoản, không kèm dấu chuyển tiếp từ ai.
+            `voice` tin thoại (chữ rỗng, không có `options`): cần đúng một file .m4a hoặc .aac.
+            `video` video có khung xem (chữ là chú thích, được rỗng): cần đúng một file .mp4 và một ảnh bìa .jpg hoặc .png.
+            File của hai loại này thêm bằng `/v1/outbox/{id}/files`, thứ tự nào cũng được.
         options: { $ref: "#/components/schemas/DraftOptions" }
     DraftOptions:
       type: object
@@ -2244,6 +2252,9 @@ components:
         user_id: { type: string, minLength: 1, maxLength: 50, pattern: "^\\d{1,30}$" }
         url: { type: string, minLength: 8, maxLength: 2000, description: http hoặc https, không có tên đăng nhập hay mật khẩu. }
         msg_id: { type: string, minLength: 1, maxLength: 200 }
+        duration: { type: integer, minimum: 1, maximum: 36000, description: Loại `video`. Độ dài tính bằng giây. }
+        width: { type: integer, minimum: 1, maximum: 10000, description: Loại `video`. Đi cùng `height`; không có thì lấy cỡ ảnh bìa. }
+        height: { type: integer, minimum: 1, maximum: 10000, description: Loại `video`. Đi cùng `width`. }
     DraftPatch:
       type: object
       additionalProperties: false
@@ -2266,7 +2277,7 @@ components:
         thread_id: { type: string }
         thread_name: { type: [string, "null"] }
         thread_type: { type: string, enum: [group, user] }
-        kind: { type: string, enum: [message, sticker, card, link, forward] }
+        kind: { type: string, enum: [message, sticker, card, link, forward, voice, video] }
         options: { $ref: "#/components/schemas/DraftOptions" }
         zalo_msg_ids:
           type: array
@@ -2281,7 +2292,7 @@ components:
         sent_at: { type: [string, "null"], format: date-time }
         error:
           type: [string, "null"]
-          description: Mã lỗi ngắn khi `failed` (vd `zalo_114`, `network`, `timeout_unknown`, `send_failed`), không phải lời Zalo.
+          description: Mã lỗi ngắn khi `failed` (vd `zalo_114`, `network`, `timeout_unknown`, `send_failed`), không phải lời Zalo. Mã bắt đầu bằng `upload_` (chỉ nháp `voice`, `video`) nghĩa là hỏng trước lệnh gửi, chưa gửi gì.
         created_at: { type: string, format: date-time }
         files:
           type: array
