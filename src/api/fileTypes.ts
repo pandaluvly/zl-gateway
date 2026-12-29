@@ -366,6 +366,35 @@ export function needsWholeFile(filename: string, head: Buffer): boolean {
   return isZip(head) || isOle(head) || ext === "txt" || ext === "csv";
 }
 
+// Box `ftyp` ở đầu file MP4: byte 4–8 là chữ `ftyp`, 8–12 là nhãn loại. Không nhận QuickTime (`qt  `), ảnh HEIC, 3GP.
+const mp4Brand = (b: Buffer): string | null => b.length >= 16 && ascii(b, 4, 8) === "ftyp" ? ascii(b, 8, 12) : null;
+const isM4a = (b: Buffer): boolean => /^(M4A |M4B |mp4[12]|iso[m2-9]|dash)$/.test(mp4Brand(b) ?? "");
+const isMp4Video = (b: Buffer): boolean => /^(M4V |mp4[12]|iso[m2-9]|dash|avc1|MSNV)$/.test(mp4Brand(b) ?? "");
+/** AAC dạng ADTS: 12 bit đồng bộ rồi hai bit layer bằng 0 (mp3 có layer khác 0). */
+const isAdts = (b: Buffer): boolean => b.length >= 7 && b[0] === 0xff && (b[1]! & 0xf6) === 0xf0;
+
+/**
+ * Kiểm file của nháp tin thoại hay video (spec 2026-12-29), theo đuôi và byte đầu, bất kể app khai loại gì.
+ * `voice`: m4a, aac. `video`: mp4, hoặc jpg/png làm bìa. Khác ⇒ FileTypeError.
+ */
+export function checkMediaUpload(draftKind: "voice" | "video", filename: string, bytes: Buffer, zalo: ZaloFileRules | null = null): CheckedUpload {
+  const ext = extensionOf(filename);
+  if (ext && zalo?.restrictedExts.includes(ext)) throw new FileTypeError(`Zalo does not allow .${ext} files`);
+  const accept = (mediaType: string, matches: boolean): CheckedUpload => {
+    if (!matches) throw new FileTypeError("the file content does not match the file extension");
+    return { kind: "file", mediaType, width: null, height: null };
+  };
+  if (draftKind === "voice") {
+    if (ext === "m4a") return accept("audio/mp4", isM4a(bytes));
+    if (ext === "aac") return accept("audio/aac", isAdts(bytes));
+    throw new FileTypeError("a voice draft takes one .m4a or .aac file");
+  }
+  if (ext === "mp4") return accept("video/mp4", isMp4Video(bytes));
+  if (ext === "jpg" || ext === "jpeg") return checkFile(filename, "image/jpeg", bytes);
+  if (ext === "png") return checkFile(filename, "image/png", bytes);
+  throw new FileTypeError("a video draft takes one .mp4 file and one .jpg or .png cover");
+}
+
 /** Kết quả kiểm một file gửi lên. `mediaType` là loại đã biết, hay loại app khai (đúng dạng), không thì octet-stream. */
 export type CheckedUpload = Readonly<{ kind: FileKind; mediaType: string; width: number | null; height: number | null }>;
 

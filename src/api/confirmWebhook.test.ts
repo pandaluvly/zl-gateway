@@ -67,7 +67,7 @@ describe.skipIf(!testDatabaseUrl)("the webhook confirmation channel", () => {
     key = (await createKey(database.pool, { name: "bot", all: true, tags: [], threadIds: [], canManage: true })).key;
   });
   beforeEach(async () => {
-    await query("TRUNCATE action_confirmations, label_backups, zalo_actions RESTART IDENTITY");
+    await query("TRUNCATE action_confirmations, label_backups, action_files, zalo_actions RESTART IDENTITY");
     received = [];
     bridge = () => new Response(null, { status: 204 });
     vi.stubEnv("SEND_MODE", "approve");

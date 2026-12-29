@@ -29,12 +29,24 @@ export class TelegramConfirmChannel {
   constructor(private readonly settings: TelegramConfirmSettings, private readonly request: typeof fetch = fetch) {}
 
   /** Trả mã tin. Không thử lại: hỏng thì thao tác về nháp, app xin lại. */
-  async ask(summary: string, nonce: string): Promise<number> {
+  async ask(summary: string, nonce: string, photoId: number | null = null): Promise<number> {
     const result = record(await this.call("sendMessage", {
       chat_id: this.settings.chatId, ...formatRequest(summary),
+      ...(photoId === null ? {} : { reply_parameters: { message_id: photoId } }),
       reply_markup: { inline_keyboard: [[{ text: "Đồng ý", callback_data: buttonData(nonce, true) }, { text: "Bỏ", callback_data: buttonData(nonce, false) }]] },
     }));
     if (typeof result?.message_id !== "number") throw new TelegramConfirmError("sendMessage", null);
+    return result.message_id;
+  }
+
+  /** Gửi ảnh chủ tài khoản sẽ duyệt, trước câu hỏi. Trả mã tin. */
+  async showPhoto(photo: Buffer, caption: string): Promise<number> {
+    const form = new FormData();
+    form.set("chat_id", this.settings.chatId);
+    form.set("caption", caption);
+    form.set("photo", new Blob([new Uint8Array(photo)], { type: "image/jpeg" }), "anh.jpg");
+    const result = record(await this.call("sendPhoto", form, 60_000));
+    if (typeof result?.message_id !== "number") throw new TelegramConfirmError("sendPhoto", null);
     return result.message_id;
   }
 
@@ -82,12 +94,12 @@ export class TelegramConfirmChannel {
   /** Mã cập nhật của Telegram có thể đếm lại từ số khác sau một tuần im lặng: mỗi đợt đọc bắt đầu lại từ đầu. */
   forgetOffset(): void { this.offset = undefined; }
 
-  private async call(method: string, body: object, timeoutMs = 10_000, signal?: AbortSignal): Promise<unknown> {
+  private async call(method: string, body: object | FormData, timeoutMs = 10_000, signal?: AbortSignal): Promise<unknown> {
     let status: number | null = null;
     try {
       const timeout = AbortSignal.timeout(timeoutMs);
       const response = await this.request(`https://api.telegram.org/bot${this.settings.botToken}/${method}`, {
-        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
+        method: "POST", ...(body instanceof FormData ? { body } : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), signal: signal ? AbortSignal.any([timeout, signal]) : timeout,
       });
       status = response.status;
       const answer = record(await response.json());

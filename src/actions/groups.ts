@@ -3,12 +3,13 @@
 import { isCompleteMemberList, listedMemberUids } from "../listener/groupMembers.js";
 import type { ZaloActionCall } from "../zalo/client.js";
 import type { GroupInfo } from "../zalo/zcaTypes.js";
-import { PlanError, record, settle as settleIn, type Checked, type CheckedPlan, type PeopleOf, type PlanRead } from "./plan.js";
+import { describeImage, refOf, sameImage, toZalo, type ActionImage, type ImageRef } from "./images.js";
+import { avatarPath, PlanError, record, settle as settleIn, type Checked, type CheckedPlan, type PeopleOf, type PlanRead } from "./plan.js";
 import { oneLine } from "./text.js";
 
 export const GROUP_ACTIONS = ["group.create", "group.rename", "group.settings", "group.add_members", "group.invite", "group.remove_members", "group.review_pending",
   "group.add_deputies", "group.remove_deputies", "group.block_members", "group.unblock_members", "group.enable_link", "group.disable_link",
-  "group.transfer_owner", "group.leave", "group.disperse", "group.upgrade_community"] as const;
+  "group.transfer_owner", "group.leave", "group.disperse", "group.upgrade_community", "group.avatar"] as const;
 export type GroupActionName = (typeof GROUP_ACTIONS)[number];
 /** Không tự lùi lại được: tin xác nhận ghi rõ. */
 export const IRREVERSIBLE_GROUP_ACTIONS: ReadonlySet<GroupActionName> = new Set<GroupActionName>(["group.transfer_owner", "group.leave", "group.disperse", "group.upgrade_community"]);
@@ -33,18 +34,18 @@ const RESET = ["bannFeature", "dirtyMedia", "banDuration"] as const;
 type Role = "owner" | "deputy" | "member";
 type Person = { id: string; name: string | null; role: Role | null };
 /** Lưu ở `target`: nhóm và người như Zalo đang ghi. `changes` là giá trị cũ → mới của tên, cài đặt, link. */
-export type GroupTarget = { kind: "group"; name: string | null; role: Role | null; member_count?: number | null; people: Person[]; changes: { field: string; before: string | boolean; after: string | boolean }[] };
+export type GroupTarget = { kind: "group"; name: string | null; role: Role | null; member_count?: number | null; people: Person[]; changes: { field: string; before: string | boolean; after: string | boolean }[]; image?: ImageRef | null };
 export type GroupResult = { changed: boolean; verified?: boolean; group_id?: string; link_enabled?: boolean; different?: string[]; requested_ok?: boolean; done?: { id: string; name: string | null }[]; not_done?: { id: string; name: string | null }[] };
 export type GroupCheck = Checked<GroupResult>;
 export type GroupPlan = CheckedPlan<GroupTarget, GroupResult>;
 
-type Group = Readonly<{ name: string; ownerId: string; deputies: ReadonlySet<string>; members: ReadonlySet<string>; complete: boolean; total: number | null; community: boolean; settings: Readonly<Record<string, unknown>> }>;
+type Group = Readonly<{ name: string; ownerId: string; deputies: ReadonlySet<string>; members: ReadonlySet<string>; complete: boolean; total: number | null; community: boolean; avatar: string; settings: Readonly<Record<string, unknown>> }>;
 
 export function parseGroup(value: unknown, groupId: string): Group | null {
   const info = record(record(value).gridInfoMap)[groupId] as (GroupInfo & Record<string, unknown>) | undefined;
   if (!info || typeof info !== "object" || typeof info.name !== "string" || !info.creatorId || !Array.isArray(info.adminIds)) return null;
   return { name: info.name, ownerId: String(info.creatorId), deputies: new Set(info.adminIds.map(String).filter((id) => id !== String(info.creatorId))),
-    members: listedMemberUids(info), complete: isCompleteMemberList(info), total: typeof info.totalMember === "number" ? info.totalMember : null, community: Number(info.type) === 2, settings: record(info.setting) };
+    members: listedMemberUids(info), complete: isCompleteMemberList(info), total: typeof info.totalMember === "number" ? info.totalMember : null, community: Number(info.type) === 2, avatar: avatarPath(info.avt), settings: record(info.setting) };
 }
 
 const readGroup = async (read: PlanRead, groupId: string): Promise<Group | null> => parseGroup(await read({ name: "getGroupInfo", groupId }), groupId);
@@ -106,7 +107,7 @@ const UNVERIFIED: GroupCheck = { error: "group_unverified", result: { changed: t
  * `peopleOf` chỉ trả người gateway đã biết. `recheckMs`: Zalo có thể trả bản cũ ngay sau khi ghi, nên lệch thì chờ rồi đọc thêm đúng một lần.
  * `running`: đang chạy thật; mọi thứ đã đúng như muốn thì `call` là null thay vì báo lỗi.
  */
-export async function planGroup(action: GroupActionName, params: Record<string, unknown>, groupId: string | null, deps: Readonly<{ read: PlanRead; peopleOf: PeopleOf; ownId: string; running?: boolean; recheckMs?: number }>): Promise<GroupPlan> {
+export async function planGroup(action: GroupActionName, params: Record<string, unknown>, groupId: string | null, deps: Readonly<{ read: PlanRead; peopleOf: PeopleOf; ownId: string; image?: ActionImage | null; running?: boolean; recheckMs?: number }>): Promise<GroupPlan> {
   const { read, ownId, running = false, recheckMs = 5_000 } = deps;
   const uids = action === "group.invite" || action === "group.transfer_owner" ? [params.uid as string] : (params.uids as string[] | undefined) ?? [];
   if (uids.includes(ownId)) throw new PlanError("invalid_params", "uids must not include the account owner");
@@ -208,6 +209,16 @@ export async function planGroup(action: GroupActionName, params: Record<string, 
         check: async () => {
           const now = await settle(look, (state) => state.name === name);
           return now === null ? UNVERIFIED : { error: now.name === name ? null : "group_mismatch", result: { changed: true } };
+        } };
+    }
+    case "group.avatar": {
+      const image = deps.image ?? null;
+      // Zalo dùng chung một khoá cho tên và ảnh nhóm.
+      if (role === "member" && group.settings.blockName !== 0) throw new PlanError("not_allowed", "Members cannot change the picture of this group");
+      return { target: { ...targetOf([]), image: image && refOf(image) }, call: image && { name: "changeGroupAvatar", groupId, image: toZalo(image) }, writeKey,
+        check: async () => {
+          const now = await settle(look, (state) => state.avatar !== group.avatar);
+          return now === null ? UNVERIFIED : { error: now.avatar !== group.avatar ? null : "group_mismatch", result: { changed: true } };
         } };
     }
     case "group.settings": {
@@ -363,7 +374,7 @@ export function sameGroupTarget(stored: unknown, current: GroupTarget): boolean 
     const target = value as GroupTarget;
     return JSON.stringify([target.name, target.role, target.people.map(({ id, role }) => [id, role]), target.changes.map(({ field, before, after }) => [field, before, after])]);
   };
-  return record(stored).kind === "group" && key(stored) === key(current);
+  return record(stored).kind === "group" && key(stored) === key(current) && sameImage(record(stored).image, current.image);
 }
 
 const SETTING_TEXT: Readonly<Record<GroupSettingName, string>> = {
@@ -381,6 +392,7 @@ export function describeGroup(action: GroupActionName, params: Record<string, un
   switch (action) {
     case "group.create": return [`Tạo nhóm mới tên “${String(change?.after)}”, thêm ${people.length} người:`, ...people];
     case "group.rename": return ["Đổi tên nhóm, cả nhóm đều thấy.", `Tên cũ: ${String(change?.before)}`, `Tên mới: ${String(change?.after)}`];
+    case "group.avatar": return ["Đổi ảnh nhóm, cả nhóm đều thấy.", describeImage(target.image)];
     case "group.settings": return ["Đổi cài đặt nhóm:", ...target.changes.map(({ field, before, after }) => `- ${SETTING_TEXT[field as GroupSettingName]}: ${before ? "bật" : "tắt"} → ${after ? "BẬT" : "TẮT"}`)];
     case "group.add_members": return [`Thêm ${people.length} người vào nhóm:`, ...people];
     case "group.invite": return ["Mời vào nhóm, gateway không rút lại lời mời được:", ...people];

@@ -1,6 +1,7 @@
 // Việc nặng: chỉ chạy sau khi chủ tài khoản đồng ý ở kênh riêng (spec 2026-12-23 xác nhận việc nặng).
 // Thêm loại nặng là thêm một dòng ở đây; thiếu câu mô tả thì không biên dịch được.
 import { ACCOUNT_ACTIONS, describeAccount, type AccountActionName, type AccountTarget } from "./account.js";
+import { BANK_ACTIONS, describeBank, type BankActionName, type BankTarget } from "./bank.js";
 import { describeFriend, HEAVY_FRIEND_ACTIONS, IRREVERSIBLE_FRIEND_ACTIONS, type FriendTarget, type HeavyFriendActionName } from "./friends.js";
 import { describeGroup, GROUP_ACTIONS, IRREVERSIBLE_GROUP_ACTIONS, type GroupActionName, type GroupTarget } from "./groups.js";
 import { describeMessages, MESSAGE_ACTIONS, type MessageActionName, type MessagesTarget } from "./messages.js";
@@ -8,7 +9,7 @@ import { oneLine } from "./text.js";
 import { describeAutoReply, type AutoReplyTarget } from "./autoReplies.js";
 import type { ActionName } from "./catalog.js";
 
-export type HeavyActionName = Extract<ActionName, "confirm.test" | "auto_reply.create" | "auto_reply.update" | GroupActionName | HeavyFriendActionName | AccountActionName | MessageActionName>;
+export type HeavyActionName = Extract<ActionName, "confirm.test" | "auto_reply.create" | "auto_reply.update" | GroupActionName | HeavyFriendActionName | AccountActionName | MessageActionName | BankActionName>;
 type Heavy = Readonly<{
   /** Việc sắp làm và ai bị ảnh hưởng, mỗi ý một dòng. */
   describe: (params: Record<string, unknown>, target: unknown) => string[];
@@ -21,6 +22,7 @@ const group = (action: GroupActionName): Heavy => ({ describe: (params, target) 
 const friend = (action: HeavyFriendActionName): Heavy => ({ describe: (params, target) => describeFriend(action, params, target as FriendTarget), irreversible: IRREVERSIBLE_FRIEND_ACTIONS.has(action) });
 const account = (action: AccountActionName): Heavy => ({ describe: (params, target) => describeAccount(action, params, target as AccountTarget), irreversible: action === "conversation.delete" });
 const message = (action: MessageActionName): Heavy => ({ describe: (_params, target) => describeMessages(action, target as MessagesTarget), irreversible: true });
+const bank = (action: BankActionName): Heavy => ({ describe: (_params, target) => describeBank(action, target as BankTarget), irreversible: action === "bank_card.send" });
 
 const HEAVY: Readonly<Record<HeavyActionName, Heavy>> = {
   "confirm.test": { describe: () => ["Thử nút xác nhận. Không đổi gì trên Zalo."], irreversible: false },
@@ -30,6 +32,7 @@ const HEAVY: Readonly<Record<HeavyActionName, Heavy>> = {
   ...Object.fromEntries(HEAVY_FRIEND_ACTIONS.map((action) => [action, friend(action)])) as Record<HeavyFriendActionName, Heavy>,
   ...Object.fromEntries(ACCOUNT_ACTIONS.map((action) => [action, account(action)])) as Record<AccountActionName, Heavy>,
   ...Object.fromEntries(MESSAGE_ACTIONS.map((action) => [action, message(action)])) as Record<MessageActionName, Heavy>,
+  ...Object.fromEntries(BANK_ACTIONS.map((action) => [action, bank(action)])) as Record<BankActionName, Heavy>,
 };
 
 export const isHeavy = (action: ActionName): action is HeavyActionName => Object.hasOwn(HEAVY, action);

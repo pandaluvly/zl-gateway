@@ -36,6 +36,7 @@ Biến môi trường (xem `.env.example`):
 | `SEND_MAX_PER_DAY` | tuỳ chọn: trần tin gửi đi trong 24 giờ, mặc định 50, tối đa 100. Càng cao thì tài khoản càng dễ bị Zalo khoá. |
 | `SEND_MAX_PER_10_MIN` | tuỳ chọn: trần tin gửi đi trong 10 phút, mặc định 10, tối đa 30. App gửi nhiều nơi nên tự giãn cách từng tin, đừng gửi dồn |
 | `SEND_QUIET_GROUPS` | tuỳ chọn: id các nhóm quen vẫn gửi được dù 30 ngày qua không ai khác nhắn, cách nhau dấu phẩy. Chỉ áp cho nhóm, không áp cho chat riêng hay thao tác khác; các chốt còn lại giữ nguyên |
+| `BANK_ACCOUNTS` | tuỳ chọn: tài khoản ngân hàng được phép gửi thẻ, dạng JSON như trong `.env.example`. `bank` là tên trong danh sách ngân hàng của zca-js (`ACB`, `BIDV`, `Vietcombank`…), `holder` viết hoa không dấu. Trống hay sai thì phần ngân hàng đóng |
 | `MAX_DOWNLOAD_BYTES` | tuỳ chọn: trần tải hộ file khách gửi, mặc định 2 GB |
 
 Chạy xong thì đăng nhập: trong container gõ `node dist/cli.js login:qr`, quét mã QR gửi về Telegram bằng app Zalo của người mới. Migration tự chạy lúc khởi động.

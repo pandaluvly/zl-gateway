@@ -149,7 +149,7 @@ curl -sS -H "Authorization: Bearer $ZG_KEY" -H "Content-Type: video/mp4" \
 ```
 
 - Mỗi nháp nhận tối đa 5 file. Gateway có `OUTBOX_FILES_DIR` (cất file trên đĩa): 100 MB mỗi file và mỗi nháp. Không có: 20 MB mỗi file, 25 MB tổng. Route base64 luôn chỉ nhận tới 20 MB một file. Zalo còn có trần riêng cho tài khoản; gateway ghi trần đó vào log lúc đăng nhập và báo 413 khi file vượt.
-- Loại được nhận: mọi đuôi, trừ chương trình, script và gói cài đặt (exe, msi, bat, ps1, js, jar, apk, ipa, dmg, pkg, sh, py, dll, html, svg…) và trừ đuôi Zalo cấm. Nội dung là chương trình thì bị từ chối dù đổi đuôi. Ảnh jpg, png, webp, gif, file pdf, Office, txt, csv, zip còn được kiểm chặt: nội dung phải đúng loại theo đuôi. Sai thì 415 `unsupported_media_type`. Video mp4, mov gửi như tệp. Zip không được chứa chương trình, gói cài đặt hay file nén lồng bên trong.
+- Loại được nhận: mọi đuôi, trừ chương trình, script và gói cài đặt (exe, msi, bat, ps1, js, jar, apk, ipa, dmg, pkg, sh, py, dll, html, svg…) và trừ đuôi Zalo cấm. Nội dung là chương trình thì bị từ chối dù đổi đuôi. Ảnh jpg, png, webp, gif, file pdf, Office, txt, csv, zip còn được kiểm chặt: nội dung phải đúng loại theo đuôi. Sai thì 415 `unsupported_media_type`. Trong nháp chữ, video mp4, mov gửi như tệp; muốn có khung xem thì dùng [nháp video](#tin-thoại-và-video-từ-29122026). Zip không được chứa chương trình, gói cài đặt hay file nén lồng bên trong.
 - Bỏ một file khỏi nháp: `DELETE /v1/outbox/<id>/files/<file_id>`. Thêm hay bỏ file chỉ làm được khi nháp còn `draft`.
 - `GET /v1/outbox/<id>` trả nháp kèm danh sách `files` (tên, loại, cỡ), không kèm nội dung file.
 
@@ -202,9 +202,32 @@ Tạo nháp vẫn qua `POST /v1/outbox`, thêm hai trường `kind` và `options
 - **Link**: `"kind": "link"`, `url` là http hoặc https, chữ là lời kèm.
 - **Chuyển tiếp**: `"kind": "forward"`, `msg_id` là tin key đọc được. Gateway chép chữ của tin đó (tối đa 2000 ký tự) vào nháp và gửi vào chính cuộc chat của nháp. Trên Zalo, tin hiện như chữ của chủ tài khoản, không có dòng “chuyển tiếp từ ai”. Nháp chuyển tiếp không sửa chữ được; muốn khác thì bỏ nháp, tạo nháp chữ.
 
-Sửa nháp (`PATCH`) không gửi `options` thì gateway giữ tham số cũ và kiểm lại theo chữ mới. Ví dụ chữ ngắn đi làm @tên lệch ra ngoài thì báo 400 `invalid_options`. Sai tham số luôn là 400 `invalid_options` kèm lý do. File chỉ thêm được vào nháp chữ.
+Sửa nháp (`PATCH`) không gửi `options` thì gateway giữ tham số cũ và kiểm lại theo chữ mới. Ví dụ chữ ngắn đi làm @tên lệch ra ngoài thì báo 400 `invalid_options`. Sai tham số luôn là 400 `invalid_options` kèm lý do. File chỉ thêm được vào nháp chữ, nháp tin thoại và nháp video.
 
 Gửi xong, nháp có `zalo_msg_ids`: mã tin Zalo trả về, dùng sau này để thu hồi tin gateway đã gửi.
+
+## Tin thoại và video (từ 29/12/2026)
+
+File âm thanh trong nháp chữ tới người nhận như một tệp phải tải về. Dùng `"kind": "voice"` thì nó thành tin thoại bấm nghe ngay. `"kind": "video"` cũng vậy: video có ảnh bìa và bấm xem ngay.
+
+```bash
+# 1. Tạo nháp video. Chữ là chú thích, được để rỗng.
+curl -s -H "Authorization: Bearer $ZG_KEY" -H 'content-type: application/json' \
+  -d '{"thread_id": "<id>", "source": "llm", "kind": "video", "text": "Toàn cảnh sân khấu", "options": {"duration": 12}}' \
+  http://zl-gateway:8790/v1/outbox
+# 2. Thêm video và ảnh bìa, thứ tự nào cũng được.
+curl -s -H "Authorization: Bearer $ZG_KEY" -H 'content-type: video/mp4' -T san-khau.mp4 'http://zl-gateway:8790/v1/outbox/<id>/files?filename=san-khau.mp4'
+curl -s -H "Authorization: Bearer $ZG_KEY" -H 'content-type: image/jpeg' -T bia.jpg 'http://zl-gateway:8790/v1/outbox/<id>/files?filename=bia.jpg'
+```
+
+- **Tin thoại** cần đúng một file `.m4a` hoặc `.aac`, chữ rỗng, không có `options`. Mp3 chưa nhận, đổi sang m4a trước.
+- **Video** cần đúng một file `.mp4` và một ảnh bìa `.jpg` hoặc `.png`. `options` có `duration` (giây), `width`, `height`, đều không bắt buộc. Không khai cỡ thì gateway lấy cỡ ảnh bìa, nên hãy dùng một khung hình cắt từ chính video.
+- Đổi file thì xoá file cũ trước, không thì 409 `too_many_files`. Gửi khi thiếu file thì 409 `missing_file`, nháp giữ nguyên.
+- Trần cỡ file, người bấm gửi và mọi chốt gửi giống nháp chữ. Mỗi nháp tính một lần gửi.
+
+Lúc gửi, gateway tải file lên máy chủ Zalo rồi mới gửi tin, nên có thể mất vài phút với file lớn. App gọi `send` phải chờ được chừng đó. Hỏng thì xem mã lỗi:
+- 502 `upload_failed` (cột `error` bắt đầu bằng `upload_`): chưa có gì tới người nhận, tạo nháp mới rồi gửi lại được.
+- 502 `send_failed`: hỏng ở lệnh gửi. Nếu `error` là `timeout_unknown` hay `network` thì tin có thể đã đi, mở Zalo xem trước khi soạn lại.
 
 ## Thao tác thường trên Zalo: poll, nhắc hẹn, ghi chú, cảm xúc, thu hồi (từ 22/12/2026)
 
@@ -457,3 +480,32 @@ Mọi thao tác ở đây đều cần chủ tài khoản đồng ý. `message.*
 - Zalo ghi đè cả tên, ngày sinh và giới tính mỗi lần đổi hồ sơ. Gateway đọc bản hiện tại rồi chỉ thay mục được yêu cầu. Không đọc được đủ ba mục, hoặc không chắc đây là tài khoản cá nhân, thì từ chối (`not_supported`).
 - Gateway đọc lại sau khi ghi. Lệch thì báo `conversation_mismatch`, `profile_mismatch`; không đọc được thì báo `conversation_unverified`, `profile_unverified`. `conversation.delete` không đọc lại được nên chỉ có thể báo `conversation_unverified`.
 - `target` của `profile.*` có ngày sinh, tiểu sử của chủ tài khoản: key không có quyền `manage` chỉ thấy `{"kind": "profile"}`, và `params` rỗng.
+
+## Đổi ảnh đại diện, ảnh nhóm
+
+`profile.avatar` (cả tài khoản) và `group.avatar` (kèm `thread_id`) không có tham số. Tạo nháp, tải ảnh lên, rồi xin chạy:
+
+```bash
+curl -s -X PUT -H "Authorization: Bearer $ZG_KEY" -H 'content-type: image/jpeg' --data-binary @anh.jpg http://zl-gateway:8790/v1/actions/<id>/image
+curl -s -H "Authorization: Bearer $ZG_KEY" -H 'content-type: application/json' -d '{"confirm": true}' http://zl-gateway:8790/v1/actions/<id>/run
+```
+
+- Chỉ JPEG, tối đa 5 MB, mỗi cạnh 100 đến 5000 điểm ảnh, cạnh dài không quá 2 lần cạnh ngắn. Chỉ key đã tạo nháp tải được ảnh.
+- Chủ tài khoản thấy ảnh trên Telegram ngay trước câu hỏi. Xin rồi thì không đổi ảnh được nữa. Kênh `cli` và `webhook` không hiện được ảnh, nên báo 409 `confirm_no_image`.
+- Gateway không gỡ thông tin ẩn trong ảnh (như nơi chụp). Gỡ trước khi tải lên.
+- Ảnh cũ không được giữ lại. Muốn quay về thì tải ảnh cũ lên lại.
+- Đọc lại mà Zalo vẫn hiện ảnh cũ thì báo chưa rõ kết quả (`profile_mismatch`, `group_mismatch`).
+
+## Ngân hàng
+
+Đóng cho tới khi người cài khai `BANK_ACCOUNTS`. App gửi mã tài khoản, không gửi được số tài khoản. `GET /v1/bank-accounts` cho biết mã nào dùng được và Zalo đang lưu gì, số chỉ hiện 4 số cuối.
+
+| Thao tác | Tham số |
+|---|---|
+| `bank_card.send`, kèm `thread_id` | `account` |
+| `bank_account.create` | `account` |
+| `bank_account.update` | `bank_account_id`, `account` |
+| `bank_account.delete` | `bank_account_id` |
+
+- Tin xác nhận gửi chủ tài khoản ghi đủ ngân hàng, số tài khoản và tên.
+- `bank_card.send` cần có người khác nhắn trong 30 ngày, và không thu hồi được qua gateway. Zalo không trả mã tin, nên gateway chờ tối đa 20 giây để thấy thẻ quay về; không thấy thì báo `bank_unverified`. Mở Zalo xem trước khi gửi lại.

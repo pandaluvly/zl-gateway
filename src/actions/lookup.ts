@@ -5,6 +5,7 @@ import type { ZaloReadCall, ZaloThreadKind } from "../zalo/client.js";
 import { sameRule, type AutoReplyPlan, type AutoReplyTarget } from "./autoReplies.js";
 import { sameAccountTarget } from "./account.js";
 import type { CheckedTarget } from "./checked.js";
+import { sameBankTarget } from "./bank.js";
 import { sameFriendTarget } from "./friends.js";
 import { sameGroupTarget } from "./groups.js";
 import { sameMessagesTarget } from "./messages.js";
@@ -93,6 +94,7 @@ export function sameTarget(stored: unknown, current: StoredTarget): boolean {
   if (current.kind === "friend") return sameFriendTarget(stored, current);
   if (current.kind === "group") return sameGroupTarget(stored, current);
   if (current.kind === "messages") return sameMessagesTarget(stored, current);
+  if (current.kind === "bank") return sameBankTarget(stored, current);
   if (current.kind === "conversation" || current.kind === "profile") return sameAccountTarget(stored, current);
   if (current.kind === "label") return old.label === current.label && old.current_label === current.current_label;
   if (old.title !== current.title) return false;

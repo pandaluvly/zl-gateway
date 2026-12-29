@@ -9,17 +9,19 @@ import { isQuietGroupAllowed, readSendMaxPer10Min, readSendMaxPerDay, readSendMo
 import { errorCode, isNetworkError } from "../errors.js";
 import { logger } from "../logger.js";
 import { hasRecentIncoming, INCOMING_DAYS } from "../recentIncoming.js";
+import { isHttpsZaloUrl } from "../zalo/mediaUrl.js";
 import { quoteFromRaw } from "../zalo/quote.js";
 import type { ZaloAttachment, ZaloClient, ZaloMessageExtras, ZaloQuote, ZaloSpecialSend, ZaloThreadKind } from "../zalo/client.js";
 
 export * from "./autoReplyRules.js";
 
 export type OutboxSource = "manual" | "auto_rule" | "llm";
-/** Loại nháp (spec 2026-12-22 B2): `message` là chữ (và file) như cũ. */
-export type OutboxKind = "message" | "sticker" | "card" | "link" | "forward";
+/** Loại nháp (spec 2026-12-22 B2): `message` là chữ (và file) như cũ. `voice`, `video` (spec 2026-12-29): file ở outbox_files, tải lên Zalo trước rồi gửi. */
+export type OutboxKind = "message" | "sticker" | "card" | "link" | "forward" | "voice" | "video";
 /**
  * Tham số của nháp, đã kiểm ở src/api/outbox.ts. `message`: quote_msg_id, mentions, styles, urgency.
  * `sticker`: sticker_id, cate_id, type. `card`: user_id. `link`: url. `forward`: msg_id (tin gốc, chữ đã chép vào `text`).
+ * `video`: duration (giây), width, height; `voice`: không có.
  */
 export type OutboxOptions = Readonly<Record<string, unknown>>;
 export type OutboxStatus = "draft" | "approved" | "sent" | "rejected" | "failed";
@@ -81,6 +83,22 @@ export class OutboxStateError extends Error {
 export class OutboxFileLimitError extends Error {
   override readonly name = "OutboxFileLimitError";
   constructor(readonly limit: "count" | "size" | "total") { super(`outbox file limit reached: ${limit}`); }
+}
+
+/** Nháp voice, video đã có file ở chỗ đó, hoặc file không thuộc loại nháp này nhận. */
+export class OutboxFileSlotError extends Error {
+  override readonly name = "OutboxFileSlotError";
+  constructor(kind: "voice" | "video") {
+    super(kind === "voice" ? "A voice draft holds exactly one audio file" : "A video draft holds exactly one mp4 file and one cover image");
+  }
+}
+
+/** Nháp voice thiếu file âm thanh, hay nháp video thiếu mp4 hoặc ảnh bìa. */
+export class OutboxMissingFileError extends Error {
+  override readonly name = "OutboxMissingFileError";
+  constructor(kind: "voice" | "video") {
+    super(kind === "voice" ? "The voice draft needs its audio file; it is unchanged" : "The video draft needs one mp4 file and one cover image; it is unchanged");
+  }
 }
 
 /** Ổ đĩa tệp kèm đã gần đầy, hoặc vượt hạn ngạch tổng. */
@@ -154,6 +172,37 @@ function specialSend(kind: OutboxKind, o: OutboxOptions, text: string): ZaloSpec
   }
 }
 
+type MediaFile = Readonly<{ kind: OutboxFileKind; media_type: string; width: number | null; height: number | null }>;
+/** Nháp voice, video: file tải lên theo thứ tự `files`, rồi `build` dựng lệnh gửi từ link Zalo trả (cùng thứ tự). */
+type MediaPlan<T> = Readonly<{ files: readonly T[]; build: (urls: readonly string[]) => ZaloSpecialSend }>;
+
+/** Loại file này có thuộc nháp voice hay video không, và là ảnh bìa hay file chính. */
+const mediaSlot = (kind: "voice" | "video", file: Pick<MediaFile, "kind" | "media_type">): "main" | "cover" | null => {
+  if (kind === "voice") return file.media_type.startsWith("audio/") ? "main" : null;
+  if (file.media_type === "video/mp4") return "main";
+  return file.kind === "image" ? "cover" : null;
+};
+
+/** Kiểm đủ file và tham số TRƯỚC khi đụng Zalo; loại nháp khác ⇒ null. */
+function mediaPlan<T extends MediaFile>(kind: OutboxKind, o: OutboxOptions, text: string, files: readonly T[]): MediaPlan<T> | null {
+  if (kind !== "voice" && kind !== "video") return null;
+  const main = files.filter((file) => mediaSlot(kind, file) === "main"), covers = files.filter((file) => mediaSlot(kind, file) === "cover");
+  if (main.length !== 1 || covers.length !== (kind === "video" ? 1 : 0) || files.length !== main.length + covers.length) throw new OutboxMissingFileError(kind);
+  if (kind === "voice") return { files: main, build: ([voiceUrl]) => ({ name: "sendVoice", voiceUrl: voiceUrl! }) };
+  const [cover] = covers;
+  // Không khai cỡ thì lấy cỡ ảnh bìa: thường là một khung hình của video, nên ít nhất đúng tỉ lệ dọc hay ngang.
+  const width = positiveInt(o.width ?? cover!.width), height = positiveInt(o.height ?? cover!.height);
+  const duration = o.duration === undefined ? undefined : positiveInt(o.duration);
+  if (width === null || height === null || duration === null) throw new OutboxInvalidOptionsError();
+  return {
+    files: [...main, ...covers],
+    build: ([videoUrl, thumbnailUrl]) => ({
+      name: "sendVideo", videoUrl: videoUrl!, thumbnailUrl: thumbnailUrl!, msg: text, width, height,
+      ...(duration !== undefined ? { durationMs: duration * 1000 } : {}),
+    }),
+  };
+}
+
 /** Thread không có tin của người khác trong 30 ngày: không nhắn lạnh. */
 export class OutboxNoRecentIncomingError extends Error {
   override readonly name = "OutboxNoRecentIncomingError";
@@ -175,6 +224,8 @@ export class OutboxUnavailableError extends Error {
 export class OutboxSendFailedError extends Error {
   override readonly name = "OutboxSendFailedError";
   constructor(readonly item: OutboxItem) { super("Zalo did not accept the message"); }
+  /** Mã `upload_…`: hỏng trước lệnh gửi, chắc chắn chưa có gì tới người nhận. */
+  get nothingSent(): boolean { return this.item.error?.startsWith("upload_") ?? false; }
 }
 
 export const SEND_LIMITS = Object.freeze({ shortWindowMinutes: 10, incomingDays: INCOMING_DAYS, timeoutMs: 30_000, fileTimeoutMs: 120_000 });
@@ -204,10 +255,25 @@ export const sendTimeoutMs = (totalBytes: number | null): number => totalBytes =
 /** Mã lỗi ngắn cho cột `error`: không chép message (có thể chứa nội dung hay ngữ cảnh phiên). */
 export function sendErrorCode(error: unknown): string {
   if (error instanceof Error && error.message === "zalo_send_timeout") return "timeout_unknown";
+  // zca-js đọc cỡ file bằng HEAD trước khi gửi tin thoại, video; hỏng ở đó thì chưa gửi.
+  if (error instanceof Error && /^Unable to get (voice|video) content/.test(error.message)) return "upload_unreadable";
   if (isNetworkError(error)) return "network";
   const code = errorCode(error);
   if (code !== undefined && /^-?\d{1,6}$/.test(code)) return `zalo_${code}`;
   return "send_failed";
+}
+
+/** Lỗi ở bước tải lên do gateway tự nhận ra. Mã luôn bắt đầu bằng `upload_`. */
+class UploadError extends Error {
+  override readonly name = "UploadError";
+  constructor(readonly code: "upload_timeout" | "upload_failed" | "upload_unknown_host" | "upload_send_disabled") { super(code); }
+}
+
+/** Mã lỗi ngắn của bước tải lên (chưa gửi gì): `upload_timeout`, `upload_network`, `upload_zalo_114`, `upload_failed`… */
+export function uploadErrorCode(error: unknown): string {
+  if (error instanceof UploadError) return error.code;
+  const code = sendErrorCode(error);
+  return code === "send_failed" ? "upload_failed" : `upload_${code}`;
 }
 
 type SendRow = OutboxItem & { thread_type: ZaloThreadKind; owner_uid: string | null };
@@ -265,8 +331,8 @@ export class OutboxService {
    */
   async checkRoom(id: string, size: number): Promise<void> {
     if (size > this.limits.maxFileBytes) throw new OutboxFileLimitError("size");
-    const found = await this.database.query<{ status: OutboxStatus; count: number; total: string; disk: string }>(
-      `SELECT o.status,
+    const found = await this.database.query<{ status: OutboxStatus; kind: OutboxKind; count: number; total: string; disk: string }>(
+      `SELECT o.status, o.kind,
          (SELECT count(*)::int FROM outbox_files f WHERE f.outbox_id = o.id) AS count,
          (SELECT coalesce(sum(size), 0)::text FROM outbox_files f WHERE f.outbox_id = o.id) AS total,
          (SELECT coalesce(sum(size), 0)::text FROM outbox_files f WHERE f.on_disk AND f.purged_at IS NULL) AS disk
@@ -275,6 +341,7 @@ export class OutboxService {
     );
     const row = found.rows[0];
     if (row?.status !== "draft") throw new OutboxStateError(id, "attach");
+    if ((row.kind === "voice" && row.count >= 1) || (row.kind === "video" && row.count >= 2)) throw new OutboxFileSlotError(row.kind);
     if (row.count >= this.limits.perDraft) throw new OutboxFileLimitError("count");
     if (Number(row.total) + size > this.limits.maxTotalBytes) throw new OutboxFileLimitError("total");
     if (this.filesDir) {
@@ -326,7 +393,7 @@ export class OutboxService {
       const sha256 = staged ? staged.sha256 : createHash("sha256").update(bytes!).digest("hex");
       return await this.inTransaction(async (db) => {
         const draft = await db.query<{ status: OutboxStatus; kind: OutboxKind }>("SELECT status, kind FROM outbox WHERE id = $1 FOR UPDATE", [id]);
-        if (draft.rows[0]?.status !== "draft" || draft.rows[0].kind !== "message") throw new OutboxStateError(id, "attach");
+        if (draft.rows[0]?.status !== "draft" || !["message", "voice", "video"].includes(draft.rows[0].kind)) throw new OutboxStateError(id, "attach");
         const existing = await db.query<{ count: number; total: string }>(
           "SELECT count(*)::int AS count, coalesce(sum(size), 0)::text AS total FROM outbox_files WHERE outbox_id = $1",
           [id],
@@ -334,6 +401,12 @@ export class OutboxService {
         const { count = 0, total = "0" } = existing.rows[0] ?? {};
         if (count >= this.limits.perDraft) throw new OutboxFileLimitError("count");
         if (Number(total) + size > this.limits.maxTotalBytes) throw new OutboxFileLimitError("total");
+        const { kind } = draft.rows[0];
+        if (kind === "voice" || kind === "video") {
+          const slot = mediaSlot(kind, { kind: file.kind, media_type: file.mediaType });
+          const held = await db.query<{ kind: OutboxFileKind; media_type: string }>("SELECT kind, media_type FROM outbox_files WHERE outbox_id = $1", [id]);
+          if (slot === null || held.rows.some((row) => mediaSlot(kind, row) === slot)) throw new OutboxFileSlotError(kind);
+        }
         const onDisk = this.filesDir !== null;
         const inserted = await db.query<OutboxFile>(
           `INSERT INTO outbox_files (outbox_id,kind,filename,media_type,size,sha256,width,height,data,created_by,on_disk)
@@ -450,6 +523,7 @@ export class OutboxService {
    *
    * Thứ tự: SEND_MODE (không đụng DB) → khoá gửi → nháp còn `draft` (có chữ hoặc file, file còn byte) → có tin người khác trong 30 ngày (trừ nhóm trong SEND_QUIET_GROUPS)
    * → trần SEND_MAX_PER_10_MIN tin/10 phút (mặc định 10) và SEND_MAX_PER_DAY tin/24 giờ (mặc định 50) → có phiên Zalo → `draft`→`approved` → gọi Zalo → `sent` hoặc `failed`.
+   * Nháp voice, video có thêm một bước trước khi gọi lệnh gửi: tải file lên Zalo (`uploadForSend`). Hỏng ở đó thì `failed` với mã `upload_…`.
    */
   async send(id: string, approvedBy: string): Promise<OutboxItem> {
     // Đọc tại thời điểm gọi, không nhớ từ lúc khởi động.
@@ -459,7 +533,7 @@ export class OutboxService {
       throw new OutboxDisabledError();
     }
 
-    const { item, client, attachments, quote, special } = await this.inTransaction(async (db) => {
+    const { item, client, attachments, quote, special: plainSpecial, media } = await this.inTransaction(async (db) => {
       await db.query("SELECT pg_advisory_xact_lock(hashtext($1))", [SEND_LOCK]);
       const found = await db.query<SendRow>(
         `SELECT o.id::text AS id, o.status, o.text, o.kind, o.options, o.thread_id, t.type AS thread_type, a.zalo_uid AS owner_uid
@@ -471,14 +545,15 @@ export class OutboxService {
       if (!row || row.status !== "draft") throw new OutboxStateError(id, "send");
 
       // Mỗi nháp là MỘT lần gửi dù có bao nhiêu file. Byte đọc trong khoá, cùng lúc với trạng thái.
-      const files = await db.query<{ id: string; kind: OutboxFileKind; filename: string; size: number; width: number | null; height: number | null;
+      const files = await db.query<{ id: string; kind: OutboxFileKind; filename: string; media_type: string; size: number; width: number | null; height: number | null;
         data: Buffer | null; on_disk: boolean; purged_at: Date | null; sha256: string }>(
-        "SELECT id::text AS id, kind, filename, size, width, height, data, on_disk, purged_at, sha256 FROM outbox_files WHERE outbox_id = $1 ORDER BY id",
+        "SELECT id::text AS id, kind, filename, media_type, size, width, height, data, on_disk, purged_at, sha256 FROM outbox_files WHERE outbox_id = $1 ORDER BY id",
         [id],
       );
       if (row.kind === "message" && row.text.trim() === "" && files.rows.length === 0) throw new OutboxEmptyError();
       if (row.kind === "forward" && row.text.trim() === "") throw new OutboxEmptyError();
       const special = specialSend(row.kind, row.options, row.text);
+      const media = mediaPlan(row.kind, row.options, row.text, files.rows);
       // Trích dẫn: đọc lại tin gốc trong khoá (phải còn, cùng cuộc chat, chưa thu hồi). Hỏng thì không gửi thiếu.
       let quote: ZaloQuote | undefined;
       const quoteId = row.kind === "message" ? row.options.quote_msg_id : undefined;
@@ -493,7 +568,7 @@ export class OutboxService {
       }
       if (files.rows.some((file) => file.purged_at !== null || (!file.on_disk && file.data === null))) throw new OutboxFileExpiredError();
       const attachments: ZaloAttachment[] = [];
-      for (const file of files.rows) {
+      for (const file of media?.files ?? files.rows) {
         let data = file.data;
         if (file.on_disk) {
           if (!this.filesDir) throw new OutboxFileExpiredError();
@@ -531,8 +606,11 @@ export class OutboxService {
         [id, approvedBy],
       );
       if (!approved.rows[0]) throw new OutboxStateError(id, "send");
-      return { item: { ...approved.rows[0], thread_type: row.thread_type }, client, attachments, quote, special };
+      return { item: { ...approved.rows[0], thread_type: row.thread_type }, client, attachments, quote, special, media };
     });
+
+    // Bước tải lên tách hẳn khỏi lệnh gửi: quá giờ ở đây thì lệnh gửi không bao giờ được gọi, dù Zalo báo tải xong muộn.
+    const special = media ? media.build(await this.uploadForSend(client, item, attachments)) : plainSpecial;
 
     let timer: NodeJS.Timeout | undefined;
     let msgIds: readonly string[];
@@ -542,18 +620,11 @@ export class OutboxService {
         : client.sendMessage(item.text, item.thread_id, item.thread_type, attachments, messageExtras(item.options, quote));
       const result = await Promise.race([
         sending,
-        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("zalo_send_timeout")), sendTimeoutMs(attachments.length > 0 ? attachments.reduce((sum, file) => sum + file.totalSize, 0) : null)); }),
+        new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("zalo_send_timeout")), sendTimeoutMs(!media && attachments.length > 0 ? attachments.reduce((sum, file) => sum + file.totalSize, 0) : null)); }),
       ]);
       msgIds = result.msgIds ?? (result.msgId ? [result.msgId] : []);
     } catch (error) {
-      const code = sendErrorCode(error);
-      // Chỉ id, trạng thái, mã lỗi: không log chữ của tin.
-      logger.warn("outbox send failed", { id, status: "failed", code });
-      const failed = await this.database.query<OutboxItem>(
-        `UPDATE outbox SET status='failed', error=$2 WHERE id=$1 RETURNING ${RETURNING}`,
-        [id, code],
-      );
-      throw new OutboxSendFailedError(failed.rows[0] ?? { ...item, status: "failed", error: code });
+      throw await this.markFailed(item, sendErrorCode(error));
     } finally {
       if (timer) clearTimeout(timer);
     }
@@ -565,6 +636,49 @@ export class OutboxService {
     );
     logger.info("outbox sent", { id, status: "sent" });
     return sent.rows[0]!;
+  }
+
+  private async markFailed(item: OutboxItem, code: string): Promise<OutboxSendFailedError> {
+    // Chỉ id, trạng thái, mã lỗi: không log chữ của tin, link hay message của lỗi.
+    logger.warn("outbox send failed", { id: item.id, status: "failed", code });
+    const failed = await this.database.query<OutboxItem>(
+      `UPDATE outbox SET status='failed', error=$2 WHERE id=$1 RETURNING ${RETURNING}`,
+      [item.id, code],
+    );
+    return new OutboxSendFailedError(failed.rows[0] ?? { ...item, status: "failed", error: code });
+  }
+
+  /**
+   * Tải file của nháp voice, video lên Zalo, một lần, có giới hạn thời gian; trả link theo thứ tự file. Chưa gửi gì tới người nhận.
+   * Tải lên có thể mất vài phút, nên xong thì xét lại SEND_MODE và việc nháp có bị Bỏ giữa chừng không.
+   */
+  private async uploadForSend(client: ZaloClient, item: OutboxItem & { thread_type: ZaloThreadKind }, files: readonly ZaloAttachment[]): Promise<string[]> {
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      const uploaded = await Promise.race([
+        client.uploadMedia(files, item.thread_id, item.thread_type),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new UploadError("upload_timeout")), sendTimeoutMs(files.reduce((sum, file) => sum + file.totalSize, 0)));
+        }),
+      ]);
+      const urls = uploaded.filter((url): url is string => url !== null);
+      if (urls.length !== files.length) throw new UploadError("upload_failed");
+      const unknown = urls.find((url) => !isHttpsZaloUrl(url));
+      if (unknown !== undefined) {
+        // Chỉ tên máy chủ, để biết cần thêm gì vào danh sách; không log link.
+        logger.warn("outbox upload host not allowed", { id: item.id, host: URL.canParse(unknown) ? new URL(unknown).hostname : "invalid" });
+        throw new UploadError("upload_unknown_host");
+      }
+      if (readSendMode(this.environment) !== "approve") throw new UploadError("upload_send_disabled");
+      const current = await this.database.query<{ status: OutboxStatus }>("SELECT status FROM outbox WHERE id = $1", [item.id]);
+      if (current.rows[0]?.status !== "approved") throw new OutboxStateError(item.id, "send");
+      return urls;
+    } catch (error) {
+      if (error instanceof OutboxStateError) throw error;
+      throw await this.markFailed(item, uploadErrorCode(error));
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
   }
 
   private async inTransaction<T>(work: (client: PoolClient) => Promise<T>): Promise<T> {

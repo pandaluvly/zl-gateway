@@ -1,12 +1,12 @@
 // Kiểm tham số nháp dạng mới (spec 2026-12-22 Phần B, B2): trả lời trích dẫn, nhắc tên @, định dạng chữ, mức khẩn;
-// sticker, danh thiếp, link, chuyển tiếp. Mọi kiểm ở đây chạy lúc tạo và sửa nháp; lúc gửi outbox đọc lại tin được trích dẫn.
+// sticker, danh thiếp, link, chuyển tiếp; tin thoại và video (spec 2026-12-29). Mọi kiểm ở đây chạy lúc tạo và sửa nháp; lúc gửi outbox đọc lại tin được trích dẫn.
 import type { Pool } from "pg";
 import { quoteFromRaw } from "../zalo/quote.js";
 import { ApiError } from "./errors.js";
 import type { ApiKey } from "./keys.js";
 import { inScope } from "./scope.js";
 
-export const DRAFT_KINDS = ["message", "sticker", "card", "link", "forward"] as const;
+export const DRAFT_KINDS = ["message", "sticker", "card", "link", "forward", "voice", "video"] as const;
 // Viết lại kiểu ở đây (không nạp module outbox: chỉ src/api/outbox.ts được nạp nó, test/read-only-source.test.ts).
 type OutboxKind = (typeof DRAFT_KINDS)[number];
 type OutboxOptions = Readonly<Record<string, unknown>>;
@@ -41,6 +41,9 @@ export const optionsSchema = {
     user_id: { type: "string", minLength: 1, maxLength: 50, pattern: "^\\d{1,30}$" },
     url: { type: "string", minLength: 8, maxLength: MAX_URL },
     msg_id: { type: "string", minLength: 1, maxLength: 200 },
+    duration: { type: "integer", minimum: 1, maximum: 36_000 },
+    width: { type: "integer", minimum: 1, maximum: 10_000 },
+    height: { type: "integer", minimum: 1, maximum: 10_000 },
   },
 } as const;
 
@@ -50,6 +53,8 @@ const KIND_OPTIONS: Record<OutboxKind, readonly string[]> = {
   card: ["user_id"],
   link: ["url"],
   forward: ["msg_id"],
+  voice: [],
+  video: ["duration", "width", "height"],
 };
 
 const bad = (message: string): ApiError => new ApiError(400, "invalid_options", message);
@@ -137,6 +142,17 @@ export async function checkDraftOptions(
     if (url.protocol !== "https:" && url.protocol !== "http:") throw bad("url must be http or https");
     if (url.username || url.password) throw bad("url must not contain credentials");
     return { text, options: { url: url.toString() } };
+  }
+
+  if (kind === "voice") {
+    if (text !== "") throw bad("a voice draft has no text");
+    return { text, options: {} };
+  }
+
+  if (kind === "video") {
+    // Thiếu cỡ thì lúc gửi lấy cỡ của ảnh bìa.
+    if ((options.width === undefined) !== (options.height === undefined)) throw bad("width and height go together");
+    return { text, options: { ...options } };
   }
 
   // forward: chữ của tin gốc (trong phạm vi key), không sửa được.

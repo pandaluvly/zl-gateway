@@ -208,8 +208,11 @@ export type DraftFile = {
 export type NewDraftFile = { filename: string; mediaType: string; bytes: Uint8Array };
 /** `text` được rỗng khi nháp sẽ có file. */
 export type NewDraft = { thread_id: string; text: string; source: "llm" | "manual"; kind?: DraftKind; options?: DraftOptions };
-/** `sticker`, `card`: chữ rỗng. `forward`: chữ lấy từ tin gốc, không sửa được. */
-export type DraftKind = "message" | "sticker" | "card" | "link" | "forward";
+/**
+ * `sticker`, `card`, `voice`: chữ rỗng. `forward`: chữ lấy từ tin gốc, không sửa được.
+ * `voice` cần một file m4a hoặc aac; `video` cần một mp4 và một ảnh bìa jpg hoặc png (thêm bằng addDraftFile).
+ */
+export type DraftKind = "message" | "sticker" | "card" | "link" | "forward" | "voice" | "video";
 export type DraftTextStyle = "b" | "i" | "u" | "s" | "c_db342e" | "c_f27806" | "c_f7b503" | "c_15a85f" | "f_13" | "f_18" | "lst_1" | "lst_2";
 /** Mỗi loại chỉ nhận trường của nó. Vị trí @tên và định dạng tính theo UTF-16 (`String.length`). */
 export type DraftOptions = {
@@ -224,6 +227,11 @@ export type DraftOptions = {
   user_id?: string;
   url?: string;
   msg_id?: string;
+  /** `video`: độ dài tính bằng giây. */
+  duration?: number;
+  /** `video`: `width` và `height` đi cùng nhau; không có thì lấy cỡ ảnh bìa. */
+  width?: number;
+  height?: number;
 };
 export type DraftsParams = { status?: DraftStatus; thread_id?: string; limit?: number };
 /** `send_disabled`: gateway đang tắt gửi (SEND_MODE khác approve), nháp giữ nguyên. */
@@ -528,7 +536,7 @@ export function createClient(options: ClientOptions) {
     removeDraftFile: (id: string, fileId: string): Promise<void> => request("DELETE", `/v1/outbox/${segment(id)}/files/${segment(fileId)}`),
     /**
      * Gửi thật lên Zalo (không rút lại được). 409 `send_disabled` trả `{ status: "send_disabled" }`;
-     * lỗi khác (409 `invalid_state`/`no_recent_incoming`, 429, 502 `send_failed`, 503…) ném `ZaloGatewayError` có `code`.
+     * lỗi khác (409 `invalid_state`/`no_recent_incoming`, `missing_file`, 429, 502 `send_failed`/`upload_failed`, 503…) ném `ZaloGatewayError` có `code`.
      */
     sendDraft: async (id: string): Promise<SendDraftResult> => {
       try {

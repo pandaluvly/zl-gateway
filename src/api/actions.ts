@@ -4,14 +4,16 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import {
   ActionAutoRepliesBusyError, ActionEarlierWriteError, ActionEveryoneRuleError,
-  ActionDisabledError, ActionFailedError, ActionLabelsBusyError, ActionNeedsConfirmError, ActionNoRecentIncomingError, ActionOtherLabelError, ActionRateLimitError, ActionTooManyDraftsError, ActionService, ActionStateError, ActionTargetError, ActionUnavailableError,
+  ActionDisabledError, ActionFailedError, ActionImageMissingError, ActionLabelsBusyError, ActionNeedsConfirmError, ActionNoRecentIncomingError, ActionOtherLabelError, ActionRateLimitError, ActionTooManyDraftsError, ActionService, ActionStateError, ActionTargetError, ActionUnavailableError,
   type ActionStatus,
 } from "../actions/index.js";
-import { ConfirmationFlow, ConfirmLimitError, ConfirmOffError, ConfirmUndeliveredError, PRESS_TEXT } from "../actions/confirm.js";
+import { ConfirmationFlow, ConfirmLimitError, ConfirmNoImageError, ConfirmOffError, ConfirmUndeliveredError, PRESS_TEXT } from "../actions/confirm.js";
 import { planAutoReply } from "../actions/autoReplies.js";
 import { ACTION_NAMES, isActionName, isAutoReplyAction, isLabelAction, parseParams, scopeOf, type ActionName } from "../actions/catalog.js";
 import { isCheckedAction, planChecked } from "../actions/checked.js";
 import { ALL_SCOPE_ACTIONS, needsAllScope } from "../actions/groups.js";
+import { bankAccounts, maskTarget, presentDeclared, presentSaved, readSaved, warnBankAccounts } from "../actions/bank.js";
+import { checkImage, isImageAction, MAX_IMAGE_BYTES, saveImage } from "../actions/images.js";
 import { PlanError } from "../actions/plan.js";
 import { ConfirmTooLongError, isHeavy } from "../actions/heavy.js";
 import { lookUpTarget, needsLookup, type StoredTarget } from "../actions/lookup.js";
@@ -123,6 +125,8 @@ function present(row: Row, key: ApiKey): Record<string, unknown> {
   }
   // Ngày sinh, tiểu sử của chủ tài khoản: chỉ key được làm việc nặng mới thấy.
   if (target?.kind === "profile" && !key.canManage) return { ...item, params: {}, target: { kind: "profile" } };
+  // Số tài khoản ngân hàng đầy đủ chỉ có trong tin xác nhận.
+  if (target?.kind === "bank") return { ...item, target: key.canManage ? maskTarget(target) : { kind: "bank" } };
   return { ...item, target };
 }
 const unnamed = (people: unknown): unknown => Array.isArray(people) ? people.map((person: object) => ({ ...person, name: null })) : people;
@@ -134,6 +138,7 @@ const visible = (key: ApiKey, params: unknown[]): string =>
 export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (request: FastifyRequest) => ApiKey, zaloClient: () => ZaloClient | null, reads: ZaloReads,
   confirm: ConfirmSettings = CONFIRM_OFF, confirmFetch?: typeof fetch): void {
   const service = new ActionService(pool, zaloClient);
+  warnBankAccounts(process.env);
   const flow = new ConfirmationFlow(pool, service, confirm, reads, zaloClient, confirmFetch);
 
   // Thao tác đang chạy dở khi gateway sập: lúc khởi động và mỗi 10 phút. Lỗi chỉ log.
@@ -141,6 +146,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
     try {
       const closed = await service.closeInterrupted();
       await service.clearLabelBackups();
+      await service.clearImages();
       if (closed) logger.warn("interrupted zalo actions closed", { closed });
     } catch (error) {
       logger.warn("could not close interrupted zalo actions", { code: errorCode(error) ?? null });
@@ -243,7 +249,7 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
         if (!ownId) throw new ApiError(503, "zalo_unavailable", "Zalo session is not ready");
         try {
           const read = (call: ZaloReadCall) => reads(key, call, { fresh: true });
-          target = (await planChecked(action, p, chat, { read, peopleOf: service.peopleOf(key.scope.all), messageOf: service.messageOf, messagesOf: service.messagesOf, ownId })).target;
+          target = (await planChecked(action, p, chat, { ...service.planDeps(), read, peopleOf: service.peopleOf(key.scope.all), ownId })).target;
         } catch (error) {
           if (error instanceof PlanError) throw new ApiError(error.code === "invalid_params" ? 400 : 409, error.code, error.message);
           throw error;
@@ -311,6 +317,44 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
     return visibleItem(key, id);
   });
 
+  // Ảnh JPEG thô cho nháp đổi ảnh; tải lại thì thay ảnh cũ. Plugin con riêng để chỉ route này nhận image/jpeg.
+  void v1.register(async (raw) => {
+    raw.removeAllContentTypeParsers();
+    raw.addContentTypeParser("image/jpeg", { parseAs: "buffer", bodyLimit: MAX_IMAGE_BYTES }, (_request, body, done) => done(null, body));
+    raw.put<{ Params: { id: string } }>("/actions/:id/image", { preValidation, bodyLimit: MAX_IMAGE_BYTES, schema: { querystring: empty } }, async (request) => {
+      const key = keyOf(request);
+      requireManage(key);
+      const { id } = request.params;
+      const item = await visibleItem(key, id) as { action: string; created_by: string | null };
+      if (!isImageAction(item.action)) throw new ApiError(400, "invalid_request", "This action does not take a picture");
+      if (item.created_by !== key.name) throw new ApiError(403, "forbidden", "Only the key that created this draft can set its picture");
+      if (!Buffer.isBuffer(request.body)) throw new ApiError(400, "invalid_request", "Send the picture as image/jpeg");
+      let saved: boolean;
+      try {
+        saved = await saveImage(pool, id, checkImage(request.body));
+      } catch (error) {
+        if (error instanceof PlanError) throw new ApiError(400, "invalid_params", error.message);
+        throw error;
+      }
+      if (!saved) throw new ApiError(409, "invalid_state", "The picture can only be set on a draft");
+      request.rowsReturned = 1;
+      return visibleItem(key, id);
+    });
+  });
+
+  // Mã để tạo `bank_card.*`, `bank_account.*`. Số tài khoản chỉ hiện 4 số cuối.
+  v1.get("/bank-accounts", { preValidation, schema: { querystring: empty } }, async (request) => {
+    const key = keyOf(request);
+    requireManage(key);
+    if (!key.scope.all) throw new ApiError(403, "forbidden", "Only a key that sees every chat can read bank accounts");
+    const declared = bankAccounts(process.env);
+    if (!declared) throw new ApiError(409, "not_supported", "Bank actions are off: BANK_ACCOUNTS is not set or not valid");
+    const saved = await readSaved((call) => reads(key, call));
+    if (!saved) throw new ApiError(502, "zalo_error", "Zalo did not list the saved bank accounts in a form the gateway understands");
+    request.rowsReturned = saved.length;
+    return { declared: declared.map(presentDeclared), saved: saved.map(presentSaved) };
+  });
+
   const askOwner = async (id: string, key: ApiKey) => {
     try {
       return await flow.request(id, key);
@@ -319,6 +363,8 @@ export function registerActionRoutes(v1: FastifyInstance, pool: Pool, keyOf: (re
       if (error instanceof ActionDisabledError) throw new ApiError(409, "send_disabled", "Zalo actions are turned off; the action is unchanged");
       if (error instanceof ActionStateError) throw new ApiError(409, "invalid_state", "Only a draft action can run");
       if (error instanceof ActionTargetError) throw new ApiError(409, "target_gone", error.message);
+      if (error instanceof ActionImageMissingError) throw new ApiError(409, "image_required", error.message);
+      if (error instanceof ConfirmNoImageError) throw new ApiError(409, "confirm_no_image", error.message);
       if (error instanceof ConfirmTooLongError) throw new ApiError(409, "too_long_to_confirm", error.message);
       if (error instanceof ConfirmLimitError) throw new ApiError(429, "rate_limited", error.message);
       if (error instanceof ActionUnavailableError) throw new ApiError(503, "zalo_unavailable", error.message);
