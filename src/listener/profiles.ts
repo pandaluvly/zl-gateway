@@ -57,6 +57,8 @@ export class ProfileSync {
   /** Người trong lô từng lỗi: hỏi sau cùng, để một người làm Zalo báo lỗi không chặn cả danh bạ. */
   private readonly troubled = new Set<string>();
   private stuck = 0;
+  /** Số người trong lô hỏi gần nhất: chỉ một người hỏng thì không phải danh bạ kẹt. */
+  private lastLot = 0;
 
   constructor(private readonly pool: Pool, private readonly queue: Pick<ZaloRateLimit, "getProfiles">,
     private readonly ready: () => boolean = () => true, private readonly onStuck: () => void = () => undefined) {}
@@ -66,7 +68,7 @@ export class ProfileSync {
     if (this.stopped) return;
     // Mất kết nối hay chờ quét QR thì không hỏi Zalo.
     if (!this.ready()) return this.again(NOT_READY_RETRY_MS);
-    void this.pass().then(({ asked, failed }) => failed && asked === 0, (error: unknown) => {
+    void this.pass().then(({ asked, failed }) => failed && asked === 0 && this.lastLot > 1, (error: unknown) => {
       logger.warn("profile sync could not use the database", { code: errorCode(error) ?? null });
       return true;
     }).then((nothing) => {
@@ -93,6 +95,7 @@ export class ProfileSync {
     let asked = 0, named = 0, failed = false;
     for (const batch of lots) {
       if (this.stopped) break;
+      this.lastLot = batch.length;
       let profiles: Record<string, Partial<Names>>;
       try {
         profiles = await this.queue.getProfiles(batch);

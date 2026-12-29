@@ -112,7 +112,7 @@ describe.skipIf(!testDatabaseUrl)("profile sync", () => {
   });
 
   it("waits while Zalo is not connected, and tells the owner once after three passes with nothing", async () => {
-    await members("h", 20);
+    await members("h", 100);
     const fake = api(async () => { throw new Error("down"); });
     let ready = false;
     const stuck = vi.fn();

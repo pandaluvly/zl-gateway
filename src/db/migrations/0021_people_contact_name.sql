@@ -6,4 +6,4 @@
 ALTER TABLE people ADD COLUMN contact_name text, ADD COLUMN profile_synced_at timestamptz;
 
 -- Bản cũ ghi tên chủ tài khoản lưu vào display_name, key phạm vi hẹp đọc được. Chuyển sang cột riêng.
-UPDATE people SET contact_name = display_name, display_name = zalo_name WHERE zalo_name IS NOT NULL AND display_name IS DISTINCT FROM zalo_name;
+UPDATE people SET contact_name = display_name, display_name = zalo_name WHERE zalo_name <> '' AND display_name IS DISTINCT FROM zalo_name;
