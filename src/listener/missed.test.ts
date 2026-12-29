@@ -185,6 +185,21 @@ describe("MissedMessages", () => {
     }
   });
 
+  it("does not count an unanswered request as an empty answer", async () => {
+    const context = setup();
+    await context.begin();
+    await context.answer(USER, null);
+    await context.answer(GROUP, [group("g-1", 10), groupNow()]);
+    for (const wait of [60_000, 300_000, 900_000]) {
+      await context.tick(wait);
+      await context.answer(USER, []);
+    }
+    expect(context.ends()).toEqual(["group:reached", "user:no_answer", "user:empty", "user:empty", "user:empty"]);
+    // Mới rỗng ba lần: vẫn giữ mốc cho lần nối sau.
+    expect(context.state.mark).not.toBeNull();
+    context.missed.stop();
+  });
+
   it("reads past messages sent in the same millisecond", async () => {
     const context = setup();
     await context.begin();
@@ -325,6 +340,8 @@ describe("MissedMessages", () => {
 
 const testDatabaseUrl = process.env.TEST_DATABASE_URL;
 describe.skipIf(!testDatabaseUrl)("recovering missed messages into the database", () => {
+  // Máy bận thì database trả lời chậm hơn mức chờ mặc định 1 giây.
+  const waitFor = <T>(check: () => T | Promise<T>) => vi.waitFor(check, 10_000);
   let database: Awaited<ReturnType<typeof createTestDatabase>>;
   const ago = (minutes: number) => String(Date.now() - minutes * MINUTE);
   const real = (msgId: string, minutes: number, content: unknown = "tin thử") => messageFixture({ msgId, ts: ago(minutes), content: content as string }, "g1");
@@ -350,17 +367,17 @@ describe.skipIf(!testDatabaseUrl)("recovering missed messages into the database"
       const before = client.oldRequests.length;
       await supervisor.start(true);
       client.emit("cipher_key", "key");
-      await vi.waitFor(() => { expect(client.oldRequests).toHaveLength(before + 1); });
+      await waitFor(() => { expect(client.oldRequests).toHaveLength(before + 1); });
       // Chưa từng có chat riêng: chỉ hỏi nhóm. Lần hai đã có m2, m3 nên hỏi từ m2.
       expect(client.oldRequests.at(-1)).toEqual({ kind: "group", after: round === 0 ? "m1" : "m2" });
       client.emit("old_messages", missedPage(), ThreadType.Group);
-      await vi.waitFor(() => { expect(client.oldRequests).toHaveLength(before + 2); }, 3_000);
+      await waitFor(() => { expect(client.oldRequests).toHaveLength(before + 2); });
       expect(client.oldRequests.at(-1)).toEqual({ kind: "group", after: "m3" });
       client.emit("old_messages", [], ThreadType.Group);
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         expect((await database.pool.query("SELECT msg_id FROM messages ORDER BY ts")).rows.map((row) => row.msg_id)).toEqual(["m1", "m2", "m3"]);
       });
-      await vi.waitFor(async () => { expect((await database.pool.query("SELECT missed_since FROM accounts")).rows).toEqual([{ missed_since: null }]); });
+      await waitFor(async () => { expect((await database.pool.query("SELECT missed_since FROM accounts")).rows).toEqual([{ missed_since: null }]); });
       client.handlers.clear();
       await supervisor.stop();
     }
@@ -405,6 +422,33 @@ describe.skipIf(!testDatabaseUrl)("recovering missed messages into the database"
     expect(await ask("user", 10)).toEqual(["u1", null]);
   });
 
+  it("still finds the gap when the database was down at startup and a new message is waiting to be saved", async () => {
+    const client = new FakeZaloClient();
+    const store = new MessageStore(database.pool, 1, new ZaloRateLimit(client));
+    await store.clearMissed();
+    await store.saveMessage(real("m1", 10));
+    const down = Object.assign(new Error("down"), { code: "ECONNREFUSED" });
+    const markMissed = vi.spyOn(store, "markMissed").mockRejectedValueOnce(down).mockRejectedValueOnce(down);
+    const saveMessage = vi.spyOn(store, "saveMessage");
+    const supervisor = new ListenerSupervisor(client, store, database.pool, 1, { alert: vi.fn(async () => undefined) });
+    await supervisor.start(true);
+    // Mốc chưa ghi được: tin mới phải chờ trong đệm.
+    client.emit("message", real("m-new", 0));
+    await waitFor(() => { expect(markMissed).toHaveBeenCalledTimes(2); });
+    await waitFor(() => { expect(supervisor.status).toBe("db_down"); });
+    expect(saveMessage).not.toHaveBeenCalled();
+    // Database hồi: tin kế tiếp kéo theo việc ghi mốc, rồi mới lưu và xả đệm.
+    client.emit("message", real("m-new2", 0));
+    await waitFor(async () => {
+      expect((await database.pool.query("SELECT count(*)::int AS n FROM messages")).rows[0].n).toBe(3);
+    });
+    const since = (await database.pool.query("SELECT missed_since FROM accounts")).rows[0].missed_since as Date;
+    expect(since.getTime()).toBeLessThan(Date.now() - 9 * MINUTE);
+    client.emit("cipher_key", "key");
+    await waitFor(() => { expect(client.oldRequests).toEqual([{ kind: "group", after: "m1" }]); });
+    await supervisor.stop();
+  });
+
   it("keeps the mark, instead of buffering, when the database refuses a recovered message", async () => {
     const client = new FakeZaloClient();
     const store = new MessageStore(database.pool, 1, new ZaloRateLimit(client));
@@ -414,9 +458,9 @@ describe.skipIf(!testDatabaseUrl)("recovering missed messages into the database"
     await supervisor.start(true);
     vi.spyOn(store, "saveMessage").mockRejectedValue(Object.assign(new Error("reset"), { code: "ECONNRESET" }));
     client.emit("cipher_key", "key");
-    await vi.waitFor(() => { expect(client.oldRequests).toHaveLength(1); });
+    await waitFor(() => { expect(client.oldRequests).toHaveLength(1); });
     client.emit("old_messages", [real("m2", 1), real("m-now", -1)], ThreadType.Group);
-    await vi.waitFor(() => { expect(store.saveMessage).toHaveBeenCalledTimes(1); });
+    await waitFor(() => { expect(store.saveMessage).toHaveBeenCalledTimes(1); });
     await supervisor.stop();
     expect(store.saveMessage).toHaveBeenCalledTimes(1);
     expect((await database.pool.query("SELECT missed_since IS NOT NULL AS kept FROM accounts")).rows).toEqual([{ kept: true }]);
