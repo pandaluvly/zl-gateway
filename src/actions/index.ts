@@ -11,7 +11,7 @@ import { PARAMS_HASH_SQL } from "../confirm/store.js";
 import { checkAutoReply, isStop, planAutoReply, type AutoReplyPlan, type NamesOf } from "./autoReplies.js";
 import { isAutoReplyAction, isLabelAction, isOutward, MUTE_DURATIONS, REACTION_ICONS, REMINDER_REPEAT, type ActionName } from "./catalog.js";
 import type { LastMessage, MessageOf } from "./account.js";
-import { bankAccounts, type SentCard } from "./bank.js";
+import { bankAccounts, type OwnCards } from "./bank.js";
 import { clearImages, isImageAction, loadImage } from "./images.js";
 import { isCheckedAction, planChecked, writeKeyOf } from "./checked.js";
 import type { FriendTarget } from "./friends.js";
@@ -488,12 +488,12 @@ export class ActionService {
     return found.rows[0] ?? null;
   };
 
-  /** Tin thẻ quay về qua listener. Chưa biết Zalo ghi tin này ở dạng nào, nên chỉ tìm đúng số tài khoản trong tin của chính mình. */
-  readonly sentCard: SentCard = async (threadId, since, number) => (await this.database.query(
-    "SELECT 1 FROM messages WHERE thread_id = $1 AND ts >= $2 AND sender_uid = $3 AND strpos(raw::text, $4) > 0 LIMIT 1", [threadId, since, this.client()?.getOwnId() ?? null, number])).rows.length > 0;
+  /** Tin thẻ quay về qua listener. Tin không có số tài khoản nên nhận theo loại thẻ và người gửi, không biết được là thẻ của tài khoản nào. */
+  readonly ownCards: OwnCards = async (threadId, since) => (await this.database.query<{ msg_id: string }>(
+    "SELECT msg_id FROM messages WHERE thread_id = $1 AND ts >= $2 AND sender_uid = $3 AND raw->'content'->>'action' = 'zinstant.bankcard'", [threadId, since, this.client()?.getOwnId() ?? null])).rows.map((row) => row.msg_id);
 
   /** Phần giống nhau của mọi lần dựng kế hoạch. */
-  planDeps() { return { messageOf: this.messageOf, messagesOf: this.messagesOf, sentCard: this.sentCard, accounts: bankAccounts(this.environment) }; }
+  planDeps() { return { messageOf: this.messageOf, messagesOf: this.messagesOf, ownCards: this.ownCards, accounts: bankAccounts(this.environment) }; }
 
   private async imageOf(id: string, action: ActionName) {
     if (!isImageAction(action)) return null;

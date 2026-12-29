@@ -1,6 +1,6 @@
 // Việc có đọc lại (nhóm, bạn bè, hội thoại, hồ sơ): một chỗ chọn đúng module, để lúc tạo nháp, lúc xin và lúc chạy không lệch nhau.
 import { isAccountAction, planAccount, type AccountActionName, type AccountTarget, type Chat, type MessageOf } from "./account.js";
-import { isBankAction, planBank, type BankAccount, type BankActionName, type BankTarget, type SentCard } from "./bank.js";
+import { isBankAction, planBank, type BankAccount, type BankActionName, type BankTarget, type OwnCards } from "./bank.js";
 import { isFriendAction, planFriend, type FriendActionName, type FriendTarget } from "./friends.js";
 import { isGroupAction, planGroup, type GroupActionName, type GroupTarget } from "./groups.js";
 import type { ActionImage } from "./images.js";
@@ -18,7 +18,7 @@ export const writeKeyOf = (action: CheckedActionName, params: Record<string, unk
     : action === "group.create" ? "group:new" : `group:${threadId}`;
 
 /** `stored`: `target` chủ tài khoản đã đồng ý, chỉ có lúc chạy. */
-export type CheckedDeps = Readonly<{ read: PlanRead; peopleOf: PeopleOf; messageOf: MessageOf; messagesOf: MessagesOf; accounts: readonly BankAccount[] | null; sentCard: SentCard; image?: ActionImage | null; ownId: string; stored?: unknown; running?: boolean; recheckMs?: number; cardWaitMs?: number }>;
+export type CheckedDeps = Readonly<{ read: PlanRead; peopleOf: PeopleOf; messageOf: MessageOf; messagesOf: MessagesOf; accounts: readonly BankAccount[] | null; ownCards: OwnCards; image?: ActionImage | null; ownId: string; stored?: unknown; running?: boolean; recheckMs?: number; cardWaitMs?: number }>;
 
 export const planChecked = (action: CheckedActionName, params: Record<string, unknown>, chat: Chat | null, deps: CheckedDeps): Promise<CheckedPlan<CheckedTarget>> =>
   isBankAction(action) ? planBank(action, params, chat, { ...deps, writeKey: writeKeyOf(action, params, chat?.id ?? null) })
