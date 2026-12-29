@@ -5,7 +5,7 @@ import { createReadStream } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, statfs, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Pool, PoolClient } from "pg";
-import { readSendMaxPer10Min, readSendMaxPerDay, readSendMode } from "../config.js";
+import { isQuietGroupAllowed, readSendMaxPer10Min, readSendMaxPerDay, readSendMode } from "../config.js";
 import { errorCode, isNetworkError } from "../errors.js";
 import { logger } from "../logger.js";
 import { hasRecentIncoming, INCOMING_DAYS } from "../recentIncoming.js";
@@ -448,7 +448,7 @@ export class OutboxService {
   /**
    * Duyệt rồi gửi một nháp, đúng một lần, không tự thử lại.
    *
-   * Thứ tự: SEND_MODE (không đụng DB) → khoá gửi → nháp còn `draft` (có chữ hoặc file, file còn byte) → có tin người khác trong 30 ngày
+   * Thứ tự: SEND_MODE (không đụng DB) → khoá gửi → nháp còn `draft` (có chữ hoặc file, file còn byte) → có tin người khác trong 30 ngày (trừ nhóm trong SEND_QUIET_GROUPS)
    * → trần SEND_MAX_PER_10_MIN tin/10 phút (mặc định 10) và SEND_MAX_PER_DAY tin/24 giờ (mặc định 50) → có phiên Zalo → `draft`→`approved` → gọi Zalo → `sent` hoặc `failed`.
    */
   async send(id: string, approvedBy: string): Promise<OutboxItem> {
@@ -509,7 +509,8 @@ export class OutboxService {
       }
 
       const client = this.client();
-      if (!await hasRecentIncoming(db, row.thread_id, row.owner_uid, client?.getOwnId() ?? null)) throw new OutboxNoRecentIncomingError();
+      const quietGroup = row.thread_type === "group" && isQuietGroupAllowed(row.thread_id, this.environment);
+      if (!quietGroup && !await hasRecentIncoming(db, row.thread_id, row.owner_uid, client?.getOwnId() ?? null)) throw new OutboxNoRecentIncomingError();
 
       // Đếm cả tin `approved` đang gửi dở (giữa hai bước), để hai request liền nhau không vượt trần.
       const counts = await db.query<{ short: number; day: number }>(

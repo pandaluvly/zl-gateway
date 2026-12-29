@@ -153,7 +153,7 @@ curl -sS -H "Authorization: Bearer $ZG_KEY" -H "Content-Type: video/mp4" \
 - Bỏ một file khỏi nháp: `DELETE /v1/outbox/<id>/files/<file_id>`. Thêm hay bỏ file chỉ làm được khi nháp còn `draft`.
 - `GET /v1/outbox/<id>` trả nháp kèm danh sách `files` (tên, loại, cỡ), không kèm nội dung file.
 
-Gửi thật vẫn chỉ có một cửa: `POST /v1/outbox/<id>/send` với `{"confirm": true}`, và **luôn do người bấm**. Hermes hay app khác chỉ tạo nháp và thêm file, không bao giờ tự gọi `send`. Mọi chốt cũ vẫn giữ: gateway phải đặt `SEND_MODE=approve`, cuộc chat phải có tin của khách trong 30 ngày, tối đa 10 tin mỗi 10 phút và 50 tin mỗi ngày (mặc định; đổi bằng `SEND_MAX_PER_10_MIN`, `SEND_MAX_PER_DAY`). Một nháp có nhiều file vẫn chỉ tính là một lần gửi. Nháp không có chữ cũng không có file thì 400 `empty_message`.
+Gửi thật vẫn chỉ có một cửa: `POST /v1/outbox/<id>/send` với `{"confirm": true}`, và **luôn do người bấm**. Hermes hay app khác chỉ tạo nháp và thêm file, không bao giờ tự gọi `send`. Mọi chốt cũ vẫn giữ: gateway phải đặt `SEND_MODE=approve`, cuộc chat phải có tin của khách trong 30 ngày (trừ nhóm chủ tài khoản ghi trong `SEND_QUIET_GROUPS`), tối đa 10 tin mỗi 10 phút và 50 tin mỗi ngày (mặc định; đổi bằng `SEND_MAX_PER_10_MIN`, `SEND_MAX_PER_DAY`). Một nháp có nhiều file vẫn chỉ tính là một lần gửi. Nháp không có chữ cũng không có file thì 400 `empty_message`.
 
 Trên Zalo, khách sẽ thấy:
 - nháp có đúng một ảnh (jpg, png, webp): chữ nằm làm chú thích dưới ảnh, tất cả là một tin;

@@ -829,7 +829,7 @@ paths:
         Gửi không rút lại được: body phải có `{"confirm": true}`, thiếu thì 400.
         Thứ tự kiểm: quyền (403) → body (400) → phạm vi (404) → `SEND_MODE` khác `approve` (409 `send_disabled`, nháp giữ nguyên)
         → nháp phải còn `draft` (409 `invalid_state`) → nháp có chữ hoặc file (400 `empty_message`, nháp giữ nguyên)
-        → byte của file còn (409 `file_expired` khi nháp quá 30 ngày đã bị dọn) → thread có tin của người khác trong 30 ngày (409 `no_recent_incoming`)
+        → byte của file còn (409 `file_expired` khi nháp quá 30 ngày đã bị dọn) → thread có tin của người khác trong 30 ngày, trừ nhóm có id trong `SEND_QUIET_GROUPS` (409 `no_recent_incoming`)
         → trần `SEND_MAX_PER_10_MIN` tin/10 phút (mặc định 10) và `SEND_MAX_PER_DAY` tin/24 giờ (mặc định 50) (429 `rate_limited`) → listener đang kết nối (503 `zalo_unavailable`).
         Qua hết thì nháp thành `approved` rồi gateway gọi Zalo đúng một lần, không tự thử lại:
         được thì 200 với `status=sent`; Zalo báo lỗi thì 502 `send_failed`, nháp thành `failed` và `error` là mã ngắn.
@@ -1785,7 +1785,7 @@ components:
     Conflict:
       description: |
         Trạng thái không cho phép: `invalid_state` (nháp không còn ở trạng thái cần), `send_disabled` (gửi đang tắt),
-        `no_recent_incoming` (thread không có tin của người khác trong 30 ngày), `too_many_files` (nháp đã có 5 file),
+        `no_recent_incoming` (thread không có tin của người khác trong 30 ngày và không nằm trong `SEND_QUIET_GROUPS`), `too_many_files` (nháp đã có 5 file),
         `file_expired` (byte file của nháp quá 30 ngày đã bị dọn, tạo nháp mới), `quote_gone` (tin được trích dẫn đã bị thu hồi), `target_gone` (thứ thao tác trỏ tới không còn dùng được), `has_other_label` (nhóm đang ở nhãn khác).
       content:
         application/json:
