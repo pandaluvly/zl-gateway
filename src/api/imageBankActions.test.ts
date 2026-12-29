@@ -114,10 +114,10 @@ describe.skipIf(!testDatabaseUrl)("API v1 image and bank actions", () => {
   };
   const go = async (action: string, params: object = {}, thread?: string) => approve((await drafted(action, params, thread)).id);
   /** Chạy thẳng với giờ chờ ngắn, để thử nhánh đọc lại không khớp. */
-  const direct = async (id: string) => {
+  const direct = async (id: string, cardWaitMs = 20) => {
     expect((await run(id)).statusCode).toBe(202);
     const { params_hash: paramsHash } = (await query("SELECT params_hash FROM action_confirmations WHERE action_id = $1", [id])).rows[0] as { params_hash: string };
-    return new ActionService(database.pool, () => client, process.env, 1000, 5, 0, 20).run(id, "bot", read, { paramsHash });
+    return new ActionService(database.pool, () => client, process.env, 1000, 5, 0, cardWaitMs).run(id, "bot", read, { paramsHash });
   };
 
   beforeAll(async () => {
@@ -248,6 +248,12 @@ describe.skipIf(!testDatabaseUrl)("API v1 image and bank actions", () => {
     expect(asked()).toContain("Chị Lan");
     expect(asked()).toContain("Không hoàn tác được.");
     expect(client.acts).toEqual([{ name: "sendBankCard", threadId: "11", kind: "user", bin: ACB, number: NUMBER, holder: "NGUYEN VAN A" }]);
+    await query("DELETE FROM messages WHERE msg_id LIKE 'card-%'");
+    // Thẻ về muộn, sau khi lệnh gửi đã trả lời.
+    let late: Promise<unknown> = Promise.resolve();
+    client.actScript = async () => { late = new Promise((resolve) => setTimeout(resolve, 150)).then(() => card("11", "1")); return ""; };
+    await expect(direct((await drafted("bank_card.send", { account: "chinh" }, "11")).id, 3_000)).resolves.toMatchObject({ status: "done" });
+    await late;
     await query("DELETE FROM messages WHERE msg_id LIKE 'card-%'");
     // Thẻ có từ trước lúc gửi, thẻ của người khác, thẻ ở chat khác hay tin loại khác của mình đều không tính.
     await card("11", "1");

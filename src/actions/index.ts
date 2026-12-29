@@ -488,7 +488,7 @@ export class ActionService {
     return found.rows[0] ?? null;
   };
 
-  /** Tin thẻ quay về qua listener. Chưa biết Zalo ghi tin này ở dạng nào, nên chỉ tìm đúng số tài khoản trong tin của chính mình. */
+  /** Tin thẻ quay về qua listener. Tin không có số tài khoản nên nhận theo loại thẻ và người gửi, không biết được là thẻ của tài khoản nào. */
   readonly ownCards: OwnCards = async (threadId, since) => (await this.database.query<{ msg_id: string }>(
     "SELECT msg_id FROM messages WHERE thread_id = $1 AND ts >= $2 AND sender_uid = $3 AND raw->'content'->>'action' = 'zinstant.bankcard'", [threadId, since, this.client()?.getOwnId() ?? null])).rows.map((row) => row.msg_id);
 

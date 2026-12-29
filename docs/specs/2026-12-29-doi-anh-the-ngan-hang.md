@@ -19,7 +19,7 @@
 3. Tên chủ tài khoản phải khai chữ hoa không dấu: đúng dạng gửi lên Zalo, nên tin xác nhận khớp thứ người nhận thấy.
 4. Tin xác nhận ghi đủ số tài khoản. API và log thì không: API chỉ trả 4 số cuối.
 5. Lúc chạy đọc lại `BANK_ACCOUNTS`. Số, ngân hàng hay tên khác lúc xin thì không chạy.
-6. Gửi thẻ xong, gateway chờ tối đa 20 giây để thấy một tin thẻ mới của chính mình trong cuộc chat (`zinstant.bankcard`). Tin thẻ chỉ có link, không có số tài khoản để so. Không thấy thì báo chưa rõ.
+6. Gửi thẻ xong, gateway chờ tối đa 20 giây để thấy một tin thẻ mới của chính mình trong cuộc chat (`zinstant.bankcard`). Tin thẻ chỉ có link, không có số tài khoản để so. Vì vậy nếu lệnh gửi không tới mà đúng lúc đó chủ tài khoản tự gửi một thẻ khác vào cùng cuộc chat, gateway sẽ tính nhầm là đã gửi. Không thấy thì báo chưa rõ.
 
 ## Chưa chắc, phải thử thật
 - Địa chỉ ảnh có đổi ngay sau khi đổi ảnh không. Không đổi thì gateway báo chưa rõ dù đã xong.
