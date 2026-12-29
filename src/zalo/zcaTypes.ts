@@ -1,6 +1,7 @@
 // zca-js 2.4.0's package-root declaration does not re-export these model
 // types correctly under NodeNext, so import its shipped declarations directly.
 export { ThreadType } from "../../node_modules/zca-js/dist/models/Enum.js";
+export { BinBankCard } from "../../node_modules/zca-js/dist/models/Bank.js";
 export { CloseReason } from "../../node_modules/zca-js/dist/apis/listen.js";
 export { LoginQRCallbackEventType } from "../../node_modules/zca-js/dist/apis/loginQR.js";
 export type { LoginQRCallback, LoginQRCallbackEvent } from "../../node_modules/zca-js/dist/apis/loginQR.js";

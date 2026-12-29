@@ -922,7 +922,7 @@ paths:
         `message.recall`: tin của chính tài khoản này, mọi người không còn thấy. `message.delete_for_me`: tin của ai cũng được, chỉ mất ở phía chủ tài khoản.
         `message.delete_for_all`: tin của người khác trong nhóm mà tài khoản là trưởng hay phó nhóm (không thì 409 `not_allowed`), mọi người không còn thấy.
         `result` ghi `ok`, `refused`, `unknown`, `skipped` theo số thứ tự tin (`no`) trong `target.items`.
-        Việc nặng (`auto_reply.create`, `auto_reply.update`, mọi `group.*`, mọi `friend.*` trừ biệt danh, `message.recall`, `message.delete_for_me`, `message.delete_for_all`, `conversation.delete`, `conversation.auto_delete`, mọi `profile.*`, và `confirm.test` để thử kênh xác nhận, không đổi gì trên Zalo) cần quyền `manage` (`key:create --manage`, không thì 403)
+        Việc nặng (`auto_reply.create`, `auto_reply.update`, mọi `group.*`, mọi `friend.*` trừ biệt danh, `message.recall`, `message.delete_for_me`, `message.delete_for_all`, `conversation.delete`, `conversation.auto_delete`, mọi `profile.*`, `bank_card.send`, mọi `bank_account.*`, và `confirm.test` để thử kênh xác nhận, không đổi gì trên Zalo) cần quyền `manage` (`key:create --manage`, không thì 403)
         và gateway phải có kênh xác nhận (409 `confirm_off`).
         `auto_reply.*` là của cả tài khoản như `quick_message.*`. Đã có một luật khác nhắn mọi người đang bật: 409 `everyone_rule_on`.
         `auto_reply.disable` và `auto_reply.delete` không bị trần số thao tác, và vẫn chạy khi lần sửa trước còn treo; lúc đó kết quả là `result_unknown` (`auto_reply_unverified`): xem lại luật sau vài phút.
@@ -984,6 +984,103 @@ paths:
         "404": { $ref: "#/components/responses/NotFound" }
         "500": { $ref: "#/components/responses/Internal" }
         "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/actions/{id}/image:
+    put:
+      tags: [actions]
+      operationId: setActionImage
+      summary: Đặt ảnh cho nháp `profile.avatar`, `group.avatar`
+      description: |
+        Cần quyền `manage`, và phải là key đã tạo nháp. Thân là byte JPEG thô, tối đa 5 MB, mỗi cạnh 100 đến 5000 điểm ảnh, cạnh dài không quá 2 lần cạnh ngắn.
+        Gọi lại thì thay ảnh cũ. Đã xin chủ tài khoản thì không đổi được nữa (409 `invalid_state`). Ảnh bị xoá khỏi gateway 1 ngày sau khi thao tác xong.
+      parameters:
+        - $ref: "#/components/parameters/ActionId"
+      requestBody:
+        required: true
+        content:
+          image/jpeg:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: Nháp, `target.image` có `sha256`, `width`, `height`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Action"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "413":
+          description: Ảnh quá 5 MB.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "415":
+          description: Không phải `image/jpeg`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+  /v1/bank-accounts:
+    get:
+      tags: [actions]
+      operationId: listBankAccounts
+      summary: Tài khoản ngân hàng dùng được cho `bank_card.send`, `bank_account.*`
+      description: |
+        Chỉ key phạm vi tất cả có quyền `manage`. Số tài khoản chỉ hiện 4 số cuối. Chưa khai `BANK_ACCOUNTS`, hoặc khai sai: 409 `not_supported`.
+      responses:
+        "200":
+          description: "`declared`: khai trong `BANK_ACCOUNTS`. `saved`: đang lưu ở Zalo."
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [declared, saved]
+                properties:
+                  declared:
+                    type: array
+                    items:
+                      type: object
+                      required: [account, bank, number, holder]
+                      properties:
+                        account: { type: string, description: Mã dùng cho tham số `account`. }
+                        bank: { type: string }
+                        number: { type: string, example: …6789 }
+                        holder: { type: string }
+                  saved:
+                    type: array
+                    items:
+                      type: object
+                      required: [bank_account_id, bank, number, holder, is_default]
+                      properties:
+                        bank_account_id: { type: integer }
+                        bank: { type: string }
+                        number: { type: string, example: …6789 }
+                        holder: { type: string }
+                        is_default: { type: boolean }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409": { $ref: "#/components/responses/Conflict" }
+        "429":
+          description: Quá trần đọc Zalo (`rate_limited`, `zalo_busy`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "500": { $ref: "#/components/responses/Internal" }
+        "502":
+          description: Zalo từ chối hoặc trả dạng lạ (`zalo_error`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
+        "503": { $ref: "#/components/responses/Unavailable" }
+        "504":
+          description: Zalo không trả lời kịp (`zalo_timeout`).
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Error" }
   /v1/actions/{id}/reject:
     post:
       tags: [actions]
@@ -1024,7 +1121,7 @@ paths:
 
         Việc nặng thì `run` chưa chạy: gateway hỏi chủ tài khoản ở kênh riêng và trả 202 `waiting_confirm`. Chủ tài khoản đồng ý trong 10 phút
         thì gateway kiểm lại như trên rồi chạy đúng một lần; app xem kết quả bằng `GET /v1/actions/{id}`. Bỏ hay hết hạn thì `rejected`.
-        Lỗi riêng: 409 `confirm_off` (chưa đặt `CONFIRM_CHANNEL`), 409 `too_long_to_confirm` (nội dung không hiện hết được trong một tin, thao tác giữ nguyên), 429 `rate_limited` (quá 10 yêu cầu trong 24 giờ),
+        Lỗi riêng: 409 `confirm_off` (chưa đặt `CONFIRM_CHANNEL`), 409 `image_required` (đổi ảnh mà chưa tải ảnh), 409 `confirm_no_image` (kênh xác nhận không hiện được ảnh, chỉ Telegram hiện được), 409 `too_long_to_confirm` (nội dung không hiện hết được trong một tin, thao tác giữ nguyên), 429 `rate_limited` (quá 10 yêu cầu trong 24 giờ),
         503 `confirm_unavailable` (không gửi được yêu cầu, thao tác quay về nháp).
       parameters:
         - $ref: "#/components/parameters/ActionId"
@@ -1786,7 +1883,8 @@ components:
       description: |
         Trạng thái không cho phép: `invalid_state` (nháp không còn ở trạng thái cần), `send_disabled` (gửi đang tắt),
         `no_recent_incoming` (thread không có tin của người khác trong 30 ngày và không nằm trong `SEND_QUIET_GROUPS`), `too_many_files` (nháp đã có 5 file),
-        `file_expired` (byte file của nháp quá 30 ngày đã bị dọn, tạo nháp mới), `quote_gone` (tin được trích dẫn đã bị thu hồi), `target_gone` (thứ thao tác trỏ tới không còn dùng được), `has_other_label` (nhóm đang ở nhãn khác).
+        `file_expired` (byte file của nháp quá 30 ngày đã bị dọn, tạo nháp mới), `quote_gone` (tin được trích dẫn đã bị thu hồi), `target_gone` (thứ thao tác trỏ tới không còn dùng được), `has_other_label` (nhóm đang ở nhãn khác),
+        `image_required`, `confirm_no_image` (đổi ảnh), `not_supported` (gateway không làm an toàn được, hoặc chưa khai `BANK_ACCOUNTS`).
       content:
         application/json:
           schema: { $ref: "#/components/schemas/Error" }
@@ -2339,7 +2437,7 @@ components:
       properties:
         action:
           type: string
-          enum: [poll.create, poll.vote, poll.lock, poll.add_options, poll.share, reminder.create, reminder.edit, reminder.remove, note.create, note.edit, reaction.add, message.undo, message.recall, message.delete_for_me, message.delete_for_all, conversation.pin, conversation.unpin, conversation.mute, conversation.unmute, conversation.archive, conversation.unarchive, conversation.mark_unread, conversation.mark_read, label.add, label.remove, quick_message.add, quick_message.update, quick_message.remove, auto_reply.create, auto_reply.update, auto_reply.disable, auto_reply.delete, group.create, group.rename, group.settings, group.add_members, group.invite, group.remove_members, group.review_pending, group.add_deputies, group.remove_deputies, group.block_members, group.unblock_members, group.enable_link, group.disable_link, group.transfer_owner, group.leave, group.disperse, group.upgrade_community, friend.request, friend.cancel_request, friend.accept, friend.reject, friend.remove, friend.block, friend.unblock, friend.hide_feed, friend.show_feed, friend.set_alias, friend.remove_alias, conversation.delete, conversation.auto_delete, profile.update, profile.bio, profile.show_online, confirm.test]
+          enum: [poll.create, poll.vote, poll.lock, poll.add_options, poll.share, reminder.create, reminder.edit, reminder.remove, note.create, note.edit, reaction.add, message.undo, message.recall, message.delete_for_me, message.delete_for_all, conversation.pin, conversation.unpin, conversation.mute, conversation.unmute, conversation.archive, conversation.unarchive, conversation.mark_unread, conversation.mark_read, label.add, label.remove, quick_message.add, quick_message.update, quick_message.remove, auto_reply.create, auto_reply.update, auto_reply.disable, auto_reply.delete, group.create, group.rename, group.settings, group.add_members, group.invite, group.remove_members, group.review_pending, group.add_deputies, group.remove_deputies, group.block_members, group.unblock_members, group.enable_link, group.disable_link, group.transfer_owner, group.leave, group.disperse, group.upgrade_community, friend.request, friend.cancel_request, friend.accept, friend.reject, friend.remove, friend.block, friend.unblock, friend.hide_feed, friend.show_feed, friend.set_alias, friend.remove_alias, conversation.delete, conversation.auto_delete, profile.update, profile.bio, profile.show_online, profile.avatar, group.avatar, bank_card.send, bank_account.create, bank_account.update, bank_account.delete, confirm.test]
         thread_id: { $ref: "#/components/schemas/Text" }
         params:
           type: object
@@ -2364,6 +2462,8 @@ components:
             `friend.*`: `uid`, người gateway đã biết hay đang gửi lời mời. `friend.request`: thêm `text` (≤ 150). `friend.set_alias`: thêm `alias` (≤ 100, một dòng). Là của cả tài khoản: bỏ `thread_id`, chỉ key phạm vi tất cả.
             `conversation.delete` {}: xoá cuộc chat ở phía mình, tới tin cuối lúc xin xác nhận. `conversation.auto_delete`: `after` (`off`, `1d`, `7d`, `14d`), áp cho mọi người trong cuộc chat.
             `profile.update`: `name` (≤ 40), `birthday` (yyyy-MM-dd), `gender` (`male`, `female`), ít nhất một. `profile.bio`: `text` (≤ 200, một dòng, được rỗng). `profile.show_online`: `show`. `profile.*` là của cả tài khoản: bỏ `thread_id`.
+            `profile.avatar`, `group.avatar`: không có tham số, tải ảnh bằng `PUT /v1/actions/{id}/image` rồi mới `run`.
+            `bank_card.send` (kèm `thread_id`), `bank_account.create`: `account`, mã khai trong `BANK_ACCOUNTS`; không nhận số tài khoản. `bank_account.update`: `bank_account_id`, `account`. `bank_account.delete`: `bank_account_id`. Cả ba `bank_account.*` là của cả tài khoản.
             Không lùi lại được: `group.transfer_owner`: `uid` (thành viên của nhóm). `group.leave`: `silent` (mặc định false; chủ nhóm phải giao chủ trước). `group.disperse`, `group.upgrade_community`: không có tham số. Trừ `group.leave`, chỉ chủ nhóm làm được.
     Action:
       type: object
@@ -2389,9 +2489,9 @@ components:
             `auto_reply` (`rule_id`, `before` và `after`: `enabled`, `text`, `from`, `to`, `audience`, `people`; `after` null khi xoá),
             `group` (`name`, `role` của chủ tài khoản: owner, deputy, member; `member_count` với việc không lùi lại được; `people`: `id`, `name`, `role`; `changes`: `field`, `before`, `after`),
             `friend` (`person`: `id`, `name`, `known`; `state`: `friend`, `sent`, `received`, `blocked`, `alias`, chỉ những mục thao tác dựa vào),
-            `conversation` (`last_message`: `msg_id`, `ts`; hoặc `auto_delete_ms` đang đặt, 0 là tắt), `profile` (key không có quyền `manage` chỉ thấy `kind`, và `params` rỗng; `before`, `after`: `name`, `birthday`, `gender`, `bio`, `show_online`, chỉ những mục liên quan).
+            `conversation` (`last_message`: `msg_id`, `ts`; hoặc `auto_delete_ms` đang đặt, 0 là tắt), `profile` (key không có quyền `manage` chỉ thấy `kind`, và `params` rỗng; `before`, `after`: `name`, `birthday`, `gender`, `bio`, `show_online`, chỉ những mục liên quan), `bank` (`before`, `after`: `bank`, `number` chỉ 4 số cuối, `holder`; key không có quyền `manage` chỉ thấy `kind`). `profile.avatar`, `group.avatar` có thêm `image` (`sha256`, `width`, `height`; null khi chưa tải ảnh).
             null khi thao tác không trỏ tới thứ gì, và với `quick_message.update`, `quick_message.remove` (chưa tra được).
-        error: { type: [string, "null"], description: "Mã lỗi ngắn khi failed (vd zalo_114, network, timeout_unknown, interrupted_unknown khi gateway sập giữa chừng, labels_mismatch và labels_unverified khi đọc lại bộ nhãn thấy lệch hay không đọc được, auto_reply_mismatch và auto_reply_unverified cũng vậy với trả lời tự động, group_mismatch và group_unverified cũng vậy với nhóm, friend_mismatch và friend_unverified với bạn bè, conversation_* với cuộc chat, profile_* với hồ sơ, partial khi Zalo chỉ nhận một số người (xem `result.done`, `result.not_done`), refused khi Zalo không nhận ai, action_failed). Việc nặng: `confirm_declined`, `confirm_expired`, `confirm_interrupted` khi rejected; khi quay về draft sau lúc chủ tài khoản đồng ý thì là lý do chưa chạy (vd send_disabled, zalo_unavailable, target_gone, key_gone, earlier_write_pending)." }
+        error: { type: [string, "null"], description: "Mã lỗi ngắn khi failed (vd zalo_114, network, timeout_unknown, interrupted_unknown khi gateway sập giữa chừng, labels_mismatch và labels_unverified khi đọc lại bộ nhãn thấy lệch hay không đọc được, auto_reply_mismatch và auto_reply_unverified cũng vậy với trả lời tự động, group_mismatch và group_unverified cũng vậy với nhóm, friend_mismatch và friend_unverified với bạn bè, conversation_* với cuộc chat, profile_* với hồ sơ, bank_* với ngân hàng, partial khi Zalo chỉ nhận một số người (xem `result.done`, `result.not_done`), refused khi Zalo không nhận ai, action_failed). Việc nặng: `confirm_declined`, `confirm_expired`, `confirm_interrupted` khi rejected; khi quay về draft sau lúc chủ tài khoản đồng ý thì là lý do chưa chạy (vd send_disabled, zalo_unavailable, target_gone, key_gone, earlier_write_pending)." }
         confirm:
           type: object
           description: Chỉ có trong câu trả lời 202 của `run`.

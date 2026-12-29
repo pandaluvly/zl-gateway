@@ -100,7 +100,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 chat and profile actions", () => {
     await server.ready();
   });
   beforeEach(async () => {
-    await query("TRUNCATE action_confirmations, label_backups, zalo_actions, messages RESTART IDENTITY CASCADE");
+    await query("TRUNCATE action_confirmations, label_backups, action_files, zalo_actions, messages RESTART IDENTITY CASCADE");
     await query(`INSERT INTO messages (msg_id,cli_msg_id,thread_id,sender_uid,ts,raw) VALUES
       ('m1','c1','11','11','2026-12-24T07:00:00Z','{}'), ('m2','c2','11','1','2026-12-24T07:05:00Z','{}'), ('m3',NULL,'11','11','2026-12-24T07:06:00Z','{}'), ('g1','cg1','500','11','2026-12-24T18:30:00Z','{}')`);
     sent = [];

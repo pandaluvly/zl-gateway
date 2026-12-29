@@ -457,3 +457,32 @@ Mọi thao tác ở đây đều cần chủ tài khoản đồng ý. `message.*
 - Zalo ghi đè cả tên, ngày sinh và giới tính mỗi lần đổi hồ sơ. Gateway đọc bản hiện tại rồi chỉ thay mục được yêu cầu. Không đọc được đủ ba mục, hoặc không chắc đây là tài khoản cá nhân, thì từ chối (`not_supported`).
 - Gateway đọc lại sau khi ghi. Lệch thì báo `conversation_mismatch`, `profile_mismatch`; không đọc được thì báo `conversation_unverified`, `profile_unverified`. `conversation.delete` không đọc lại được nên chỉ có thể báo `conversation_unverified`.
 - `target` của `profile.*` có ngày sinh, tiểu sử của chủ tài khoản: key không có quyền `manage` chỉ thấy `{"kind": "profile"}`, và `params` rỗng.
+
+## Đổi ảnh đại diện, ảnh nhóm
+
+`profile.avatar` (cả tài khoản) và `group.avatar` (kèm `thread_id`) không có tham số. Tạo nháp, tải ảnh lên, rồi xin chạy:
+
+```bash
+curl -s -X PUT -H "Authorization: Bearer $ZG_KEY" -H 'content-type: image/jpeg' --data-binary @anh.jpg http://zl-gateway:8790/v1/actions/<id>/image
+curl -s -H "Authorization: Bearer $ZG_KEY" -H 'content-type: application/json' -d '{"confirm": true}' http://zl-gateway:8790/v1/actions/<id>/run
+```
+
+- Chỉ JPEG, tối đa 5 MB, mỗi cạnh 100 đến 5000 điểm ảnh, cạnh dài không quá 2 lần cạnh ngắn. Chỉ key đã tạo nháp tải được ảnh.
+- Chủ tài khoản thấy ảnh trên Telegram ngay trước câu hỏi. Xin rồi thì không đổi ảnh được nữa. Kênh `cli` và `webhook` không hiện được ảnh, nên báo 409 `confirm_no_image`.
+- Gateway không gỡ thông tin ẩn trong ảnh (như nơi chụp). Gỡ trước khi tải lên.
+- Ảnh cũ không được giữ lại. Muốn quay về thì tải ảnh cũ lên lại.
+- Đọc lại mà Zalo vẫn hiện ảnh cũ thì báo chưa rõ kết quả (`profile_mismatch`, `group_mismatch`).
+
+## Ngân hàng
+
+Đóng cho tới khi người cài khai `BANK_ACCOUNTS`. App gửi mã tài khoản, không gửi được số tài khoản. `GET /v1/bank-accounts` cho biết mã nào dùng được và Zalo đang lưu gì, số chỉ hiện 4 số cuối.
+
+| Thao tác | Tham số |
+|---|---|
+| `bank_card.send`, kèm `thread_id` | `account` |
+| `bank_account.create` | `account` |
+| `bank_account.update` | `bank_account_id`, `account` |
+| `bank_account.delete` | `bank_account_id` |
+
+- Tin xác nhận gửi chủ tài khoản ghi đủ ngân hàng, số tài khoản và tên.
+- `bank_card.send` cần có người khác nhắn trong 30 ngày, và không thu hồi được qua gateway. Zalo không trả mã tin, nên gateway chờ tối đa 20 giây để thấy thẻ quay về; không thấy thì báo `bank_unverified`. Mở Zalo xem trước khi gửi lại.

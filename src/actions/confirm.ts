@@ -19,13 +19,19 @@ import { logger } from "../logger.js";
 import type { ZaloClient } from "../zalo/client.js";
 import { ALL_SCOPE_ACTIONS } from "./groups.js";
 import { isHeavy, summarize } from "./heavy.js";
+import { isImageAction, loadImage, sameImage } from "./images.js";
 import {
-  ActionAutoRepliesBusyError, ActionDisabledError, ActionEarlierWriteError, ActionEveryoneRuleError, ActionFailedError, ActionNoRecentIncomingError, ActionRateLimitError, ActionStateError, ActionTargetError, ActionUnavailableError, type ActionItem, type ActionService,
+  ActionAutoRepliesBusyError, ActionDisabledError, ActionEarlierWriteError, ActionEveryoneRuleError, ActionFailedError, ActionImageMissingError, ActionNoRecentIncomingError, ActionRateLimitError, ActionStateError, ActionTargetError, ActionUnavailableError, type ActionItem, type ActionService,
 } from "./index.js";
 
 export class ConfirmOffError extends Error {
   override readonly name = "ConfirmOffError";
   constructor() { super("This action needs the account owner to confirm, and no confirmation channel is set (CONFIRM_CHANNEL)"); }
+}
+/** Kênh này không hiện được ảnh, nên chủ tài khoản không biết mình duyệt ảnh nào. */
+export class ConfirmNoImageError extends Error {
+  override readonly name = "ConfirmNoImageError";
+  constructor() { super("This confirmation channel cannot show a picture; only CONFIRM_CHANNEL=telegram can"); }
 }
 export class ConfirmLimitError extends Error {
   override readonly name = "ConfirmLimitError";
@@ -55,6 +61,7 @@ function notRun(error: unknown): { code: string; text: string } {
   if (error instanceof ActionEveryoneRuleError) return { code: "everyone_rule_on", text: "đang có một luật khác nhắn tất cả mọi người" };
   if (error instanceof ActionAutoRepliesBusyError) return { code: "auto_replies_busy", text: "lần sửa trả lời tự động trước còn treo ở Zalo" };
   if (error instanceof ActionEarlierWriteError) return { code: "earlier_write_pending", text: "lần đổi trước ở cùng nhóm, người, cuộc chat hay hồ sơ còn treo ở Zalo" };
+  if (error instanceof ActionImageMissingError) return { code: "image_required", text: "ảnh không còn ở gateway" };
   if (error instanceof ActionTargetError) return { code: "target_gone", text: "nội dung hoặc nơi nhận đã đổi sau lúc xin" };
   if (error instanceof KeyGoneError) return { code: "key_gone", text: "key xin việc này đã bị thu hồi hoặc mất quyền" };
   if (error instanceof ApiError) return { code: error.code, text: "không đọc lại được từ Zalo" };
@@ -88,6 +95,7 @@ export class ConfirmationFlow {
   /** Gửi yêu cầu cho chủ tài khoản. Chưa gọi Zalo. */
   async request(id: string, key: ApiKey): Promise<Confirmation> {
     if (this.settings.channel === "off") throw new ConfirmOffError();
+    if (!this.telegram && isImageAction((await this.pool.query<{ action: string }>("SELECT action FROM zalo_actions WHERE id = $1", [id])).rows[0]?.action ?? "")) throw new ConfirmNoImageError();
     // Biết chắc không chạy được thì đừng làm phiền chủ tài khoản. Lúc chạy kiểm lại đủ.
     if (readSendMode() !== "approve") throw new ActionDisabledError();
     if (!this.zaloClient()) throw new ActionUnavailableError();
@@ -103,7 +111,16 @@ export class ConfirmationFlow {
     const { confirmation } = opened;
     if (nonce !== null) {
       try {
-        if (this.telegram) await saveMessageId(this.pool, confirmation.id, await this.telegram.ask(confirmation.summary, nonce));
+        if (this.telegram) {
+          let photoId: number | null = null;
+          if (isImageAction(item.action)) {
+            // Đã rời khỏi nháp nên ảnh không đổi được nữa: ảnh gửi đi đúng là ảnh có băm trong `target`.
+            const image = await loadImage(this.pool, id);
+            if (!image || !sameImage((item.target as { image?: unknown } | null)?.image, image)) throw new ActionTargetError("The picture is gone");
+            photoId = await this.telegram.showPhoto(image.data, `Ảnh của việc số ${id}`);
+          }
+          await saveMessageId(this.pool, confirmation.id, await this.telegram.ask(confirmation.summary, nonce, photoId));
+        }
         else await this.webhook?.ask(confirmation, nonce);
       } catch (error) {
         if (await markUndelivered(this.pool, confirmation.id)) {

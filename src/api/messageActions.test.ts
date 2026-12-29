@@ -91,7 +91,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 recall and delete messages", () => {
     await server.ready();
   });
   beforeEach(async () => {
-    await query("TRUNCATE action_confirmations, label_backups, zalo_actions, messages RESTART IDENTITY CASCADE");
+    await query("TRUNCATE action_confirmations, label_backups, action_files, zalo_actions, messages RESTART IDENTITY CASCADE");
     await query(`INSERT INTO messages (msg_id,cli_msg_id,thread_id,sender_uid,sender_name,ts,msg_type,text,raw) VALUES
       ('a1','ca1','11','11','Chị Lan','2026-12-24T07:00:00Z','webchat','Chào em','{}'), ('a2','ca2','11','1','Tôi','2026-12-24T07:05:00Z','webchat','Nhầm','{}'), ('a3','ca3','11','1','Tôi','2026-12-24T07:06:00Z','chat.photo',NULL,'{}'),
       ('a4',NULL,'11','1','Tôi','2026-12-24T07:07:00Z','webchat','Thiếu mã','{}'),

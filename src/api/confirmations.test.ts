@@ -95,7 +95,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 confirmations", () => {
     keys.tagged = (await createKey(database.pool, { name: "tagged", all: false, tags: ["bep"], threadIds: [], canManage: true })).key;
   });
   beforeEach(async () => {
-    await query("TRUNCATE action_confirmations, label_backups, zalo_actions RESTART IDENTITY");
+    await query("TRUNCATE action_confirmations, label_backups, action_files, zalo_actions RESTART IDENTITY");
     await query("DELETE FROM access_log");
     await query("DELETE FROM api_keys WHERE name = 'bot'");
     keys.bot = (await createKey(database.pool, { name: "bot", all: true, tags: [], threadIds: [], canManage: true })).key;

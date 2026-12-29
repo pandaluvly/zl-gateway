@@ -1,9 +1,10 @@
 // Hội thoại và hồ sơ (spec 2026-12-24 B4 §6): xoá cuộc chat, tự xoá tin, tên, ngày sinh, giới tính, tiểu sử, hiện đang online. Đều là việc nặng.
 import type { ZaloThreadKind } from "../zalo/client.js";
-import { PlanError, record, settle, type Checked, type CheckedPlan, type PlanRead } from "./plan.js";
+import { describeImage, refOf, sameImage, toZalo, type ActionImage, type ImageRef } from "./images.js";
+import { avatarPath, PlanError, record, settle, type Checked, type CheckedPlan, type PlanRead } from "./plan.js";
 import { oneLine, vietnamTime } from "./text.js";
 
-export const ACCOUNT_ACTIONS = ["conversation.delete", "conversation.auto_delete", "profile.update", "profile.bio", "profile.show_online"] as const;
+export const ACCOUNT_ACTIONS = ["conversation.delete", "conversation.auto_delete", "profile.update", "profile.bio", "profile.show_online", "profile.avatar"] as const;
 export type AccountActionName = (typeof ACCOUNT_ACTIONS)[number];
 export const isAccountAction = (action: string): action is AccountActionName => (ACCOUNT_ACTIONS as readonly string[]).includes(action);
 
@@ -17,7 +18,7 @@ const autoDeleteMs = (after: unknown): number | undefined => typeof after === "s
 export type ConversationTarget = { kind: "conversation"; last_message?: { msg_id: string; ts: string }; auto_delete_ms?: number };
 /** Chỉ những mục thao tác này dựa vào. `updateProfile` ghi đè cả ba mục đầu nên luôn đi cùng nhau. */
 export type ProfileState = { name?: string; birthday?: string; gender?: Gender; bio?: string; show_online?: boolean };
-export type ProfileTarget = { kind: "profile"; before: ProfileState; after: ProfileState };
+export type ProfileTarget = { kind: "profile"; before: ProfileState; after: ProfileState; image?: ImageRef | null };
 export type AccountTarget = ConversationTarget | ProfileTarget;
 export type AccountResult = { changed: boolean; verified?: boolean };
 
@@ -58,7 +59,7 @@ const same = (left: ProfileState, right: ProfileState): boolean => {
 };
 
 export async function planAccount(action: AccountActionName, params: Record<string, unknown>, chat: Chat | null,
-  deps: Readonly<{ read: PlanRead; messageOf: MessageOf; writeKey: string; stored?: unknown; running?: boolean; recheckMs?: number }>): Promise<Plan> {
+  deps: Readonly<{ read: PlanRead; messageOf: MessageOf; writeKey: string; image?: ActionImage | null; stored?: unknown; running?: boolean; recheckMs?: number }>): Promise<Plan> {
   const { read, writeKey, running = false, recheckMs = 5_000 } = deps;
   const need = <T>(value: T | null, what = "Zalo did not answer in a form the gateway understands"): T => {
     if (value === null) throw new PlanError("not_supported", what);
@@ -111,6 +112,12 @@ export async function planAccount(action: AccountActionName, params: Record<stri
       return profile({ bio }, { bio: params.text as string }, { name: "updateProfileBio", text: params.text as string },
         async () => { const now = parseBio(await readAccount(read)); return now === null ? null : { bio: now }; });
     }
+    case "profile.avatar": {
+      const image = deps.image ?? null;
+      const before = need((await readAccount(read)).avatar ?? null);
+      return { target: { kind: "profile", before: {}, after: {}, image: image && refOf(image) }, writeKey, call: image && { name: "changeAccountAvatar", image: toZalo(image) },
+        check: checkWith("profile", async () => { const { avatar } = await readAccount(read); return typeof avatar === "string" ? avatar : null; }, (now) => avatarPath(now) !== avatarPath(before)) };
+    }
     case "profile.show_online": {
       const online = need(await readShowOnline(read));
       const show = params.show as boolean;
@@ -123,7 +130,7 @@ export async function planAccount(action: AccountActionName, params: Record<stri
 export function sameAccountTarget(stored: unknown, current: AccountTarget): boolean {
   const old = record(stored);
   if (old.kind !== current.kind) return false;
-  if (current.kind === "profile") return same(record(old.before), current.before) && same(record(old.after), current.after);
+  if (current.kind === "profile") return same(record(old.before), current.before) && same(record(old.after), current.after) && sameImage(old.image, current.image);
   return record(old.last_message).msg_id === current.last_message?.msg_id && old.auto_delete_ms === current.auto_delete_ms;
 }
 
@@ -139,6 +146,7 @@ export function describeAccount(action: AccountActionName, params: Record<string
       ...(wanted === 0 ? ["Tin đã bị xoá thì không lấy lại được."] : ["Có thể gồm cả tin cũ. Tin đã xoá thì không lấy lại được."]), KEPT];
   }
   const { before, after } = target;
+  if (action === "profile.avatar") return ["Đổi ảnh đại diện Zalo, ai xem hồ sơ cũng thấy.", describeImage(target.image)];
   if (action === "profile.show_online") {
     return [after.show_online ? "HIỆN trạng thái đang online cho bạn bè." : "ẨN trạng thái đang online với bạn bè.", ...(after.show_online ? [] : ["Có thể mình cũng không thấy người khác đang online."])];
   }

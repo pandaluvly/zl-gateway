@@ -111,7 +111,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 friend actions", () => {
     await server.ready();
   });
   beforeEach(async () => {
-    await query("TRUNCATE action_confirmations, label_backups, zalo_actions RESTART IDENTITY");
+    await query("TRUNCATE action_confirmations, label_backups, action_files, zalo_actions RESTART IDENTITY");
     sent = [];
     zaloState = { friends: [LAN], sent: [], received: [], blocked: [], alias: {} };
     client = Object.assign(new FakeZaloClient(), { ownId: ME });

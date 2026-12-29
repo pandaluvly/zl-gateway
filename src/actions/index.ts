@@ -11,6 +11,8 @@ import { PARAMS_HASH_SQL } from "../confirm/store.js";
 import { checkAutoReply, isStop, planAutoReply, type AutoReplyPlan, type NamesOf } from "./autoReplies.js";
 import { isAutoReplyAction, isLabelAction, isOutward, MUTE_DURATIONS, REACTION_ICONS, REMINDER_REPEAT, type ActionName } from "./catalog.js";
 import type { LastMessage, MessageOf } from "./account.js";
+import { bankAccounts, type SentCard } from "./bank.js";
+import { clearImages, isImageAction, loadImage } from "./images.js";
 import { isCheckedAction, planChecked, writeKeyOf } from "./checked.js";
 import type { FriendTarget } from "./friends.js";
 import { isGroupAction, type GroupTarget } from "./groups.js";
@@ -56,6 +58,11 @@ export class ActionNoRecentIncomingError extends Error {
 export class ActionOtherLabelError extends Error {
   override readonly name = "ActionOtherLabelError";
   constructor() { super("This chat already has another label; use replace: true to move it"); }
+}
+/** Đổi ảnh mà nháp chưa có ảnh. Giữ nháp. */
+export class ActionImageMissingError extends Error {
+  override readonly name = "ActionImageMissingError";
+  constructor() { super("Upload the picture first: PUT /v1/actions/{id}/image"); }
 }
 /** Một lần ghi nhãn trước đó hết giờ mà chưa ngã ngũ: đọc lúc này có thể ra bản cũ rồi ghi đè mất thay đổi. Giữ nháp. */
 export class ActionLabelsBusyError extends Error {
@@ -162,7 +169,7 @@ export class ActionService {
 
   constructor(private readonly database: Pool, private readonly client: () => ZaloClient | null, private readonly environment: NodeJS.ProcessEnv = process.env,
     private readonly timeoutMs: number = ACTION_LIMITS.timeoutMs, private readonly recheckMs = 5_000,
-    private readonly batchPauseMs = 400) {}
+    private readonly batchPauseMs = 400, private readonly cardWaitMs = 20_000) {}
 
   async create(threadId: string | null, action: ActionName, params: Record<string, unknown>, createdBy: string, target: StoredTarget | null = null): Promise<ActionItem> {
     const result = await this.database.query<ActionItem>(
@@ -222,7 +229,8 @@ export class ActionService {
         const shown = new Map(shownPeople(row.target).map((person) => [person.id, person.name]));
         const peopleOf: PeopleOf = async (uids) => new Map([...await this.peopleOf(false)(uids)].map(([id, name]) => [id, shown.get(id) ?? name]));
         const chat = row.thread_id && row.thread_type ? { id: row.thread_id, type: row.thread_type } : null;
-        const plan = await planChecked(row.action, row.params, chat, { read, peopleOf, messageOf: this.messageOf, messagesOf: this.messagesOf, ownId, stored: row.target, running: true, recheckMs: this.recheckMs });
+        const image = await this.imageOf(id, row.action);
+        const plan = await planChecked(row.action, row.params, chat, { ...this.planDeps(), read, peopleOf, image, ownId, stored: row.target, running: true, recheckMs: this.recheckMs, cardWaitMs: this.cardWaitMs });
         // `call` null: Zalo đã đúng như muốn, không ghi gì nên không cần so.
         if (callsOf(plan).length > 0 && !sameTarget(row.target, plan.target)) throw new ActionTargetError("The group, person, chat or profile changed on Zalo after this draft was made; create a new draft");
         return { target: plan.target, checked: plan };
@@ -256,7 +264,8 @@ export class ActionService {
     if (!ownId) throw new ActionUnavailableError();
     try {
       const chat = row.thread_id && row.thread_type ? { id: row.thread_id, type: row.thread_type } : null;
-      const { target } = await planChecked(row.action, row.params, chat, { read, peopleOf: this.peopleOf(chatNames && row.creator_all), messageOf: this.messageOf, messagesOf: this.messagesOf, ownId });
+      const image = await this.imageOf(id, row.action);
+      const { target } = await planChecked(row.action, row.params, chat, { ...this.planDeps(), read, peopleOf: this.peopleOf(chatNames && row.creator_all), image, ownId });
       await this.database.query("UPDATE zalo_actions SET target = $2 WHERE id = $1 AND status = 'draft'", [id, JSON.stringify(target)]);
     } catch (error) {
       if (error instanceof PlanError) throw new ActionTargetError(error.message);
@@ -478,6 +487,23 @@ export class ActionService {
        ORDER BY ts DESC, id DESC LIMIT 1`, [threadId, msgId]);
     return found.rows[0] ?? null;
   };
+
+  /** Tin thẻ quay về qua listener. Chưa biết Zalo ghi tin này ở dạng nào, nên chỉ tìm đúng số tài khoản trong tin của chính mình. */
+  readonly sentCard: SentCard = async (threadId, since, number) => (await this.database.query(
+    "SELECT 1 FROM messages WHERE thread_id = $1 AND ts >= $2 AND sender_uid = $3 AND strpos(raw::text, $4) > 0 LIMIT 1", [threadId, since, this.client()?.getOwnId() ?? null, number])).rows.length > 0;
+
+  /** Phần giống nhau của mọi lần dựng kế hoạch. */
+  planDeps() { return { messageOf: this.messageOf, messagesOf: this.messagesOf, sentCard: this.sentCard, accounts: bankAccounts(this.environment) }; }
+
+  private async imageOf(id: string, action: ActionName) {
+    if (!isImageAction(action)) return null;
+    const image = await loadImage(this.database, id);
+    if (!image) throw new ActionImageMissingError();
+    return image;
+  }
+
+  /** Ảnh của thao tác đã ngã ngũ hay nháp bỏ quên. */
+  clearImages(): Promise<void> { return clearImages(this.database); }
 
   readonly messagesOf: MessagesOf = async (threadId, msgIds) => (await this.database.query<StoredMessage>(
     "SELECT msg_id, cli_msg_id, sender_uid, sender_name, ts, msg_type AS type, text, recalled_at FROM messages WHERE thread_id = $1 AND msg_id = ANY($2::text[])", [threadId, msgIds])).rows;

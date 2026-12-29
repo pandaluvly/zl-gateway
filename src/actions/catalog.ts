@@ -55,6 +55,8 @@ const groupSettings = z.strictObject(Object.fromEntries(GROUP_SETTING_NAMES.map(
 // Hồ sơ (spec B4 §6).
 const lineUpTo = (max: number) => z.string().trim().max(max).refine((value) => !hasHiddenText(value) && !value.includes("\n"), "must be one line without hidden characters").transform((value) => value.normalize("NFC").replace(/\s+/gu, " "));
 const birthday = z.iso.date().refine((value) => value >= "1900-01-01" && Date.parse(value) < Date.now(), "must be a past date");
+const bankAccount = z.string().regex(/^[a-z0-9_-]{1,30}$/);
+const bankAccountId = z.int().min(1);
 
 export const ACTIONS = {
   "poll.create": { scope: "group", params: z.strictObject({
@@ -140,6 +142,14 @@ export const ACTIONS = {
     gender: z.enum(Object.keys(GENDERS) as [keyof typeof GENDERS]).optional() }).refine((value) => Object.values(value).some((item) => item !== undefined), "nothing to change") },
   "profile.bio": { scope: "account", params: z.strictObject({ text: lineUpTo(200) }) },
   "profile.show_online": { scope: "account", params: z.strictObject({ show: z.boolean() }) },
+  // Ảnh tải lên riêng: PUT /v1/actions/{id}/image.
+  "profile.avatar": { scope: "account", params: none },
+  "group.avatar": { scope: "group", params: none },
+  // Ngân hàng: `account` là mã khai trong BANK_ACCOUNTS, không nhận số tài khoản.
+  "bank_card.send": { scope: "thread", params: z.strictObject({ account: bankAccount }) },
+  "bank_account.create": { scope: "account", params: z.strictObject({ account: bankAccount }) },
+  "bank_account.update": { scope: "account", params: z.strictObject({ bank_account_id: bankAccountId, account: bankAccount }) },
+  "bank_account.delete": { scope: "account", params: z.strictObject({ bank_account_id: bankAccountId }) },
   // Việc nặng (src/actions/heavy.ts). `confirm.test` không đổi gì trên Zalo: để người cài thử kênh xác nhận.
   "confirm.test": { scope: "account", params: none },
 } as const satisfies Record<string, Definition>;
@@ -167,7 +177,7 @@ export function parseParams(action: ActionName, params: unknown, now = Date.now(
 
 /** Thao tác người khác trong cuộc chat thấy được: cần có người nhắn trong 30 ngày, như gửi tin. Khoá poll, xoá nhắc hẹn, thu hồi thì không cần: đó là dọn dẹp. */
 const OUTWARD: ReadonlySet<ActionName> = new Set<ActionName>(["poll.create", "poll.vote", "poll.add_options", "poll.share",
-  "reminder.create", "reminder.edit", "note.create", "note.edit", "reaction.add"]);
+  "reminder.create", "reminder.edit", "note.create", "note.edit", "reaction.add", "bank_card.send"]);
 export const isOutward = (action: ActionName): boolean => OUTWARD.has(action);
 
 export const isLabelAction = (action: ActionName): action is "label.add" | "label.remove" => action === "label.add" || action === "label.remove";

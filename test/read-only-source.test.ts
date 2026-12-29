@@ -10,7 +10,9 @@ const ALLOWED_API_MEMBERS = new Set(["login", "loginQR", "listener", "getOwnId",
   "getGroupLinkDetail", "getAllFriends", "getAliasList", "getSentFriendRequest", "getLabels", "getPinConversations", "getMute",
   "getArchivedChatList", "getHiddenConversations", "searchSticker", "getStickersDetail", "getAutoReplyList",
   // Đọc bạn bè (spec 2026-12-24 B4 §5).
-  "getFriendRecommendations", "getFriendRequestStatus", "getAutoDeleteChat", "fetchAccountInfo", "getSettings"]);
+  "getFriendRecommendations", "getFriendRequestStatus", "getAutoDeleteChat", "fetchAccountInfo", "getSettings",
+  // Ngân hàng (spec 2026-12-29 đổi ảnh, thẻ ngân hàng).
+  "getListBankAccount"]);
 const CLIENT = "src/zalo/client.ts";
 const TYPES = "src/zalo/zcaTypes.ts";
 // Gửi tin (ADR-001 mục 6): client.ts gọi `this.api.sendMessage` ở đúng method RealZaloClient.sendMessage;
@@ -34,7 +36,9 @@ const ACTION_MEMBERS = new Set(["createPoll", "votePoll", "lockPoll", "addPollOp
   // Bạn bè (spec 2026-12-24 B4 §5).
   "sendFriendRequest", "undoFriendRequest", "acceptFriendRequest", "rejectFriendRequest", "removeFriend", "blockUser", "unblockUser", "blockViewFeed", "changeFriendAlias", "removeFriendAlias",
   // Hội thoại và hồ sơ (spec 2026-12-24 B4 §6).
-  "deleteChat", "updateAutoDeleteChat", "updateProfile", "updateProfileBio", "updateSettings"]);
+  "deleteChat", "updateAutoDeleteChat", "updateProfile", "updateProfileBio", "updateSettings",
+  // Ảnh, ngân hàng (spec 2026-12-29 đổi ảnh, thẻ ngân hàng).
+  "changeAccountAvatar", "changeGroupAvatar", "sendBankCard", "createBankAccount", "updateBankAccount", "deleteBankAccount"]);
 const ACTIONS = "src/actions/index.ts";
 const ACTIONS_API = "src/api/actions.ts";
 const ACT_CALL = /\.act\s*\(/g;

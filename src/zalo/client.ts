@@ -42,6 +42,9 @@ export type ZaloSpecialSend =
  */
 export type ZaloAttachment = Readonly<{ data: Buffer; filename: string; totalSize: number; width?: number; height?: number }>;
 
+/** Ảnh JPEG để làm ảnh đại diện. */
+export type ZaloImage = Readonly<{ data: Buffer; width: number; height: number }>;
+
 /** Luật file Zalo áp cho tài khoản (cấu hình phiên đăng nhập, `settings.features.sharefile`). */
 export type ZaloFileRules = Readonly<{ restrictedExts: readonly string[]; maxFileBytes: number | null }>;
 
@@ -79,6 +82,7 @@ export type ZaloReadCall =
   | Readonly<{ name: "getAutoDeleteChat" }>
   | Readonly<{ name: "fetchAccountInfo" }>
   | Readonly<{ name: "getSettings" }>
+  | Readonly<{ name: "getListBankAccount"; page: number; count: number }>
   | Readonly<{ name: "getLabels" }>
   | Readonly<{ name: "getAutoReplyList" }>
   | Readonly<{ name: "getPinConversations" }>
@@ -146,7 +150,15 @@ export type ZaloActionCall =
   /** Ghi đè cả ba mục: dựng từ bản vừa đọc. */
   | Readonly<{ name: "updateProfile"; profileName: string; birthday: string; gender: number }>
   | Readonly<{ name: "updateProfileBio"; text: string }>
-  | Readonly<{ name: "updateShowOnline"; show: boolean }>;
+  | Readonly<{ name: "updateShowOnline"; show: boolean }>
+  /** Ảnh JPEG chủ tài khoản đã thấy (src/actions/images.ts). */
+  | Readonly<{ name: "changeAccountAvatar"; image: ZaloImage }>
+  | Readonly<{ name: "changeGroupAvatar"; groupId: string; image: ZaloImage }>
+  /** Ngân hàng (src/actions/bank.ts): số tài khoản luôn lấy từ BANK_ACCOUNTS, không từ app. */
+  | Readonly<{ name: "sendBankCard"; threadId: string; kind: ZaloThreadKind; bin: number; number: string; holder: string }>
+  | Readonly<{ name: "createBankAccount"; bin: number; number: string; holder: string }>
+  | Readonly<{ name: "updateBankAccount"; accountId: number; bin: number; number: string; holder: string }>
+  | Readonly<{ name: "deleteBankAccount"; accountId: number; isDefault: boolean }>;
 export type ZaloActionName = ZaloActionCall["name"];
 
 export interface ZaloClient {
@@ -282,6 +294,7 @@ export class RealZaloClient implements ZaloClient {
       case "getAutoDeleteChat": return this.api.getAutoDeleteChat();
       case "fetchAccountInfo": return this.api.fetchAccountInfo();
       case "getSettings": return this.api.getSettings();
+      case "getListBankAccount": return this.api.getListBankAccount(call.page, call.count);
       case "getLabels": return this.api.getLabels();
       case "getAutoReplyList": return this.api.getAutoReplyList();
       case "getPinConversations": return this.api.getPinConversations();
@@ -357,6 +370,7 @@ export class RealZaloClient implements ZaloClient {
   async act(call: ZaloActionCall): Promise<unknown> {
     if (readSendMode() !== "approve") throw new Error("send disabled");
     const type = (kind: ZaloThreadKind) => kind === "group" ? ThreadType.Group : ThreadType.User;
+    const jpeg = ({ data, width, height }: ZaloImage) => ({ data, filename: "avatar.jpg" as const, metadata: { totalSize: data.length, width, height } });
     switch (call.name) {
       case "createPoll": return this.api.createPoll({
         question: call.question, options: [...call.options], allowMultiChoices: call.allowMultiChoices, allowAddNewOption: call.allowAddNewOption,
@@ -435,6 +449,12 @@ export class RealZaloClient implements ZaloClient {
       case "updateProfileBio": return this.api.updateProfileBio(call.text);
       // Chỉ mục này của cài đặt; các mục riêng tư khác không có đường ghi.
       case "updateShowOnline": return this.api.updateSettings("show_online_status" as never, call.show ? 1 : 0);
+      case "changeAccountAvatar": return this.api.changeAccountAvatar(jpeg(call.image));
+      case "changeGroupAvatar": return this.api.changeGroupAvatar(jpeg(call.image), call.groupId);
+      case "sendBankCard": return this.api.sendBankCard({ binBank: call.bin, numAccBank: call.number, nameAccBank: call.holder }, call.threadId, type(call.kind));
+      case "createBankAccount": return this.api.createBankAccount({ binBank: call.bin, numAccBank: call.number, nameAccBank: call.holder });
+      case "updateBankAccount": return this.api.updateBankAccount({ accountId: call.accountId, binBank: call.bin, numAccBank: call.number, nameAccBank: call.holder });
+      case "deleteBankAccount": return this.api.deleteBankAccount({ accountId: call.accountId, isDefault: call.isDefault });
       case "disperseGroup": return this.api.disperseGroup(call.groupId);
       case "upgradeGroupToCommunity": return this.api.upgradeGroupToCommunity(call.groupId);
     }

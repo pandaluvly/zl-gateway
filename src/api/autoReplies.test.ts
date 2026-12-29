@@ -93,7 +93,7 @@ describe.skipIf(!testDatabaseUrl)("API v1 auto-reply actions", () => {
     await server.ready();
   });
   beforeEach(async () => {
-    await query("TRUNCATE action_confirmations, label_backups, zalo_actions RESTART IDENTITY");
+    await query("TRUNCATE action_confirmations, label_backups, action_files, zalo_actions RESTART IDENTITY");
     sent = [];
     rules = [rule(1, { scope: 0 }), rule(2)];
     client = Object.assign(new FakeZaloClient(), { ownId: "1" });
