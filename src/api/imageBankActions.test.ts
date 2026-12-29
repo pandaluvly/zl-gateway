@@ -69,11 +69,15 @@ describe.skipIf(!testDatabaseUrl)("API v1 image and bank actions", () => {
     }
   };
   const saved = (id: number, bin: number, number: string) => ({ account_id: id, bin, bank_number: number, holder_name: "NGUYEN VAN A", is_default: id === 1 });
+  /** Dạng tin thẻ Zalo trả về thật (30/12/2026): chỉ có link tới trang thẻ, không có số tài khoản. */
+  let cardNo = 0;
+  const card = (thread: string, sender: string, action = "zinstant.bankcard") => query("INSERT INTO messages (msg_id,thread_id,sender_uid,ts,msg_type,raw) VALUES ($1,$2,$3,now(),'chat.webcontent',$4)",
+    [`card-${cardNo += 1}`, thread, sender, JSON.stringify({ msgType: "chat.webcontent", content: { href: "", title: "", action, params: JSON.stringify({ item: { data_url: "https://zinst.example/the" }, customMsg: { msg: { vi: "[Tài khoản ngân hàng]" } } }) } })]);
   const zalo = async (call: ZaloActionCall): Promise<unknown> => {
     switch (call.name) {
       case "changeAccountAvatar": avatar = "https://b.example/moi.jpg"; return "";
       case "changeGroupAvatar": group.avt = "https://b.example/nhom-moi.jpg"; return "";
-      case "sendBankCard": await query("INSERT INTO messages (msg_id,thread_id,sender_uid,ts,raw) VALUES ($1,$2,'1',now(),$3)", [`card-${Date.now()}`, call.threadId, JSON.stringify({ content: { params: `{"acc":"${call.number}"}` } })]); return "";
+      case "sendBankCard": await card(call.threadId, "1"); return "";
       case "createBankAccount": banks = [...banks, saved(9, call.bin, call.number)]; return {};
       case "updateBankAccount": banks = banks.map((item) => item.account_id === call.accountId ? saved(call.accountId, call.bin, call.number) : item); return {};
       case "deleteBankAccount": banks = banks.filter((item) => item.account_id !== call.accountId); return {};
@@ -245,8 +249,9 @@ describe.skipIf(!testDatabaseUrl)("API v1 image and bank actions", () => {
     expect(asked()).toContain("Không hoàn tác được.");
     expect(client.acts).toEqual([{ name: "sendBankCard", threadId: "11", kind: "user", bin: ACB, number: NUMBER, holder: "NGUYEN VAN A" }]);
     await query("DELETE FROM messages WHERE msg_id LIKE 'card-%'");
-    // Người khác gửi cùng số thì không tính là thẻ của mình.
-    client.actScript = async () => { await query("INSERT INTO messages (msg_id,thread_id,sender_uid,ts,raw) VALUES ('x','11','11',now(),$1)", [JSON.stringify({ content: NUMBER })]); return ""; };
+    // Thẻ có từ trước lúc gửi, thẻ của người khác, thẻ ở chat khác hay tin loại khác của mình đều không tính.
+    await card("11", "1");
+    client.actScript = async () => { await card("11", "11"); await card("500", "1"); await card("11", "1", "recommened.link"); return ""; };
     await expect(direct((await drafted("bank_card.send", { account: "chinh" }, "11")).id)).rejects.toMatchObject({ unknown: true, item: { error: "bank_unverified" } });
   });
 

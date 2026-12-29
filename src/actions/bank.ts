@@ -40,8 +40,8 @@ type Details = { bank: string; number: string; holder: string };
 export type BankTarget = { kind: "bank"; before: (Details & { bank_account_id: number }) | null; after: Details | null };
 export type BankResult = { changed: boolean; verified?: boolean };
 export type SavedAccount = Readonly<{ id: number; bin: number; number: string; holder: string; isDefault: boolean }>;
-/** Tin của chính tài khoản trong cuộc chat, từ `since`, có chứa `number`. */
-export type SentCard = (threadId: string, since: Date, number: string) => Promise<boolean>;
+/** Mã các tin thẻ ngân hàng của chính tài khoản trong cuộc chat, từ `since`. Tin thẻ chỉ có link, không có số tài khoản để so. */
+export type OwnCards = (threadId: string, since: Date) => Promise<readonly string[]>;
 
 const PAGE_SIZE = 20, PAGES = 5;
 /** Tài khoản đã lưu ở Zalo. null: hình dạng lạ, hoặc quá dài để đọc hết. */
@@ -69,7 +69,7 @@ export function maskTarget(target: Record<string, unknown>): Record<string, unkn
 }
 
 export async function planBank(action: BankActionName, params: Record<string, unknown>, chat: Chat | null,
-  deps: Readonly<{ read: PlanRead; writeKey: string; accounts: readonly BankAccount[] | null; sentCard: SentCard; running?: boolean; recheckMs?: number; cardWaitMs?: number }>): Promise<CheckedPlan<BankTarget, BankResult>> {
+  deps: Readonly<{ read: PlanRead; writeKey: string; accounts: readonly BankAccount[] | null; ownCards: OwnCards; running?: boolean; recheckMs?: number; cardWaitMs?: number }>): Promise<CheckedPlan<BankTarget, BankResult>> {
   const { read, writeKey, accounts, running = false, recheckMs = 5_000, cardWaitMs = 20_000 } = deps;
   // Khai trống thì đóng cả việc xoá: một công tắc cho toàn phần ngân hàng.
   if (!accounts) throw new PlanError("not_supported", "Bank actions are off: BANK_ACCOUNTS is not set or not valid");
@@ -84,13 +84,16 @@ export async function planBank(action: BankActionName, params: Record<string, un
     if (!chat) throw new PlanError("invalid_params", "This action needs a chat");
     const account = declared();
     const startedAt = new Date(Date.now() - 5_000);
+    // Thẻ đã có trước lúc gửi thì không phải thẻ của lần này.
+    const earlier = new Set(await deps.ownCards(chat.id, startedAt));
     return { target: { kind: "bank", before: null, after: details(account) }, writeKey,
       call: { name: "sendBankCard", threadId: chat.id, kind: chat.type, bin: account.bin, number: account.number, holder: account.holder },
       // Zalo trả rỗng, không có mã tin: chỉ tin là đã gửi khi listener thấy tin quay về.
       check: async (): Promise<Checked<BankResult>> => {
         const until = Date.now() + cardWaitMs;
         for (;;) {
-          if (await deps.sentCard(chat.id, startedAt, account.number).catch(() => false)) return { error: null, result: { changed: true } };
+          const cards = await deps.ownCards(chat.id, startedAt).catch(() => []);
+          if (cards.some((id) => !earlier.has(id))) return { error: null, result: { changed: true } };
           if (Date.now() >= until) return { error: "bank_unverified", result: { changed: true } };
           await new Promise((resolve) => setTimeout(resolve, Math.min(1_000, cardWaitMs)));
         }

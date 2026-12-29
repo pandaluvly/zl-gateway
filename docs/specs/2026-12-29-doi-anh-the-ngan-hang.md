@@ -19,10 +19,10 @@
 3. Tên chủ tài khoản phải khai chữ hoa không dấu: đúng dạng gửi lên Zalo, nên tin xác nhận khớp thứ người nhận thấy.
 4. Tin xác nhận ghi đủ số tài khoản. API và log thì không: API chỉ trả 4 số cuối.
 5. Lúc chạy đọc lại `BANK_ACCOUNTS`. Số, ngân hàng hay tên khác lúc xin thì không chạy.
-6. Gửi thẻ xong, gateway tìm tin của chính mình có số tài khoản đó trong 20 giây. Không thấy thì báo chưa rõ.
+6. Gửi thẻ xong, gateway chờ tối đa 20 giây để thấy một tin thẻ mới của chính mình trong cuộc chat (`zinstant.bankcard`). Tin thẻ chỉ có link, không có số tài khoản để so. Không thấy thì báo chưa rõ.
 
 ## Chưa chắc, phải thử thật
 - Địa chỉ ảnh có đổi ngay sau khi đổi ảnh không. Không đổi thì gateway báo chưa rõ dù đã xong.
-- Tin thẻ quay về có chứa số tài khoản ở dạng đọc được không.
+- Tin thẻ quay về có chứa số tài khoản không: đã thử 30/12/2026, không. Tin chỉ có link tới trang thẻ; trang đó mở được không cần đăng nhập và có số đầy đủ.
 - `getListBankAccount` có trả đủ số tài khoản không, hay bị che bớt.
 - Tài khoản này có được Zalo cho dùng các lệnh ngân hàng không.
