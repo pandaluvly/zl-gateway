@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 import { confirmSettings } from "./confirm/settings.js";
-import { loadConfig, readSendMaxPer10Min, readSendMaxPerDay } from "./config.js";
+import { isQuietGroupAllowed, loadConfig, readSendMaxPer10Min, readSendMaxPerDay } from "./config.js";
 
 const validEnvironment = {
   DATABASE_URL: "postgresql://gateway:password@localhost:5432/zalo_gateway",
@@ -84,6 +84,20 @@ describe("loadConfig", () => {
     for (const value of ["31", "0", "-1", "1.5", "nhiều", ""]) {
       expect(() => loadConfig({ ...validEnvironment, SEND_MAX_PER_10_MIN: value })).toThrow("SEND_MAX_PER_10_MIN");
       expect(readSendMaxPer10Min({ SEND_MAX_PER_10_MIN: value })).toBe(10);
+    }
+  });
+
+  it("matches SEND_QUIET_GROUPS by exact id and refuses wildcards", () => {
+    expect(isQuietGroupAllowed("12", {})).toBe(false);
+    expect(isQuietGroupAllowed("12", { SEND_QUIET_GROUPS: "34, 12" })).toBe(true);
+    expect(isQuietGroupAllowed("1", { SEND_QUIET_GROUPS: "34,12" })).toBe(false);
+    for (const value of ["", " "]) {
+      expect(loadConfig({ ...validEnvironment, SEND_QUIET_GROUPS: value }).SEND_QUIET_GROUPS).toBe(value);
+      expect(isQuietGroupAllowed("", { SEND_QUIET_GROUPS: value })).toBe(false);
+    }
+    for (const value of ["*", "12,*", "12;34", "12,,34", "groups"]) {
+      expect(() => loadConfig({ ...validEnvironment, SEND_QUIET_GROUPS: value })).toThrow("SEND_QUIET_GROUPS");
+      expect(isQuietGroupAllowed("12", { SEND_QUIET_GROUPS: value })).toBe(false);
     }
   });
 

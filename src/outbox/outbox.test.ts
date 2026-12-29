@@ -153,6 +153,24 @@ describe.skipIf(!testDatabaseUrl)("outbox records", () => {
     expect(client.sent).toEqual([]);
   });
 
+  it("sends to a quiet group listed in SEND_QUIET_GROUPS, but keeps every other check", async () => {
+    await database.pool.query("INSERT INTO threads (id,account_id,type,name) SELECT v.id, t.account_id, v.type, v.id FROM threads t, (VALUES ('9001','group'),('9002','group'),('9003','user')) v(id,type) WHERE t.id='g1'");
+    const listed = { SEND_MODE: "approve", SEND_QUIET_GROUPS: "9001,9003" };
+    const open = new OutboxService(database.pool, () => client, listed);
+    for (const thread of ["9002", "9003"]) {
+      const refused = await open.createDraft(thread, "Nhắn lạnh", "llm", "bot");
+      await expect(open.send(refused.id, "bot")).rejects.toBeInstanceOf(OutboxNoRecentIncomingError);
+    }
+    const draft = await open.createDraft("9001", "Đơn hàng", "llm", "bot");
+    await expect(service.send(draft.id, "bot")).rejects.toBeInstanceOf(OutboxNoRecentIncomingError);
+    await expect(new OutboxService(database.pool, () => client, { ...listed, SEND_MODE: "off" }).send(draft.id, "bot")).rejects.toBeInstanceOf(OutboxDisabledError);
+    expect(client.sent).toEqual([]);
+    await open.send(draft.id, "bot");
+    expect(client.sent).toEqual([{ text: "Đơn hàng", threadId: "9001", kind: "group" }]);
+    const over = await open.createDraft("9001", "Đơn thứ hai", "llm", "bot");
+    await expect(new OutboxService(database.pool, () => client, { ...listed, SEND_MAX_PER_DAY: "1" }).send(over.id, "bot")).rejects.toMatchObject({ window: "24h" });
+  });
+
   it("answers unavailable without changing the draft when the listener is not connected", async () => {
     ready = false;
     const draft = await service.createDraft("g1", "Chờ", "llm", "bot");
