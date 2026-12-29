@@ -270,6 +270,10 @@ describe.skipIf(!testDatabaseUrl)("API v1 group actions", () => {
     groups["500"]!.members.push(LAN);
     const names = async (key: string) => (await create("group.remove_members", { uids: [LAN] }, key)).json<{ target: { people: { name: string }[] } }>().target.people[0]!.name;
     expect(await names(keys.narrow)).toBe("Lan");
+    await query("UPDATE people SET contact_name='Lan bên thuế' WHERE uid='11'");
+    expect(await names(keys.narrow)).toBe("Lan");
+    expect(await names(keys.bot)).toBe("Lan bên thuế");
+    await query("UPDATE people SET contact_name=NULL WHERE uid='11'");
     expect(await names(keys.bot)).toBe("Chị Lan");
     const done = await go("group.remove_members", { uids: [LAN] });
     expect(done.result).toMatchObject({ done: [{ id: LAN, name: "Chị Lan" }] });

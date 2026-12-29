@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestDatabase } from "../test/database.js";
 import { ProfileSync, writeProfile } from "./profiles.js";
@@ -33,6 +34,8 @@ describe.skipIf(!testDatabaseUrl)("profile sync", () => {
     expect(await names("u")).toEqual({ display_name: "Phuc", zalo_name: "Phuc", contact_name: "Anh Phúc", synced: true });
     await writeProfile(database.pool, "u", {});
     expect(await names("u")).toMatchObject({ display_name: "Phuc", contact_name: "Anh Phúc" });
+    await writeProfile(database.pool, "u", { zaloName: "Phuc mới" });
+    expect(await names("u")).toMatchObject({ display_name: "Phuc mới", contact_name: "Anh Phúc" });
     await writeProfile(database.pool, "u", { displayName: "Phuc", zaloName: "Phuc" });
     expect(await names("u")).toMatchObject({ display_name: "Phuc", zalo_name: "Phuc", contact_name: null });
   });
@@ -52,10 +55,11 @@ describe.skipIf(!testDatabaseUrl)("profile sync", () => {
 
   it("asks at most 40 batches an hour, also across restarts", async () => {
     await members("b", 900);
+    await query("UPDATE people SET profile_synced_at = now() WHERE uid IN (SELECT uid FROM people LIMIT 760)");
     const fake = api(answer);
-    await expect(sync(fake).pass()).resolves.toEqual({ asked: 800, failed: false });
+    await expect(sync(fake).pass()).resolves.toEqual({ asked: 40, failed: false });
     await expect(sync(fake).pass()).resolves.toEqual({ asked: 0, failed: false });
-    expect(fake.getProfiles).toHaveBeenCalledTimes(40);
+    expect(fake.getProfiles).toHaveBeenCalledTimes(2);
     await query("UPDATE people SET profile_synced_at = profile_synced_at - interval '61 minutes'");
     await expect(sync(fake).pass()).resolves.toEqual({ asked: 100, failed: false });
   });
@@ -83,6 +87,60 @@ describe.skipIf(!testDatabaseUrl)("profile sync", () => {
     await expect(sync(fake).pass()).resolves.toEqual({ asked: 0, failed: false });
     await query("UPDATE people SET profile_synced_at = now() - interval '8 days' WHERE uid = 'c3'");
     await expect(sync(fake).pass()).resolves.toEqual({ asked: 1, failed: false });
+  });
+
+  it("puts a batch that fails behind everyone else, even people of a higher rank", async () => {
+    await query("INSERT INTO people (uid) VALUES ('hong')");
+    await query("INSERT INTO threads (id,account_id,type) VALUES ('hong',1,'user')");
+    await members("e", 30);
+    const fake = api(async (ids) => { if (ids.includes("hong")) throw new Error("bad uid"); return answer(ids); });
+    const running = sync(fake);
+    await expect(running.pass()).resolves.toEqual({ asked: 0, failed: true });
+    // 11 người khoẻ đi trước; lô lỗi hỏi từng người nên cuối cùng chỉ còn đúng người hỏng.
+    for (let pass = 0; pass < 25 && (await synced()).n < 30; pass += 1) await running.pass();
+    expect(await synced()).toEqual({ n: 30 });
+    expect(fake.getProfiles.mock.calls[1]![0]).toHaveLength(11);
+    expect(await names("hong")).toMatchObject({ synced: false });
+  });
+
+  it("does not take an empty answer for a full batch as asked, and saves the rest when one name cannot be stored", async () => {
+    await members("f", 20);
+    await expect(sync(api(async () => ({}))).pass()).resolves.toEqual({ asked: 0, failed: true });
+    expect(await synced()).toEqual({ n: 0 });
+    await expect(sync(api(async (ids) => ({ ...await answer(ids), f1_0: { displayName: "x\u0000", zaloName: "x\u0000" } }))).pass()).resolves.toEqual({ asked: 20, failed: false });
+    expect((await query("SELECT uid FROM people WHERE display_name IS NULL")).rows).toEqual([{ uid: "f1" }]);
+  });
+
+  it("waits while Zalo is not connected, and tells the owner once after three passes with nothing", async () => {
+    await members("h", 20);
+    const fake = api(async () => { throw new Error("down"); });
+    let ready = false;
+    const stuck = vi.fn();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const running = new ProfileSync(database.pool, fake as never, () => ready, stuck);
+    const again = vi.spyOn(running as unknown as { again: (ms: number) => void }, "again");
+    try {
+      running.start();
+      expect(fake.getProfiles).not.toHaveBeenCalled();
+      ready = true;
+      for (const [index, wait] of [60_000, 3_600_000, 3_600_000, 3_600_000].entries()) {
+        expect(stuck).toHaveBeenCalledTimes(index >= 3 ? 1 : 0);
+        await vi.advanceTimersByTimeAsync(wait);
+        await vi.waitFor(() => { expect(fake.getProfiles).toHaveBeenCalledTimes(index + 1); expect(again).toHaveBeenCalledTimes(index + 2); });
+      }
+      expect(stuck).toHaveBeenCalledTimes(1);
+    } finally {
+      running.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it("moves saved names the old version left in display_name out of reach of narrow keys", async () => {
+    await query("INSERT INTO people (uid,display_name,zalo_name) VALUES ('cu','Chú Ba chủ nhà','Ba'), ('giong','Lan','Lan'), ('chi-tin','Tú',null)");
+    const sql = await readFile(new URL("../db/migrations/0021_people_contact_name.sql", import.meta.url), "utf8");
+    await query(sql.slice(sql.indexOf("UPDATE people")));
+    expect((await query("SELECT uid,display_name,contact_name FROM people ORDER BY uid")).rows).toEqual([
+      { uid: "chi-tin", display_name: "Tú", contact_name: null }, { uid: "cu", display_name: "Ba", contact_name: "Chú Ba chủ nhà" }, { uid: "giong", display_name: "Lan", contact_name: null }]);
   });
 
   it("stops between batches", async () => {

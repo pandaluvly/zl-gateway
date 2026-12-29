@@ -14,7 +14,10 @@
 4. `people.contact_name`: tên chủ tài khoản lưu trong máy hay đặt gợi nhớ, trống khi giống tên Zalo. `display_name`, `zalo_name` trong database là tên Zalo.
 5. API: `display_name` của `/v1/people` và `name` của thành viên nhóm ưu tiên tên chủ tài khoản lưu, tìm bằng tên nào cũng ra.
 6. Tên chủ tài khoản lưu là chuyện riêng ("Chú Ba chủ nhà"). Chỉ key phạm vi tất cả đọc và tìm được. Key khác chỉ thấy tên Zalo, và tìm theo tên lưu thì không ra.
-7. Log chỉ có số người và mã lỗi, không có tên.
+7. Bản cũ từng ghi tên lưu vào `display_name`: migration 0021 chuyển sang `contact_name`.
+8. Tên của chat riêng (`threads.name`) vẫn là tên lưu, như trước. Key hẹp được cấp một chat riêng thì thấy tên đó; đừng gắn nhãn chat riêng cho app ngoài nếu ngại.
+9. Lô nào lỗi thì xếp hỏi sau cùng. Ba lượt liền không được gì thì báo chủ tài khoản một lần. Chưa nối Zalo thì không hỏi.
+10. Log chỉ có số người và mã lỗi, không có tên.
 
 ## Không làm
 - `sender_name` của từng tin giữ nguyên tên Zalo lúc gửi.

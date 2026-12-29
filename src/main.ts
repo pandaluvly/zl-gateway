@@ -126,7 +126,7 @@ async function startListener(client: RealZaloClient): Promise<void> {
   running.client = client;
   running.rateLimit = rateLimit;
   running.profiles?.stop();
-  const profiles = new ProfileSync(database, rateLimit);
+  const profiles = new ProfileSync(database, rateLimit, () => listener.status === "connected", () => { void notifier.alert("directory_sync_failed"); });
   running.profiles = profiles;
   running.status = "reconnecting";
   await listener.start(true);
