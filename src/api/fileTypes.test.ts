@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { docx, exe, gif, jpeg, MSI_CLSID, ole, zipWith, pdf, png, pptx, webpExtended, webpLossless, webpLossy, xlsx, zip } from "../test/fileFixtures.js";
+import { aac, docx, exe, gif, jpeg, mp4, MSI_CLSID, ole, zipWith, pdf, png, pptx, webpExtended, webpLossless, webpLossy, xlsx, zip } from "../test/fileFixtures.js";
 import { fileRulesFromContext } from "../zalo/client.js";
-import { checkFile, checkUpload, FileTypeError, imageDimensions, isPlainText, sniffMediaType, validFilename, zipEntryNames } from "./fileTypes.js";
+import { checkFile, checkMediaUpload, checkUpload, FileTypeError, imageDimensions, isPlainText, sniffMediaType, validFilename, zipEntryNames } from "./fileTypes.js";
 
 describe("checkFile", () => {
   it.each([
@@ -171,5 +171,22 @@ describe("fileRulesFromContext", () => {
     expect(fileRulesFromContext({ settings: { features: { sharefile: { restricted_ext_file: "exe,bat" } } } })).toEqual({ restrictedExts: ["exe", "bat"], maxFileBytes: null });
     expect(fileRulesFromContext({})).toBeNull();
     expect(fileRulesFromContext(null)).toBeNull();
+  });
+});
+
+describe("checkMediaUpload", () => {
+  it("reads the type from the bytes, and tells aac from mp3", () => {
+    expect(checkMediaUpload("voice", "a.M4A", mp4("M4A "))).toEqual({ kind: "file", mediaType: "audio/mp4", width: null, height: null });
+    expect(checkMediaUpload("voice", "a.aac", aac())).toMatchObject({ mediaType: "audio/aac" });
+    // Khung mp3 cũng mở đầu bằng 0xFF, khác ở hai bit layer.
+    expect(() => checkMediaUpload("voice", "a.aac", Buffer.from([0xff, 0xfb, 0x90, 0x00, 0, 0, 0, 0]))).toThrow(FileTypeError);
+    expect(checkMediaUpload("video", "a.mp4", mp4("mp42"))).toMatchObject({ kind: "file", mediaType: "video/mp4" });
+    expect(checkMediaUpload("video", "a.png", png(8, 9))).toEqual({ kind: "image", mediaType: "image/png", width: 8, height: 9 });
+    expect(() => checkMediaUpload("video", "a.mp4", mp4("isom").subarray(0, 10))).toThrow(FileTypeError);
+    expect(() => checkMediaUpload("video", "a", mp4("isom"))).toThrow(FileTypeError);
+  });
+
+  it("obeys the extensions Zalo forbids for the account", () => {
+    expect(() => checkMediaUpload("voice", "a.m4a", mp4("M4A "), { restrictedExts: ["m4a"], maxFileBytes: null })).toThrow(FileTypeError);
   });
 });

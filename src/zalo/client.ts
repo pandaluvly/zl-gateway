@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import * as zca from "zca-js";
 import { readSendMode } from "../config.js";
 import { logger } from "../logger.js";
+import { isHttpsZaloUrl } from "./mediaUrl.js";
 import { SessionStoreError, SessionUnavailableError } from "./loginError.js";
 import { processLoginThrottle, type LoginThrottle } from "./loginThrottle.js";
 import { ThreadType, type GroupInfo, type LoginQRCallback, type ProfileInfo, type Reactions as zcaReactions } from "./zcaTypes.js";
@@ -35,7 +36,10 @@ export type ZaloSpecialSend =
   | Readonly<{ name: "sendSticker"; sticker: Readonly<{ id: number; cateId: number; type: number }> }>
   | Readonly<{ name: "sendCard"; userId: string }>
   | Readonly<{ name: "sendLink"; link: string; msg: string }>
-  | Readonly<{ name: "forwardMessage"; message: string }>;
+  | Readonly<{ name: "forwardMessage"; message: string }>
+  /** URL do `uploadMedia` trả (máy chủ file của Zalo), không bao giờ là link ngoài. `durationMs` theo mili giây. */
+  | Readonly<{ name: "sendVoice"; voiceUrl: string }>
+  | Readonly<{ name: "sendVideo"; videoUrl: string; thumbnailUrl: string; msg: string; width: number; height: number; durationMs?: number }>;
 /**
  * Một tệp kèm để gửi. `filename` phải có đuôi đúng loại: zca-js chọn cách tải lên theo đuôi
  * (jpg/jpeg/png/webp là ảnh, gif là gif, còn lại là file). Ảnh và gif cần `width`, `height`.
@@ -44,6 +48,13 @@ export type ZaloAttachment = Readonly<{ data: Buffer; filename: string; totalSiz
 
 /** Ảnh JPEG để làm ảnh đại diện. */
 export type ZaloImage = Readonly<{ data: Buffer; width: number; height: number }>;
+
+/** Dạng tệp zca-js nhận khi byte nằm trong bộ nhớ. */
+const attachmentSource = (file: ZaloAttachment) => ({
+  data: file.data,
+  filename: file.filename,
+  metadata: { totalSize: file.totalSize, ...(file.width !== undefined && file.height !== undefined ? { width: file.width, height: file.height } : {}) },
+});
 
 /** Luật file Zalo áp cho tài khoản (cấu hình phiên đăng nhập, `settings.features.sharefile`). */
 export type ZaloFileRules = Readonly<{ restrictedExts: readonly string[]; maxFileBytes: number | null }>;
@@ -180,6 +191,11 @@ export interface ZaloClient {
   sendMessage(text: string, threadId: string, kind: ZaloThreadKind, attachments?: readonly ZaloAttachment[], extras?: ZaloMessageExtras): Promise<ZaloSendResult>;
   /** Gửi sticker, danh thiếp, link, chuyển tiếp (B2). Cùng luật như sendMessage: chỉ outbox gọi, chỉ khi SEND_MODE=approve. */
   sendSpecial(send: ZaloSpecialSend, threadId: string, kind: ZaloThreadKind): Promise<ZaloSendResult>;
+  /**
+   * Tải file lên máy chủ Zalo cho cuộc chat này, CHƯA gửi tin nào (spec 2026-12-29). Trả link theo đúng thứ tự file, null khi Zalo không trả link.
+   * Cùng luật như sendMessage: chỉ outbox gọi, chỉ khi SEND_MODE=approve. Có thể chờ mãi: người gọi phải tự giới hạn thời gian.
+   */
+  uploadMedia(files: readonly ZaloAttachment[], threadId: string, kind: ZaloThreadKind): Promise<readonly (string | null)[]>;
   /** Thao tác thường (B3). Chỉ hàng chờ thao tác gọi (test nguồn chặn chỗ khác), chỉ khi SEND_MODE=approve. Không thử lại. */
   act(call: ZaloActionCall): Promise<unknown>;
   /** Xin một trang tin đứng SAU tin `after` qua websocket đang mở; trả lời tới ở sự kiện `old_messages`. Chỉ đọc. */
@@ -331,11 +347,7 @@ export class RealZaloClient implements ZaloClient {
       ...(extras.styles?.length ? { styles: extras.styles } : {}),
       ...(extras.urgency ? { urgency: extras.urgency } : {}),
       ...(attachments.length ? {
-        attachments: attachments.map((file) => ({
-          data: file.data,
-          filename: file.filename,
-          metadata: { totalSize: file.totalSize, ...(file.width !== undefined && file.height !== undefined ? { width: file.width, height: file.height } : {}) },
-        })),
+        attachments: attachments.map((file) => attachmentSource(file)),
       } : {}),
     };
     const response = await this.api.sendMessage(message, threadId, kind === "group" ? ThreadType.Group : ThreadType.User) as
@@ -345,7 +357,20 @@ export class RealZaloClient implements ZaloClient {
     return { msgId: ids[0] ?? null, msgIds: ids };
   }
 
-  // Chỗ DUY NHẤT gọi các lệnh gửi dạng khác của zca-js (sendSticker, sendCard, sendLink, forwardMessage). Test nguồn chặn chỗ khác.
+  // Chỗ DUY NHẤT gọi uploadAttachment của zca-js. Ảnh xong khi máy chủ trả lời; file khác chờ listener báo `file_done` qua websocket,
+  // không có báo thì zca-js chờ mãi (đọc dist/apis/uploadAttachment.js 2.4.0). Kết quả thiếu chỗ khi Zalo trả fileId/photoId là -1.
+  async uploadMedia(files: readonly ZaloAttachment[], threadId: string, kind: ZaloThreadKind): Promise<readonly (string | null)[]> {
+    if (readSendMode() !== "approve") throw new Error("send disabled");
+    const uploaded = await this.api.uploadAttachment(files.map((file) => attachmentSource(file)), threadId, kind === "group" ? ThreadType.Group : ThreadType.User) as
+      ({ fileType?: string; fileUrl?: unknown; hdUrl?: unknown; normalUrl?: unknown } | undefined)[] | undefined;
+    return files.map((_, index) => {
+      const item = uploaded?.[index];
+      const url = item?.fileType === "image" ? item.hdUrl || item.normalUrl : item?.fileUrl;
+      return typeof url === "string" && url !== "" ? url : null;
+    });
+  }
+
+  // Chỗ DUY NHẤT gọi các lệnh gửi dạng khác của zca-js (sendSticker, sendCard, sendLink, forwardMessage, sendVoice, sendVideo). Test nguồn chặn chỗ khác.
   async sendSpecial(send: ZaloSpecialSend, threadId: string, kind: ZaloThreadKind): Promise<ZaloSendResult> {
     if (readSendMode() !== "approve") throw new Error("send disabled");
     const type = kind === "group" ? ThreadType.Group : ThreadType.User;
@@ -360,6 +385,18 @@ export class RealZaloClient implements ZaloClient {
         response = { msgId: result?.success?.[0]?.msgId };
         break;
       }
+      // zca-js gọi HEAD tới link này để lấy cỡ, nên chốt host lần nữa ngay trước khi gọi.
+      case "sendVoice":
+        if (!isHttpsZaloUrl(send.voiceUrl)) throw new Error("media url not allowed");
+        response = await this.api.sendVoice({ voiceUrl: send.voiceUrl }, threadId, type);
+        break;
+      case "sendVideo":
+        if (!isHttpsZaloUrl(send.videoUrl) || !isHttpsZaloUrl(send.thumbnailUrl)) throw new Error("media url not allowed");
+        response = await this.api.sendVideo({
+          videoUrl: send.videoUrl, thumbnailUrl: send.thumbnailUrl, msg: send.msg, width: send.width, height: send.height,
+          ...(send.durationMs !== undefined ? { duration: send.durationMs } : {}),
+        }, threadId, type);
+        break;
     }
     const msgId = (response as { msgId?: unknown } | undefined)?.msgId;
     const id = msgId === undefined || msgId === null || String(msgId) === "" ? null : String(msgId);
@@ -528,6 +565,14 @@ export class FakeZaloClient implements ZaloClient {
     this.calls.push(`sendSpecial:${send.name}:${threadId}:${kind}`);
     this.sent.push({ text: "", threadId, kind, special: send });
     return this.sendScript();
+  }
+  /** Tệp "đã tải lên" của fake. `uploadScript` ném lỗi, treo hay trả link khác để giả lỗi tải lên. */
+  readonly uploads: { files: readonly ZaloAttachment[]; threadId: string; kind: ZaloThreadKind }[] = [];
+  uploadScript: (files: readonly ZaloAttachment[]) => Promise<readonly (string | null)[]> = async (files) => files.map((_, index) => `https://file-gia.dlfl.vn/${index}`);
+  async uploadMedia(files: readonly ZaloAttachment[], threadId: string, kind: ZaloThreadKind): Promise<readonly (string | null)[]> {
+    this.calls.push(`uploadMedia:${threadId}:${kind}`);
+    this.uploads.push({ files, threadId, kind });
+    return this.uploadScript(files);
   }
   /** Thao tác "đã chạy" của fake: không đi đâu cả. `actScript` ném lỗi để giả Zalo từ chối. */
   readonly acts: ZaloActionCall[] = [];

@@ -1,19 +1,18 @@
 // Tải file, hình, video, tin thoại khách gửi (spec 2026-12-18 §2, mở rộng spec 2026-12-21 §2.1): GET /v1/messages/{msg_id}/file
 // chuyển thẳng byte từ CDN của Zalo tới app (stream), không đệm cả file trong RAM, không ghi đĩa.
-// Luật host chép từ consumers/lib/zaloMedia.ts (isAllowedUrl) và cách chọn URL chép từ consumers/lib/mediaAttach.ts:
+// Luật host ở src/zalo/mediaUrl.ts, chép từ consumers/lib/zaloMedia.ts (isAllowedUrl) và cách chọn URL chép từ consumers/lib/mediaAttach.ts:
 // gateway không import consumers/. Khác bản của job: chỉ nhận https, không thử lại, trần mặc định 2 GB (biến MAX_DOWNLOAD_BYTES),
 // không có byte trong 30 giây thì cắt. Không log URL (có chữ ký, coi như bí mật), tên file hay nội dung: chỉ msg_id, kết quả, cỡ.
 import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { Pool } from "pg";
 import { logger } from "../logger.js";
+import { isHttpsZaloUrl } from "../zalo/mediaUrl.js";
 import { ApiError, notFound } from "./errors.js";
 import { extensionFor, sniffMediaType } from "./fileTypes.js";
 import type { ApiKey } from "./keys.js";
 import { inScope } from "./scope.js";
 
-// mdchat.me: máy chủ video của Zalo, dlmd.me chuyển hướng sang đó (đo 22/12/2026). Bản của job (consumers/lib/zaloMedia.ts) chưa cần: job không tải video.
-export const ALLOWED_HOST_SUFFIXES = ["zdn.vn", "zadn.vn", "dlfl.vn", "flchat.vn", "dlmd.me", "mdchat.me"] as const;
 /** Trần mặc định: 2 GB, cỡ file lớn nhất Zalo cho gửi (Panda nêu 22/12/2026; gateway ghi trần thật của Zalo vào log lúc đăng nhập). */
 export const MAX_DOWNLOAD_BYTES = 2 * 1024 * 1024 * 1024;
 /** Không có byte nào trong chừng này thì cắt (lúc chờ header và lúc đang chảy). */
@@ -24,25 +23,8 @@ const MAX_HD_PHOTO_BYTES = 25 * 1024 * 1024;
 /** Loại tin có file tải được. */
 const FILE_MESSAGE_TYPES = ["chat.photo", "share.file", "chat.video.msg", "chat.voice", "chat.gif"] as const;
 
+export { ALLOWED_HOST_SUFFIXES, isAllowedUrl } from "../zalo/mediaUrl.js";
 export type FetchFn = typeof fetch;
-
-/** Link được phép gọi: http(s), host thuộc allowlist (đúng tên hoặc tên con), không IP trần, không cổng, không user:pass. */
-export function isAllowedUrl(raw: string): boolean {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return false;
-  }
-  if (url.protocol !== "https:" && url.protocol !== "http:") return false;
-  if (url.username || url.password || url.port) return false;
-  const host = url.hostname.toLowerCase().replace(/\.$/, "");
-  if (/^[\d.]+$/.test(host) || host.includes(":") || host.startsWith("[")) return false; // IP trần (v4, v6)
-  return ALLOWED_HOST_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`));
-}
-
-/** Gateway chỉ gọi https (spec §2), dù allowlist của job nhận cả http. */
-const fetchable = (raw: string): boolean => isAllowedUrl(raw) && new URL(raw).protocol === "https:";
 
 const asRecord = (value: unknown): Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -230,7 +212,7 @@ export async function openDownload(url: string, options: Readonly<{ fetch: Fetch
   let current = url;
   let response: Response;
   for (let hop = 0; ; hop += 1) {
-    if (!fetchable(current)) return failed(hop === 0 ? "host" : "redirect");
+    if (!isHttpsZaloUrl(current)) return failed(hop === 0 ? "host" : "redirect");
     try {
       response = await options.fetch(current, { method: "GET", redirect: "manual", signal: controller.signal });
     } catch (error) {

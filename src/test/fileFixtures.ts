@@ -142,3 +142,17 @@ export const pptx = (): Buffer => zip("[Content_Types].xml", "ppt/presentation.x
 
 /** File chạy được của Windows (MZ … PE). */
 export const exe = (): Buffer => Buffer.concat([Buffer.from("MZ", "latin1"), Buffer.alloc(62), Buffer.from("PE\0\0", "latin1")]);
+
+/** Đầu file MP4 (mp4, m4a, mov): box `ftyp` với nhãn loại `brand`, rồi một box rỗng. */
+export function mp4(brand: string): Buffer {
+  const ftyp = Buffer.alloc(24);
+  ftyp.writeUInt32BE(16, 0);
+  ftyp.write("ftyp", 4, "latin1");
+  ftyp.write(brand, 8, "latin1");
+  ftyp.writeUInt32BE(8, 16);
+  ftyp.write("free", 20, "latin1");
+  return ftyp;
+}
+
+/** Một khung AAC dạng ADTS. */
+export const aac = (): Buffer => Buffer.from([0xff, 0xf1, 0x50, 0x80, 0x01, 0x7f, 0xfc, 0x00]);

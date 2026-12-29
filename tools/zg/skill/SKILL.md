@@ -72,6 +72,7 @@ Mọi lệnh nhận `--json`. `--since` nhận `30m`, `12h`, `2d` hoặc `2026-1
 - Sự kiện chỉ có tóm tắt và mã tin. Cần nội dung thì đọc tiếp bằng `/v1/threads/{id}/messages` hay `/v1/search`.
 - Đọc sự kiện theo kiểu kéo: nhớ `next_after` của lần trước rồi gửi lại qua `after`, không đọc lại từ đầu.
 - Tải file chỉ cần key đọc thường. Trường `file` của tin cho biết `kind`, `size`, `duration` (giây). Chữ của tin thoại nằm ở `transcript` (null là chưa có, rỗng là không có lời nào).
+- Nháp tin thoại, video: `POST /v1/outbox` với `kind` là `voice` (một file m4a/aac, không kèm chữ) hoặc `video` (một mp4 và một ảnh bìa), rồi thêm file vào nháp. Cách gửi file: `openapi.yaml`.
 - Tạo nháp KHÔNG gửi gì lên Zalo. **Không bao giờ gọi `POST /v1/outbox/{id}/send`**: chủ hộp thư tự bấm Gửi.
 
 ## Thao tác trên Zalo (chỉ qua API, luôn là nháp trước)
@@ -96,6 +97,8 @@ Mọi lệnh nhận `--json`. `--since` nhận `30m`, `12h`, `2d` hoặc `2026-1
 | **Nặng:** nhóm | mọi `group.*` | tạo, đổi tên, cài đặt, thêm/bớt người, phó nhóm, link, giao chủ, rời, giải tán |
 | **Nặng:** bạn bè | `friend.*` trừ biệt danh | mời, nhận, từ chối, xoá, chặn, ẩn nhật ký |
 | **Nặng:** hội thoại, hồ sơ | `conversation.delete` `.auto_delete`, `profile.*` | |
+| **Nặng:** ảnh đại diện, ảnh nhóm | `profile.avatar`, `group.avatar` | tạo nháp, rồi `PUT /v1/actions/{id}/image` (JPEG, tối đa 5 MB), rồi mới `/run`. Chủ hộp thư thấy ảnh ở kênh riêng trước khi đồng ý; chỉ chạy khi kênh đó là Telegram |
+| **Nặng:** thẻ ngân hàng | `bank_card.send`, `bank_account.create` `.update` `.delete` | chỉ gửi mã `account` lấy ở `GET /v1/bank-accounts`, không bao giờ gửi số tài khoản. 409 `not_supported` là gateway chưa khai tài khoản nào: báo người quản lý gateway |
 
 Nhãn, và mọi việc của cả tài khoản, cần key phạm vi “tất cả”. Tham số đủ: `openapi.yaml` mục `ActionCreate`, `docs/tich-hop-su-kien.md`.
 

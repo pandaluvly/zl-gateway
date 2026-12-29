@@ -11,13 +11,13 @@ import { errorCode } from "../errors.js";
 import { logger } from "../logger.js";
 import {
   FILE_LIMITS, type FileLimits, type NewOutboxFile, OutboxDisabledError, OutboxStorageFullError, OutboxEmptyError, OutboxFileExpiredError, OutboxFileLimitError, OutboxFileNotFoundError,
-  OutboxInvalidOptionsError, OutboxNoRecentIncomingError, OutboxQuoteGoneError, OutboxRateLimitError, OutboxSendFailedError, OutboxService, OutboxStateError, OutboxUnavailableError,
+  OutboxFileSlotError, OutboxInvalidOptionsError, OutboxMissingFileError, OutboxNoRecentIncomingError, OutboxQuoteGoneError, OutboxRateLimitError, OutboxSendFailedError, OutboxService, OutboxStateError, OutboxUnavailableError,
   type OutboxKind, type OutboxOptions, type OutboxSource, type OutboxStatus,
 } from "../outbox/index.js";
 import type { ZaloClient } from "../zalo/client.js";
 import { checkDraftOptions, DRAFT_KINDS, optionsSchema } from "./draftOptions.js";
 import { ApiError, notFound } from "./errors.js";
-import { checkUpload, FileTypeError, MAX_FILENAME, needsWholeFile, validFilename, type ZaloFileRules } from "./fileTypes.js";
+import { checkMediaUpload, checkUpload, FileTypeError, MAX_FILENAME, needsWholeFile, validFilename, type ZaloFileRules } from "./fileTypes.js";
 import type { ApiKey } from "./keys.js";
 import { inScope } from "./scope.js";
 
@@ -111,6 +111,9 @@ function limitError(error: OutboxFileLimitError, limits: FileLimits): ApiError {
   if (error.limit === "total") return new ApiError(413, "draft_too_large", `Files of a draft must total at most ${mb(limits.maxTotalBytes)} MB`);
   return new ApiError(413, "file_too_large", `A file must be at most ${mb(limits.maxFileBytes)} MB`);
 }
+
+/** Nháp voice, video chỉ có chỗ cho đúng file của nó. */
+const slotError = (error: OutboxFileSlotError): ApiError => new ApiError(409, "too_many_files", error.message);
 
 /** Luật file của Zalo theo phiên đang chạy; không có phiên thì null (zca-js vẫn kiểm lại lúc gửi). */
 const zaloRulesOf = (source: ZaloClientSource): ZaloFileRules | null => {
@@ -317,6 +320,7 @@ export function registerOutboxRoutes(
         if (error instanceof OutboxDisabledError) throw new ApiError(409, "send_disabled", "Sending is turned off; the draft is unchanged");
         if (error instanceof OutboxStateError) throw new ApiError(409, "invalid_state", "Only a draft can be sent");
         if (error instanceof OutboxEmptyError) throw new ApiError(400, "empty_message", "The draft has no text and no file; it is unchanged");
+        if (error instanceof OutboxMissingFileError) throw new ApiError(409, "missing_file", error.message);
         if (error instanceof OutboxFileExpiredError) throw new ApiError(409, "file_expired", error.message);
         if (error instanceof OutboxQuoteGoneError) throw new ApiError(409, "quote_gone", error.message);
         if (error instanceof OutboxInvalidOptionsError) throw new ApiError(409, "invalid_options", error.message);
@@ -324,6 +328,10 @@ export function registerOutboxRoutes(
         if (error instanceof OutboxRateLimitError) throw new ApiError(429, "rate_limited", error.message);
         if (error instanceof OutboxUnavailableError) throw new ApiError(503, "zalo_unavailable", error.message);
         if (error instanceof OutboxSendFailedError) {
+          // Tách hai trường hợp: chắc chắn chưa có gì tới người nhận, và Zalo không nhận hay không rõ kết quả.
+          if (error.nothingSent) {
+            return reply.code(502).send({ error: { code: "upload_failed", message: "The file could not be uploaded to Zalo; nothing was sent" }, item: await visibleItem(key, id) });
+          }
           return reply.code(502).send({ error: { code: "send_failed", message: "Zalo did not accept the message" }, item: await visibleItem(key, id) });
         }
         throw error;
@@ -352,17 +360,18 @@ export function registerOutboxRoutes(
       if (bytes.length > maxBase64File) {
         throw new ApiError(413, "file_too_large", `A file sent as base64 must be at most ${mb(maxBase64File)} MB; use PUT /v1/outbox/{id}/files?filename=… for larger files`);
       }
-      const file = await addChecked(id, filename, mediaType, { bytes }, bytes, key.name);
+      const file = await addChecked(id, item.kind as OutboxKind, filename, mediaType, { bytes }, bytes, key.name);
       request.rowsReturned = 1;
       return reply.code(201).send(file);
     },
   );
 
   /** Kiểm loại rồi thêm vào nháp; lỗi đổi sang lỗi API. `content` là toàn bộ byte để kiểm (zip cần cả file). */
-  const addChecked = async (id: string, filename: string, mediaType: string, source: { bytes: Buffer } | { staged: { path: string; size: number; sha256: string } }, content: Buffer, createdBy: string) => {
+  const addChecked = async (id: string, kind: OutboxKind, filename: string, mediaType: string, source: { bytes: Buffer } | { staged: { path: string; size: number; sha256: string } }, content: Buffer, createdBy: string) => {
     let checked;
     try {
-      checked = checkUpload(filename, mediaType, content, zaloRulesOf(zaloClient));
+      const rules = zaloRulesOf(zaloClient);
+      checked = kind === "voice" || kind === "video" ? checkMediaUpload(kind, filename, content, rules) : checkUpload(filename, mediaType, content, rules);
     } catch (error) {
       if (error instanceof FileTypeError) throw new ApiError(415, "unsupported_media_type", error.message);
       throw error;
@@ -375,6 +384,7 @@ export function registerOutboxRoutes(
     } catch (error) {
       if (error instanceof OutboxStateError) throw new ApiError(409, "invalid_state", "Files can only be added to a draft");
       if (error instanceof OutboxFileLimitError) throw limitError(error, limits);
+      if (error instanceof OutboxFileSlotError) throw slotError(error);
       throw error;
     }
   };
@@ -417,6 +427,7 @@ export function registerOutboxRoutes(
         } catch (error) {
           if (error instanceof OutboxStateError) throw new ApiError(409, "invalid_state", "Files can only be added to a draft");
           if (error instanceof OutboxFileLimitError) throw limitError(error, limits);
+          if (error instanceof OutboxFileSlotError) throw slotError(error);
           if (error instanceof OutboxStorageFullError) throw new ApiError(507, "storage_full", "The gateway has no room for more files; remove old drafts or try later");
           throw error;
         }
@@ -453,7 +464,7 @@ export function registerOutboxRoutes(
             const head = await readHead(source.staged.path, HEAD_BYTES);
             content = needsWholeFile(filename, head) ? await readFile(source.staged.path) : head;
           }
-          const file = await addChecked(id, filename, mediaType, source, content!, key.name);
+          const file = await addChecked(id, item.kind as OutboxKind, filename, mediaType, source, content!, key.name);
           request.rowsReturned = 1;
           return await reply.code(201).send(file);
         } finally {
