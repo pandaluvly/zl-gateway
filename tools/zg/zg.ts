@@ -2,13 +2,14 @@
 import { parseArgs } from "node:util";
 import { EVENT_TYPES, ZaloGatewayError, type EventType, type GatewayEvent, type Message, type Thread, type ZaloGatewayClient } from "../../client/src/index.js";
 import {
-  cleanAll, convert, downloadWithRetry, DownloadError, extFromContentType, formatBytes, isViewable, mediaKind, newWorkDir,
-  parseRef, pickSource, purgeOld, refOf, saveFile, type Exec, type MediaKind, type MediaRef,
+  cleanAll, convert, downloadWithRetry, DownloadError, extFromContentType, extractFrames, formatBytes, formatSeconds, frameFormat, isViewable, mediaKind,
+  newWorkDir, parseRef, pickSource, purgeOld, refOf, saveFile, secondsOf, VIDEO_DOWNLOAD_TIMEOUT_MS, VIDEO_MAX_BYTES,
+  type Capture, type Exec, type Frame, type MediaKind, type MediaRef,
 } from "./media.js";
 
 export type Io = { out: (line: string) => void; err: (line: string) => void; now: () => Date };
 /** Phụ thuộc của `zg xem` / `zg don`: tải file, chạy lệnh đổi định dạng, thư mục tạm. */
-export type MediaDeps = { fetch: typeof fetch; exec: Exec; tmpRoot: string };
+export type MediaDeps = { fetch: typeof fetch; exec: Exec; capture: Capture; tmpRoot: string };
 
 const VN_TZ = "Asia/Ho_Chi_Minh";
 const THREAD_PAGE = 200;
@@ -24,7 +25,7 @@ export const USAGE = [
   "  zg nguoi <tên>",
   "  zg viec [--status open|snoozed|done|dismissed] [--kind task|event] [--limit N]",
   "  zg su-kien [--since 1d] [--loai gap,hoi-gia,tag,cho,nhap,ban-tin] [--limit N]   báo gấp, hỏi giá, nháp, bản tin",
-  "  zg xem <thread_id>/<msg_id>@<ms> […]   tải ảnh, file của tin về thư mục tạm để đọc",
+  "  zg xem <thread_id>/<msg_id>@<ms> […]   tải ảnh, file, video (tách khung hình), tin thoại về thư mục tạm",
   "  zg don                                  xoá hết file tạm đã tải",
   "  zg suc-khoe",
   "",
@@ -94,7 +95,9 @@ export function formatMessage(message: Message, now: Date, threadName?: string):
   else if (kind === "voice" && message.transcript?.trim()) body = `[ghi âm, máy nghe] ${oneLine(message.transcript)}`;
   else if (kind) body = [MEDIA_LABELS[kind], text].filter(Boolean).join(" ");
   else body = text || `(${message.type ?? "không rõ loại"})`;
-  const view = !message.recalled_at && isViewable(kind) ? ` · xem: zg xem ${refOf(message)}` : "";
+  // Tin thoại đã có chữ thì chữ nằm ngay trên dòng, không cần xem thêm.
+  const heard = kind === "voice" && Boolean(message.transcript?.trim());
+  const view = !message.recalled_at && isViewable(kind) && !heard ? ` · xem: zg xem ${refOf(message)}` : "";
   const where = threadName ? `{${threadName}} ` : "";
   return `[${formatTime(message.ts, now)}] ${where}${message.sender_name ?? message.sender_uid ?? "?"}: ${body}${view}`;
 }
@@ -374,7 +377,7 @@ async function findMessage(client: ZaloGatewayClient, ref: MediaRef, now: Date):
 
 type ViewResult = {
   ref: string; ok: boolean; kind?: MediaKind | null; name?: string; bytes?: number;
-  file?: string; image?: string; text?: string[]; note?: string; error?: string;
+  file?: string; image?: string; text?: string[]; seconds?: number; frames?: Frame[]; transcript?: string; note?: string; error?: string;
 };
 
 async function viewOne(client: ZaloGatewayClient, raw: string, dirOf: () => Promise<string>, deps: MediaDeps, now: Date): Promise<ViewResult> {
@@ -382,22 +385,45 @@ async function viewOne(client: ZaloGatewayClient, raw: string, dirOf: () => Prom
   if (!ref) return { ref: raw, ok: false, error: "mã sai dạng, cần <thread_id>/<msg_id>@<ms> lấy từ zg chat hoặc zg tim" };
   const message = await findMessage(client, ref, now);
   if (!message) return { ref: raw, ok: false, error: "không thấy tin này trong phạm vi được đọc" };
+  // Gateway đã nghe tin thoại: trả chữ, không tải âm thanh. Chuỗi rỗng là nghe xong mà không có lời nào.
+  if (mediaKind(message.type) === "voice" && !message.recalled_at && typeof message.transcript === "string") {
+    const seconds = secondsOf(message);
+    return { ref: raw, ok: true, kind: "voice", transcript: message.transcript.trim(), ...(seconds !== undefined ? { seconds } : {}) };
+  }
   const source = pickSource(message);
   if (!source.ok) return { ref: raw, ok: false, kind: source.kind, error: source.reason };
+  const isVideo = source.kind === "video" || frameFormat(source.ext ?? "") === "mov";
   let fetched;
   try {
-    fetched = await downloadWithRetry(source.url, deps.fetch);
+    fetched = await downloadWithRetry(source.url, deps.fetch, isVideo ? { maxBytes: VIDEO_MAX_BYTES, timeoutMs: VIDEO_DOWNLOAD_TIMEOUT_MS } : {});
   } catch (error) {
     if (error instanceof DownloadError) return { ref: raw, ok: false, kind: source.kind, error: error.message };
     throw error;
   }
-  const ext = source.ext ?? extFromContentType(fetched.contentType) ?? (source.kind === "gif" ? "gif" : source.kind === "photo" ? "jpg" : "bin");
+  // Máy chủ gif của Zalo khai `image/jpeg` cho file gif thật: nhìn byte đầu.
+  const isGif = source.kind === "gif" && fetched.bytes.subarray(0, 4).toString("latin1") === "GIF8";
+  const ext = isGif ? "gif" : source.ext ?? extFromContentType(fetched.contentType) ?? ({ gif: "gif", photo: "jpg", video: "mp4", voice: "aac", file: "bin", sticker: "bin" } as const)[source.kind];
   const dir = await dirOf();
   const path = await saveFile(dir, ref.msgId, ext, fetched.bytes);
+  const common = { ref: raw, ok: true, kind: source.kind, bytes: fetched.bytes.byteLength, file: path, ...(source.name ? { name: source.name } : {}) };
+  if (source.kind === "voice") {
+    return {
+      ...common, ...(source.seconds !== undefined ? { seconds: source.seconds } : {}),
+      note: "gateway chưa có bản chữ của tin này (chưa nghe xong, nghe hỏng, hoặc chưa bật máy nghe), chỉ có file âm thanh",
+    };
+  }
+  const format = source.kind === "photo" ? null : source.kind === "video" ? "mov" : frameFormat(ext);
+  if (format) {
+    const { frames, seconds = source.seconds, note } = await extractFrames(path, format, source.seconds, deps.capture);
+    return {
+      ...common, frames, ...(seconds !== undefined ? { seconds } : {}),
+      // Gif không tách được khung thì vẫn mở được như ảnh.
+      ...(format === "gif" && !frames.length ? { image: path } : {}), ...(note ? { note } : {}),
+    };
+  }
   const converted = await convert(dir, path, ext, fetched.bytes.byteLength, deps.exec);
   return {
-    ref: raw, ok: true, kind: source.kind, bytes: fetched.bytes.byteLength, file: path,
-    ...(source.name ? { name: source.name } : {}),
+    ...common,
     ...(converted.imagePath ? { image: converted.imagePath } : {}),
     ...(converted.textPaths.length ? { text: converted.textPaths } : {}),
     ...(converted.note ? { note: converted.note } : {}),
@@ -441,9 +467,15 @@ async function cmdView(client: ZaloGatewayClient, positionals: string[], flags: 
       continue;
     }
     const label = r.kind ? MEDIA_LABELS[r.kind] : "";
-    io.out(`${r.ref}: ${label}${r.name ? ` ${oneLine(r.name)}` : ""} · ${formatBytes(r.bytes ?? 0)}`);
-    io.out(`  file gốc: ${r.file}`);
+    io.out([
+      `${r.ref}: ${label}${r.name ? ` ${oneLine(r.name)}` : ""}`,
+      ...(r.seconds !== undefined ? [`dài ${formatSeconds(r.seconds)}`] : []),
+      ...(r.bytes !== undefined ? [formatBytes(r.bytes)] : []),
+    ].join(" · "));
+    if (r.transcript !== undefined) io.out(`  máy nghe (có thể sai): ${oneLine(r.transcript) || "(không có lời nào)"}`);
+    if (r.file) io.out(`  file gốc: ${r.file}`);
     if (r.image && r.image !== r.file) io.out(`  ảnh để xem: ${r.image}`);
+    for (const frame of r.frames ?? []) io.out(`  khung ${formatSeconds(frame.at)}: ${frame.path}`);
     for (const text of r.text ?? []) io.out(`  bản chữ: ${text}`);
     if (r.note) io.out(`  ghi chú: ${r.note}`);
   }

@@ -63,7 +63,7 @@ Các chat ở repo khác không biết có gateway, nên mỗi lần hỏi về 
 Quyết định: đọc xong thì xoá, không lưu lại. Không lưu ảnh, file lên máy chủ hay R2. Gateway không đổi, listener không restart.
 
 ### 6.1 Chỉ chỗ tin có ảnh, file
-- `zg chat` và `zg tim` in thêm, ở cuối dòng của tin có ảnh, file hay gif: `· xem: zg xem <thread_id>/<msg_id>@<ms>`.
+- `zg chat` và `zg tim` in thêm, ở cuối dòng của tin có ảnh, file, gif, video hay tin thoại chưa có chữ: `· xem: zg xem <thread_id>/<msg_id>@<ms>`.
   `<ms>` là thời điểm tin (epoch mili giây), giúp tìm lại đúng tin bằng một lần gọi API.
 - Dòng tin in nhãn theo loại thay cho mã loại: `[ảnh]`, `[file] tên.pdf`, `[gif]`, `[video]`, `[ghi âm]`, `[sticker]`. Ảnh có chú thích thì in kèm chú thích.
 
@@ -73,7 +73,10 @@ Quyết định: đọc xong thì xoá, không lưu lại. Không lưu ảnh, fi
 - Chọn link:
   - Ảnh: `params.hd` nếu có và hợp lệ, không thì `href`.
   - File, gif: `href`.
-  - Video, ghi âm, sticker: không tải. Báo “Claude chưa xem được loại này”, mã 1.
+  - Sticker: không tải. Báo “Claude chưa xem được sticker”, mã 1.
+  - Video, gif, file mp4/mov (từ 29/12/2026): tải về (video tối đa 200 MB, 5 phút), dùng `ffprobe`, `ffmpeg` tách tối đa 8 khung jpg đều nhau, in kèm mốc giây. ffmpeg chỉ được đọc file trên máy (`-protocol_whitelist file`), bị ép định dạng, chạy trong sandbox cấm mạng, tối đa 90 giây một tin. Máy chưa có ffmpeg thì báo cách cài, vẫn để lại file.
+  - Tin thoại (từ 29/12/2026): gateway có `transcript` thì in chữ, không tải. Chưa có thì nói rõ và để lại file âm thanh. Không gửi âm thanh đi đâu.
+  - Vẫn tải thẳng từ máy chủ Zalo, không qua `GET /v1/messages/{msg_id}/file`: route đó dùng được với key chỉ đọc, nhưng mọi byte phải đi vòng qua máy chủ gateway.
 - Chỉ tải từ máy chủ của Zalo. Host phải là đúng hoặc đuôi của: `zdn.vn`, `zadn.vn`, `dlfl.vn`, `flchat.vn`, `dlmd.me`.
   - Chỉ `http` và `https`, cổng mặc định, không có user hay mật khẩu trong link, không dùng IP trần.
   - Tự theo chuyển hướng tối đa 5 lần. Lần nào cũng kiểm lại host.

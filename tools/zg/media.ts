@@ -1,12 +1,16 @@
-// `zg xem`: tải ảnh, file của một tin từ máy chủ Zalo về thư mục tạm trên Mac, đổi sang dạng Claude đọc được, rồi `zg don` xoá.
+// `zg xem`: tải ảnh, file, video, tin thoại của một tin từ máy chủ Zalo về thư mục tạm trên Mac, đổi sang dạng Claude đọc được, rồi `zg don` xoá.
 // Không lưu gì lâu dài. Spec: docs/specs/2026-12-16-lenh-zg-hoi-zalo-tu-moi-repo.md §6.
+import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Message } from "../../client/src/index.js";
 
-export const ALLOWED_HOST_SUFFIXES = ["zdn.vn", "zadn.vn", "dlfl.vn", "flchat.vn", "dlmd.me"] as const;
+export const ALLOWED_HOST_SUFFIXES = ["zdn.vn", "zadn.vn", "dlfl.vn", "flchat.vn", "dlmd.me", "mdchat.me"] as const; // dlmd.me chuyển hướng video sang mdchat.me (như gateway)
 export const MAX_BYTES = 50 * 1024 * 1024;
 export const DOWNLOAD_TIMEOUT_MS = 60_000;
+/** Video nặng hơn ảnh, file nên trần riêng. Cả file nằm trong RAM lúc tải. */
+export const VIDEO_MAX_BYTES = 200 * 1024 * 1024;
+export const VIDEO_DOWNLOAD_TIMEOUT_MS = 300_000;
 export const MAX_REDIRECTS = 5;
 export const TEMP_MAX_AGE_MS = 60 * 60_000;
 const IMAGE_MAX_BYTES = 1.5 * 1024 * 1024;
@@ -28,8 +32,8 @@ const KINDS: Record<string, MediaKind> = {
 
 export const mediaKind = (type: string | null): MediaKind | null => (type ? KINDS[type] ?? null : null);
 
-/** Loại tải được về cho Claude đọc. */
-export const isViewable = (kind: MediaKind | null): kind is "photo" | "file" | "gif" => kind === "photo" || kind === "file" || kind === "gif";
+/** Loại `zg xem` mở được: mọi loại trừ sticker. */
+export const isViewable = (kind: MediaKind | null): kind is Exclude<MediaKind, "sticker"> => kind !== null && kind !== "sticker";
 
 export type MediaRef = { threadId: string; msgId: string; ms?: number };
 
@@ -89,36 +93,46 @@ const EXT_BY_TYPE: Record<string, string> = {
   "application/msword": "doc",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
   "application/vnd.ms-excel": "xls",
-  "text/csv": "csv", "text/plain": "txt",
+  "text/csv": "csv", "text/plain": "txt", "video/mp4": "mp4", "video/quicktime": "mov",
 };
 
 export const extFromContentType = (contentType: string | null): string | undefined =>
   contentType ? EXT_BY_TYPE[contentType.split(";")[0]!.trim().toLowerCase()] : undefined;
 
 export type Source =
-  | { ok: true; kind: MediaKind; url: string; ext?: string; name?: string; declaredBytes?: number }
+  | { ok: true; kind: MediaKind; url: string; ext?: string; name?: string; declaredBytes?: number; seconds?: number }
   | { ok: false; kind: MediaKind | null; reason: string };
+
+/** Độ dài video, tin thoại do Zalo khai (mili giây trong `params.duration`), đổi ra giây. */
+export function secondsOf(message: Message): number | undefined {
+  const kind = mediaKind(message.type);
+  if (kind !== "video" && kind !== "voice") return undefined;
+  const ms = Number(attachmentParams(message.attachment).duration);
+  return Number.isFinite(ms) && ms > 0 ? ms / 1000 : undefined;
+}
 
 /** Chọn link tải cho một tin. Ảnh ưu tiên bản `hd`. */
 export function pickSource(message: Message): Source {
   const kind = mediaKind(message.type);
   if (message.recalled_at) return { ok: false, kind, reason: "tin đã thu hồi" };
   if (!isViewable(kind)) {
-    return { ok: false, kind, reason: kind ? "Claude chưa xem được loại này (video, ghi âm, sticker)" : "tin không có ảnh hay file" };
+    return { ok: false, kind, reason: kind ? "Claude chưa xem được sticker" : "tin không có ảnh hay file" };
   }
   const attachment = message.attachment;
   const params = attachmentParams(attachment);
-  const candidates = kind === "photo" ? [params.hd, attachment?.href] : [attachment?.href];
+  const candidates = kind === "photo" ? [params.hd, attachment?.href] : kind === "voice" ? [params.m4a, attachment?.href] : [attachment?.href];
   const url = candidates.find((c): c is string => typeof c === "string" && isAllowedUrl(c));
   if (!url) return { ok: false, kind, reason: "không có link hợp lệ tới máy chủ Zalo" };
   const name = typeof attachment?.title === "string" && kind === "file" ? attachment.title : undefined;
-  const ext = kind === "file" ? safeExt(params.fileExt) ?? extFromName(name) : undefined;
+  const ext = kind === "file" ? safeExt(params.fileExt) ?? extFromName(name) : kind === "voice" ? (url === params.m4a ? "m4a" : "aac") : kind === "video" ? "mp4" : undefined;
+  const seconds = secondsOf(message);
   const size = Number(params.fileSize);
   return {
     ok: true, kind, url,
     ...(ext ? { ext } : {}),
     ...(name ? { name } : {}),
     ...(Number.isFinite(size) && size > 0 ? { declaredBytes: size } : {}),
+    ...(seconds !== undefined ? { seconds } : {}),
   };
 }
 
@@ -258,6 +272,81 @@ export async function convert(dir: string, path: string, ext: string, size: numb
   return { textPaths: [], note: `loại .${ext} không mở, không giải nén` };
 }
 
+export type CaptureResult = { status: "ok" | "missing" | "timeout" | "failed"; stdout: string };
+/** Như `Exec`, thêm chữ lệnh in ra và lý do hỏng (`missing`: máy chưa cài lệnh). */
+export type Capture = (command: string, args: string[], timeoutMs: number) => Promise<CaptureResult>;
+
+/**
+ * Chạy lệnh trong sandbox cấm mạng, không qua shell. Quá giờ thì giết hẳn (ffmpeg có thể lờ SIGTERM).
+ * Dưới sandbox-exec, lệnh chưa cài không ra ENOENT mà ra mã 71 kèm dòng "execvp() of … failed".
+ */
+export const capture: Capture = (command, args, timeoutMs) =>
+  new Promise((resolve) => {
+    const [file, argv] = sandboxed(command, args, process.platform);
+    execFile(file, argv, { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 1024 * 1024 }, (error, stdout, stderr) => {
+      if (!error) return resolve({ status: "ok", stdout });
+      const missing = error.code === "ENOENT" || (error.code === 71 && /execvp\(\) of .+ failed/.test(stderr));
+      resolve({ status: missing ? "missing" : error.killed ? "timeout" : "failed", stdout });
+    });
+  });
+
+export const MAX_FRAMES = 8;
+const FFMPEG_CALL_MS = 20_000;
+/** Trần thời gian tách khung của một tin, tính cả ffprobe. */
+const FFMPEG_TOTAL_MS = 90_000;
+/** Khung hình khai quá lớn (file cố tình) thì bộ giải mã từ chối. */
+const MAX_PIXELS = "50000000";
+const FRAME_SCALE = "scale=w='min(1280,iw)':h='min(1280,ih)':force_original_aspect_ratio=decrease";
+export const NO_FFMPEG_NOTE = "máy này chưa có ffmpeg nên không tách được khung hình (cài: brew install ffmpeg, rồi chạy lại)";
+
+export type Frame = { path: string; at: number };
+export type Frames = { frames: Frame[]; seconds?: number; note?: string };
+
+/** Bộ đọc của ffmpeg cho file này, null nếu không phải loại tách khung. Ép đúng loại để file giả đuôi (danh sách phát, SVG…) không được mở. */
+export const frameFormat = (ext: string): "mov" | "gif" | null =>
+  ext === "mp4" || ext === "mov" || ext === "m4v" ? "mov" : ext === "gif" ? "gif" : null;
+
+/** Mốc giữa của các đoạn bằng nhau: không rơi vào khung đen đầu hay cuối video. Video ngắn thì ít khung hơn (2 khung mỗi giây). */
+export function frameTimes(seconds: number): number[] {
+  const count = Math.min(MAX_FRAMES, Math.max(1, Math.ceil(seconds * 2)));
+  return Array.from({ length: count }, (_, i) => Math.round(((i + 0.5) * seconds / count) * 100) / 100);
+}
+
+/** Tách khung hình đều nhau ra jpg. File là của người lạ: chỉ đọc file trên máy, ép định dạng, có trần thời gian và cỡ khung. */
+export async function extractFrames(path: string, format: "mov" | "gif", declaredSeconds: number | undefined, capture: Capture, clock: () => number = Date.now): Promise<Frames> {
+  const deadline = clock() + FFMPEG_TOTAL_MS;
+  const input = ["-v", "error", "-protocol_whitelist", "file", "-f", format];
+  const probe = await capture("ffprobe", [...input, "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path], FFMPEG_CALL_MS);
+  if (probe.status === "missing") return { frames: [], note: NO_FFMPEG_NOTE };
+  const broken = `không tách được khung hình (file hỏng hoặc không phải ${format === "gif" ? "gif" : "mp4, mov"})`;
+  if (probe.status === "timeout") return { frames: [], note: "ffprobe chạy quá lâu, dừng" };
+  if (probe.status !== "ok") return { frames: [], note: broken };
+  const probed = Number.parseFloat(probe.stdout);
+  const seconds = Number.isFinite(probed) && probed > 0 ? probed : declaredSeconds;
+  const times = seconds === undefined ? [0] : frameTimes(seconds);
+  const base = path.replace(/\.[^./]+$/, "");
+  const frames: Frame[] = [];
+  let stopped = "";
+  for (const [index, at] of times.entries()) {
+    const left = deadline - clock();
+    if (left <= 0) {
+      stopped = ", dừng vì quá lâu";
+      break;
+    }
+    const out = `${base}.khung-${index + 1}.jpg`;
+    const result = await capture("ffmpeg", [
+      "-nostdin", ...input, "-max_pixels", MAX_PIXELS, "-ss", String(at), "-i", path,
+      "-map", "0:v:0", "-frames:v", "1", "-vf", FRAME_SCALE, "-q:v", "4", "-f", "image2", "-update", "1", "-y", out,
+    ], Math.min(FFMPEG_CALL_MS, left));
+    if (result.status === "missing") return { frames, ...(seconds !== undefined ? { seconds } : {}), note: NO_FFMPEG_NOTE };
+    // ffmpeg trả 0 cả khi mốc nằm sau khung cuối và không ghi gì.
+    if (result.status === "ok" && ((await stat(out).catch(() => null))?.size ?? 0) > 0) frames.push({ path: out, at });
+  }
+  const note = !frames.length ? (stopped ? "tách khung hình chạy quá lâu, dừng" : broken)
+    : frames.length < times.length ? `chỉ tách được ${frames.length}/${times.length} khung${stopped}` : undefined;
+  return { frames, ...(seconds !== undefined ? { seconds } : {}), ...(note ? { note } : {}) };
+}
+
 /** Xoá thư mục tạm cũ hơn `maxAgeMs`. Trả số thư mục đã xoá. */
 export async function purgeOld(root: string, now: Date, maxAgeMs = TEMP_MAX_AGE_MS): Promise<number> {
   let entries: string[];
@@ -292,6 +381,9 @@ export async function saveFile(dir: string, msgId: string, ext: string, bytes: B
   await writeFile(path, bytes, { mode: 0o600, flag: "wx" });
   return path;
 }
+
+/** `3.5` ⇒ `3,5 giây`. */
+export const formatSeconds = (seconds: number): string => `${(Math.round(seconds * 10) / 10).toString().replace(".", ",")} giây`;
 
 export const formatBytes = (n: number): string =>
   n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1).replace(".", ",")} MB` : `${Math.max(1, Math.round(n / 1024))} KB`;
