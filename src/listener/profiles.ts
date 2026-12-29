@@ -49,7 +49,7 @@ export class ProfileSync {
   private stopped = false;
   private timer: NodeJS.Timeout | undefined;
 
-  constructor(private readonly pool: Pool, private readonly api: Pick<ZaloRateLimit, "getProfiles">) {}
+  constructor(private readonly pool: Pool, private readonly queue: Pick<ZaloRateLimit, "getProfiles">) {}
 
   /** Chạy ngay một lượt, rồi mỗi giờ một lượt. Khởi động lại nhiều lần trong một giờ cũng không vượt số lượt: đếm từ database. */
   start(): void {
@@ -76,7 +76,7 @@ export class ProfileSync {
       const batch = uids.slice(i, i + BATCH);
       let profiles: Record<string, Partial<Names>>;
       try {
-        profiles = await this.api.getProfiles(batch);
+        profiles = await this.queue.getProfiles(batch);
       } catch (error) {
         failed = true;
         logger.warn("profile sync paused until the next pass", { asked, name: error instanceof Error ? error.name : null, code: errorCode(error) ?? null });
