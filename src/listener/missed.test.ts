@@ -151,8 +151,8 @@ describe("MissedMessages", () => {
     expect(context.state.mark).toBeNull();
   });
 
-  it("keeps the mark when Zalo sends only older messages, or the answer is empty or malformed", async () => {
-    for (const reply of [[], null, {}, [{ type: 0, threadId: "u1" }, user("", 1), { ...user("u-bad", 1), data: { msgId: "u-bad", ts: "abc" } }], [user("user-last", 12)]]) {
+  it("keeps the mark when Zalo sends only older messages, or the answer is malformed", async () => {
+    for (const reply of [null, {}, [{ type: 0, threadId: "u1" }, user("", 1), { ...user("u-bad", 1), data: { msgId: "u-bad", ts: "abc" } }]]) {
       const context = setup();
       await context.begin();
       await context.answer(USER, reply);
@@ -164,6 +164,61 @@ describe("MissedMessages", () => {
       context.missed.stop();
       vi.restoreAllMocks();
     }
+  });
+
+  it("accepts an empty answer when nothing known follows, otherwise asks three more times and lets go", async () => {
+    for (const reply of [[], [user("user-last", 12)]]) {
+      const context = setup();
+      context.store.lastKnown.mockImplementation(async (kind, since) => ({ msgId: `${kind}-last`, at: since, nextAt: kind === "user" ? since : null }));
+      await context.begin();
+      for (const wait of [60_000, 300_000, 900_000, 0]) {
+        await context.answer(USER, reply);
+        // Nhóm đã xong từ lượt đầu: các lượt sau không hỏi lại.
+        await context.answer(GROUP, []);
+        if (wait > 0) expect(context.state.mark).not.toBeNull();
+        await context.tick(wait);
+      }
+      expect(context.client.oldRequests.map((request) => request.kind)).toEqual(["user", "group", "user", "user", "user"]);
+      expect(context.ends()).toEqual(["user:empty", "group:empty", "user:empty", "user:empty", "user:empty"]);
+      expect(context.state.mark).toBeNull();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("reads past messages sent in the same millisecond", async () => {
+    const context = setup();
+    await context.begin();
+    await context.answer(USER, [user("u-1", 10), userNow()]);
+    await context.answer(GROUP, [group("g-1", 10), group("g-2", 5)]);
+    await context.tick(1_000);
+    await context.answer(GROUP, [group("g-3", 5)]);
+    await context.tick(1_000);
+    expect(context.client.oldRequests.at(-1)).toEqual({ kind: "group", after: "g-3" });
+    await context.answer(GROUP, []);
+    expect(context.saved).toEqual(["u-1", "g-1", "g-2", "g-3"]);
+    expect(context.ends()).toEqual(["user:reached", "group:reached"]);
+  });
+
+  it("does not call it done when Zalo sends the same page again", async () => {
+    const context = setup();
+    await context.begin();
+    await context.answer(USER, [user("u-1", 10), userNow()]);
+    const page = [group("g-1", 10), group("g-2", 5)];
+    await context.answer(GROUP, page);
+    await context.tick(1_000);
+    await context.answer(GROUP, page);
+    expect(context.ends()).toEqual(["user:reached", "group:repeated"]);
+    expect(context.saved).toEqual(["u-1", "g-1", "g-2"]);
+    expect(context.state.mark).not.toBeNull();
+    context.missed.stop();
+  });
+
+  it("keeps the moment it started when the database refuses the mark on a fresh start", async () => {
+    const context = setup();
+    context.store.markMissed.mockRejectedValueOnce(Object.assign(new Error("down"), { code: "ECONNRESET" }));
+    await context.begin();
+    expect(context.store.markMissed).toHaveBeenLastCalledWith(new Date(NOW));
+    context.missed.stop();
   });
 
   it("writes the mark before recovering when it could not be written earlier", async () => {
