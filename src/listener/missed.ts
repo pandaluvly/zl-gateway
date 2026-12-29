@@ -13,12 +13,13 @@ const MARGIN_MS = 2 * 60_000;
 const MAX_AGE_MS = 7 * 86_400_000;
 const ANSWER_TIMEOUT_MS = 15_000;
 const PAGE_GAP_MS = 1_000;
-const MAX_PAGES = 10;
+/** Trang thật có 50 tin. */
+const MAX_PAGES = 100;
 /** Chưa xong thì thử lại trong cùng kết nối; hết lượt thì chờ lần nối sau. */
 const RETRY_MS = [60_000, 300_000, 900_000] as const;
 
 export type MissedItem = { event: "message"; data: Message } | { event: "undo"; data: Undo };
-type Store = Pick<MessageStore, "markMissed" | "clearMissed" | "unknownMessages" | "awaitsUndo">;
+type Store = Pick<MessageStore, "markMissed" | "clearMissed" | "lastKnown" | "unknownMessages" | "awaitsUndo">;
 /** `done`: không cần hỏi lại; `retry`: Zalo chưa trả đủ, giữ mốc. */
 type Collected = Readonly<{ messages: Message[]; done: boolean }>;
 
@@ -124,7 +125,7 @@ export class MissedMessages {
       if (generation !== this.generation) return false;
       // Loại này hỏng thì vẫn thử loại kia.
       try {
-        const { messages, done } = await this.collect(kind, cutoff, generation);
+        const { messages, done } = await this.collect(kind, this.since, cutoff, generation);
         const recovered = await this.saveUnknown(messages, kind, generation);
         if (recovered > 0) logger.info("missed messages recovered", { type: kind, recovered });
         complete &&= done;
@@ -142,38 +143,44 @@ export class MissedMessages {
     return true;
   }
 
-  /** Gom tin từ mới nhất lùi về mốc, chưa lưu gì: lưu dở từ đầu mới sẽ che mất phần cũ, và lệnh thu hồi phải xét sau tin gốc. */
-  private async collect(kind: ZaloThreadKind, cutoff: number, generation: number): Promise<Collected> {
+  /** Đọc tới từ tin cuối đã có, chưa lưu gì cho tới khi gom xong: lệnh thu hồi phải xét sau tin gốc. */
+  private async collect(kind: ZaloThreadKind, since: number, cutoff: number, generation: number): Promise<Collected> {
+    const startedAt = this.now();
+    const anchor = await this.store.lastKnown(kind, new Date(since), new Date(cutoff));
+    // Chưa từng có tin loại này: không có mốc để hỏi, và gateway không kéo lịch sử cũ về.
+    if (anchor === null || generation !== this.generation) return { messages: [], done: anchor === null };
     const found = new Map<string, Message>();
-    let newest = Number.NEGATIVE_INFINITY;
+    let newest = anchor.at.getTime();
     let oldest = Number.POSITIVE_INFINITY;
-    let cursor: string | null = null;
+    let cursor = anchor.msgId;
     let page = 0;
     // `newest`, `oldest` cho biết Zalo thật sự trả khoảng nào.
-    const finish = (end: "reached" | "no_answer" | "wrong_order" | "no_more" | "page_limit"): Collected => {
-      logger[end === "reached" ? "info" : "warn"]("missed messages checked", { type: kind, end, since: iso(cutoff), pages: page, received: found.size, newest: iso(newest), oldest: iso(oldest) });
+    const finish = (end: "reached" | "gap" | "no_answer" | "wrong_order" | "page_limit"): Collected => {
+      logger[end === "reached" ? "info" : "warn"]("missed messages checked", { type: kind, end, since: iso(cutoff), pages: page, received: found.size, newest: found.size > 0 ? iso(newest) : null, oldest: iso(oldest) });
       const messages = [...found.values()].filter((message) => timeOf(message) >= cutoff).sort((left, right) => timeOf(left) - timeOf(right));
-      // no_more, page_limit: hỏi lại cũng chỉ được chừng đó. Đã cảnh báo trong log.
-      return { messages, done: end === "reached" || end === "no_more" || end === "page_limit" };
+      // gap, page_limit: hỏi lại cũng chỉ được chừng đó. Đã cảnh báo trong log.
+      return { messages, done: end !== "no_answer" && end !== "wrong_order" };
     };
+    // Tin đã có đứng ngay sau mốc phải nằm trong trang đầu; không thì Zalo đã bỏ qua một đoạn.
+    const caughtUp = (): Collected => finish(anchor.nextAt !== null && oldest > anchor.nextAt.getTime() ? "gap" : "reached");
     for (;;) {
       page += 1;
       const answer = await this.ask(kind, cursor);
       if (generation !== this.generation) return { messages: [], done: false };
       if (!Array.isArray(answer)) return finish("no_answer");
-      const fresh = (answer as Message[]).filter((message) => idOf(message) !== "" && Number.isFinite(timeOf(message)) && !found.has(idOf(message)));
-      // Trang đầu mà rỗng thì giống chưa trả lời hơn là không có tin nào.
-      if (fresh.length === 0 && page === 1) return finish("no_answer");
-      // Xin tin cũ hơn mà nhận lại tin mới hơn tin mốc: Zalo hiểu ngược, phần cũ chưa lấy được.
-      if (fresh.length === 0) return finish((answer as Message[]).some((message) => timeOf(message) > oldest) ? "wrong_order" : "no_more");
-      const previousOldest = oldest;
+      const fresh = (answer as Message[]).filter((message) => idOf(message) !== "" && idOf(message) !== anchor.msgId && Number.isFinite(timeOf(message)) && !found.has(idOf(message)));
+      // Sau mốc luôn có ít nhất một tin đã biết, nên trang đầu rỗng là Zalo chưa trả lời đúng.
+      if (fresh.length === 0) return page === 1 ? finish("no_answer") : caughtUp();
+      const previousNewest = newest;
       for (const message of fresh) {
         found.set(idOf(message), message);
-        newest = Math.max(newest, timeOf(message));
-        if (timeOf(message) < oldest) { oldest = timeOf(message); cursor = idOf(message); }
+        oldest = Math.min(oldest, timeOf(message));
+        if (timeOf(message) > newest) { newest = timeOf(message); cursor = idOf(message); }
       }
-      if (oldest < cutoff) return finish("reached");
-      if (oldest >= previousOldest) return finish("wrong_order");
+      // Hỏi tin sau mốc mà chỉ nhận tin trước mốc: Zalo không theo mốc, phần lỡ chưa lấy được.
+      if (newest === previousNewest) return finish("wrong_order");
+      // Từ đây trở đi kết nối đang mở đã nghe được.
+      if (newest >= startedAt) return caughtUp();
       if (page >= MAX_PAGES) return finish("page_limit");
       await this.pause();
       if (generation !== this.generation) return { messages: [], done: false };
@@ -201,7 +208,7 @@ export class MissedMessages {
     return saved;
   }
 
-  private ask(kind: ZaloThreadKind, cursor: string | null): Promise<unknown> {
+  private ask(kind: ZaloThreadKind, cursor: string): Promise<unknown> {
     return new Promise((resolve) => {
       const settle = (messages: unknown): void => {
         clearTimeout(timer);

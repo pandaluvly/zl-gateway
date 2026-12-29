@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 class FakeListener extends EventEmitter {
   start = vi.fn();
   stop = vi.fn();
+  sendWs = vi.fn();
 }
 const listeners: FakeListener[] = [];
 const sendMessage = vi.fn(async (): Promise<unknown> => ({ message: { msgId: 11 }, attachment: [] }));
@@ -83,6 +84,15 @@ describe("RealZaloClient", () => {
     expect(actions.sendFriendRequest).toHaveBeenCalledWith("Chào", "11");
     expect(actions.blockViewFeed).toHaveBeenCalledWith(true, "11");
     expect(actions.changeFriendAlias).toHaveBeenCalledWith("Lan", "11");
+  });
+
+  it("asks for messages after a known one, never from the start of Zalo's queue", async () => {
+    const client = new RealZaloClient(session, new LoginThrottle(0));
+    await client.login();
+    client.requestOldMessages("user", "11");
+    client.requestOldMessages("group", "12");
+    const frame = (cmd: number, lastId: string) => [{ version: 1, cmd, subCmd: 1, data: { first: false, lastId, preIds: [] } }];
+    expect(listeners[0]?.sendWs.mock.calls).toEqual([frame(510, "11"), frame(511, "12")]);
   });
 
   it("rebinds listener handlers after login creates a new API instance", async () => {
