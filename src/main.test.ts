@@ -37,6 +37,8 @@ vi.mock("./session/qrLogin.js", () => ({ QrLogin: class { run = mocks.qrRun; } }
 vi.mock("./session/qrRequest.js", () => ({ takeQrRequest: mocks.take }));
 vi.mock("./listener/store.js", () => ({ MessageStore: class {} }));
 vi.mock("./listener/supervisor.js", () => ({ ListenerSupervisor: class { start = mocks.start; stop = mocks.stop; } }));
+const profiles = vi.hoisted(() => ({ start: vi.fn(), stop: vi.fn() }));
+vi.mock("./listener/profiles.js", () => ({ ProfileSync: class { start = profiles.start; stop = profiles.stop; } }));
 vi.mock("./listener/syncDirectory.js", () => ({ syncDirectory: mocks.sync }));
 vi.mock("./notify/telegram.js", () => ({ createNotifier: () => ({ alert: mocks.alert }) }));
 
@@ -175,6 +177,8 @@ describe("main", () => {
     mocks.sync.mockRejectedValue(new Error("boom"));
     await import("./main.js");
     await vi.waitFor(() => expect(mocks.alert).toHaveBeenCalledWith("directory_sync_failed"));
+    // Nhóm hỏng thì vẫn đồng bộ tên người.
+    await vi.waitFor(() => expect(profiles.start).toHaveBeenCalledOnce());
     expect(mocks.start).toHaveBeenCalledOnce();
     expect(mocks.stop).not.toHaveBeenCalled();
   });

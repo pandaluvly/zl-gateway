@@ -1,0 +1,21 @@
+# SPEC: đồng bộ tên người, và tên chủ tài khoản lưu
+
+- **Ngày:** 30/12/2026 · Trạng thái: chủ tài khoản yêu cầu làm.
+- **Rủi ro:** 🟡. Chỉ đọc từ Zalo. Migration 0021 thêm hai cột cho phép trống. Có tên riêng tư, phải theo phạm vi key.
+
+## Vì sao
+1. Đồng bộ danh bạ hỏi hồ sơ mọi thành viên nhóm trong một mạch, xong hết mới lưu. Tài khoản có nhiều nhóm thì Zalo chặn ("Vượt quá số request cho phép") sau khoảng 70 lượt, mất cả phần đã lấy, lần sau hỏng y như vậy.
+2. Tên chủ tài khoản lưu ("Anh Phúc") chỉ có ở chat riêng. Danh sách người chỉ có tên Zalo ("Phuc"), tìm theo tên lưu không ra.
+
+## Hành vi
+1. Đồng bộ danh bạ chỉ còn nhóm và thành viên, vẫn 7 ngày một lần.
+2. Tên người hỏi riêng, mỗi lượt 20 người, lưu ngay từng lượt. Tối đa 40 lượt mỗi giờ, đếm từ database nên khởi động lại nhiều lần cũng không vượt. Zalo báo lỗi thì dừng, giờ sau chạy tiếp từ chỗ dở, không thử lại ngay.
+3. Thứ tự: chưa hỏi lần nào, người có chat riêng, người chưa có tên, người ở nhóm có tin trong 30 ngày. Mỗi người hỏi lại sau 7 ngày. Người đã rời hết nhóm và không có chat riêng thì không hỏi.
+4. `people.contact_name`: tên chủ tài khoản lưu trong máy hay đặt gợi nhớ, trống khi giống tên Zalo. `display_name`, `zalo_name` trong database là tên Zalo.
+5. API: `display_name` của `/v1/people` và `name` của thành viên nhóm ưu tiên tên chủ tài khoản lưu, tìm bằng tên nào cũng ra.
+6. Tên chủ tài khoản lưu là chuyện riêng ("Chú Ba chủ nhà"). Chỉ key phạm vi tất cả đọc và tìm được. Key khác chỉ thấy tên Zalo, và tìm theo tên lưu thì không ra.
+7. Log chỉ có số người và mã lỗi, không có tên.
+
+## Không làm
+- `sender_name` của từng tin giữ nguyên tên Zalo lúc gửi.
+- Đổi tên gợi nhớ thì danh sách người thấy tên mới chậm nhất sau khoảng 7 ngày.

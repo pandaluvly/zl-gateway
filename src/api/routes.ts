@@ -114,6 +114,9 @@ async function visibleThread(pool: Pool, key: ApiKey, id: string) {
   return thread;
 }
 
+/** Tên hiện của `p`. Tên chủ tài khoản lưu trong máy là chuyện riêng: chỉ key thấy tất cả mới được đọc và tìm theo. */
+const shownName = (key: ApiKey): string => key.scope.all ? "coalesce(p.contact_name, p.display_name, p.zalo_name)" : "p.display_name";
+
 /** Chỉ người là thành viên hoặc người gửi tin trong thread thuộc phạm vi. */
 function peopleQuery(key: ApiKey, params: unknown[]): string {
   // Không trả first_seen_at/last_seen_at: chúng tính cả hoạt động ở thread ngoài phạm vi.
@@ -122,7 +125,7 @@ function peopleQuery(key: ApiKey, params: unknown[]): string {
       UNION
       SELECT m.sender_uid FROM messages m WHERE m.sender_uid IS NOT NULL AND ${inScope(key.scope, "m.thread_id", params)}
     )
-    SELECT p.uid, p.display_name, p.zalo_name,
+    SELECT p.uid, ${shownName(key)} AS display_name, p.zalo_name,
       coalesce((SELECT json_agg(json_build_object('alias', a.alias, 'note', a.note) ORDER BY a.id) FROM people_aliases a WHERE a.uid = p.uid), '[]'::json) AS aliases,
       '1970-01-01T00:00:00Z' AS cursor_ts, p.uid AS cursor_id
     FROM people p JOIN visible v ON v.uid = p.uid`;
@@ -165,7 +168,7 @@ export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => 
   v1.get<{ Params: { id: string } }>("/threads/:id", { schema: querystring({}) }, async (request) => {
     const thread = await visibleThread(pool, keyOf(request), request.params.id);
     const members = await pool.query(
-      "SELECT mb.uid, coalesce(p.display_name, p.zalo_name) AS name, mb.role, mb.left_at FROM members mb JOIN people p ON p.uid = mb.uid WHERE mb.thread_id=$1 ORDER BY mb.uid",
+      `SELECT mb.uid, coalesce(${shownName(keyOf(request))}, p.zalo_name) AS name, mb.role, mb.left_at FROM members mb JOIN people p ON p.uid = mb.uid WHERE mb.thread_id=$1 ORDER BY mb.uid`,
       [thread.id],
     );
     request.rowsReturned = 1;
@@ -230,7 +233,7 @@ export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => 
       const where = ["TRUE"];
       if (q) {
         const parameter = `$${params.push(q)}::text`;
-        where.push(`(${contains("coalesce(p.display_name, '') || ' ' || coalesce(p.zalo_name, '')", parameter)}
+        where.push(`(${contains(`coalesce(p.display_name, '') || ' ' || coalesce(p.zalo_name, '')${keyOf(request).scope.all ? " || ' ' || coalesce(p.contact_name, '')" : ""}`, parameter)}
           OR EXISTS (SELECT 1 FROM people_aliases a WHERE a.uid = p.uid AND ${contains("a.alias", parameter)}))`);
       }
       if (after) where.push(`p.uid > $${params.push(after.id)}`);

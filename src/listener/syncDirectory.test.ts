@@ -26,7 +26,6 @@ function setup(state: DirectoryState, force = false, override?: GroupInfoEntry) 
   const api = {
     getAllGroups: vi.fn(async () => allGroupsFixture(["group-1"])),
     getGroupInfo: vi.fn(async () => ({ "group-1": group })),
-    getUserInfo: vi.fn(async () => ({})),
   };
   return { pool, api, queries, run: () => syncDirectory(pool as never, 1, api as never, force) };
 }
@@ -61,7 +60,7 @@ describe("syncDirectory full-scan conditions", () => {
 
   it("does not record the full scan when any step fails", async () => {
     const context = setup({ directory_synced_at: null, has_threads: true });
-    context.api.getUserInfo.mockRejectedValueOnce(new Error("temporary"));
+    context.api.getGroupInfo.mockRejectedValueOnce(new Error("temporary"));
     await expect(context.run()).rejects.toThrow("temporary");
     expect(context.queries.some(({ sql }) => sql.startsWith("UPDATE accounts SET directory_synced_at"))).toBe(false);
   });
@@ -101,7 +100,6 @@ describe.skipIf(!testDatabaseUrl)("syncDirectory member departures (database)", 
   const sync = (pool: Pool, group: GroupInfoEntry) => syncDirectory(pool, 1, {
     getAllGroups: async () => allGroupsFixture([group.groupId]),
     getGroupInfo: async () => ({ [group.groupId]: group }),
-    getUserInfo: async () => ({}),
   } as never, true);
   const left = async (id: string) => Object.fromEntries((await database.pool.query<{ uid: string; left: boolean }>("SELECT uid, left_at IS NOT NULL AS left FROM members WHERE thread_id=$1 ORDER BY uid", [id])).rows.map((row) => [row.uid, row.left]));
 

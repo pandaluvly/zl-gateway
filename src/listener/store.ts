@@ -8,6 +8,7 @@ import type { ZaloThreadKind } from "../zalo/client.js";
 import type { ZaloRateLimit } from "../zalo/rateLimit.js";
 import { GroupEventType, type GroupEvent, type Message, type Reaction, type Undo } from "../zalo/zcaTypes.js";
 import { writeGroupInfo } from "./groupWrite.js";
+import { writeProfile } from "./profiles.js";
 
 const asRecord = (value: unknown): Record<string, any> => value !== null && typeof value === "object" ? value as Record<string, any> : {};
 const at = (value: unknown) => new Date(typeof value === "number" || typeof value === "string" ? Number(value) : Date.now());
@@ -288,6 +289,7 @@ export class MessageStore {
       if (!profile) continue;
       try {
         await this.pool.query("UPDATE threads SET name=nullif($2,''), info_synced_at=now(), updated_at=now() WHERE id=$1", [id, String(profile.displayName ?? profile.zaloName ?? "")]);
+        await writeProfile(this.pool, id, profile);
       } catch (error) {
         await this.infoFailed(id, item, error);
       }
