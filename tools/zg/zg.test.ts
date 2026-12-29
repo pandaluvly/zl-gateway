@@ -61,7 +61,10 @@ describe("định dạng", () => {
     expect(formatMessage(message({ recalled_at: "2026-12-16T02:31:00Z" }), NOW)).toBe("[16/12 09:30] Tâm: (đã thu hồi)");
     expect(formatMessage(message({ text: null, type: "chat.photo" }), NOW, "Nắng")).toBe("[16/12 09:30] {Nắng} Tâm: [ảnh] · xem: zg xem g1/m1@1797388200000");
     expect(formatMessage(message({ text: "bao-gia.pdf", type: "share.file" }), NOW)).toBe("[16/12 09:30] Tâm: [file] bao-gia.pdf · xem: zg xem g1/m1@1797388200000");
-    expect(formatMessage(message({ text: null, type: "chat.voice" }), NOW)).toBe("[16/12 09:30] Tâm: [ghi âm]");
+    expect(formatMessage(message({ text: null, type: "chat.voice" }), NOW)).toBe("[16/12 09:30] Tâm: [ghi âm] · xem: zg xem g1/m1@1797388200000");
+    expect(formatMessage(message({ text: null, type: "chat.voice", transcript: "mai gặp nhé" }), NOW)).toBe("[16/12 09:30] Tâm: [ghi âm, máy nghe] mai gặp nhé");
+    expect(formatMessage(message({ text: null, type: "chat.video.msg" }), NOW)).toBe("[16/12 09:30] Tâm: [video] · xem: zg xem g1/m1@1797388200000");
+    expect(formatMessage(message({ text: null, type: "chat.sticker" }), NOW)).toBe("[16/12 09:30] Tâm: [sticker]");
     expect(formatMessage(message({ text: null, type: "chat.photo", recalled_at: "2026-12-16T02:31:00Z" }), NOW)).toBe("[16/12 09:30] Tâm: (đã thu hồi)");
     expect(formatMessage(message({ text: null, type: "chat.unknown" }), NOW)).toBe("[16/12 09:30] Tâm: (chat.unknown)");
   });
@@ -204,6 +207,11 @@ describe("zg xem, zg don", () => {
     attachment: { href: "https://file-stal-1.dlfl.vn/f", title: "bao-gia.pdf", params: JSON.stringify({ fileExt: "pdf" }) },
   });
   const video = message({ msg_id: "m11", type: "chat.video.msg", text: null, ts: "2026-12-16T02:32:00Z", attachment: { href: "https://video-stal-1.dlmd.me/v.mp4" } });
+  const sticker = message({ msg_id: "m13", type: "chat.sticker", text: null, ts: "2026-12-16T02:34:00Z" });
+  const voice = message({ msg_id: "m14", type: "chat.voice", text: null, ts: "2026-12-16T02:35:00Z", transcript: null,
+    attachment: { href: "https://voice-1.zdn.vn/a.aac", params: JSON.stringify({ duration: 4200 }) } });
+  const gif = message({ msg_id: "m16", type: "chat.gif", text: null, ts: "2026-12-16T02:37:00Z", attachment: { href: "https://zalo-gif.zadn.vn/g.gif" } });
+  const heard = message({ ...voice, msg_id: "m15", ts: "2026-12-16T02:36:00Z", transcript: "mai mười giờ\ngặp nhé" });
 
   function mediaDeps() {
     const downloads: string[] = [];
@@ -215,8 +223,15 @@ describe("zg xem, zg don", () => {
         downloads.push(url);
         if (url.endsWith("/hd.jpg")) return new Response("JPEGDATA", { status: 200, headers: { "content-type": "image/jpeg" } });
         if (url.endsWith("/f")) return new Response("%PDF", { status: 200, headers: { "content-type": "application/pdf" } });
+        if (url.endsWith("/g.gif")) return new Response("GIF89a", { status: 200, headers: { "content-type": "image/jpeg" } });
+        if (url.endsWith("/v.mp4") || url.endsWith("/a.aac")) return new Response("DATA", { status: 200 });
         return new Response(null, { status: 404 });
       }) as typeof fetch,
+      capture: async (command, args) => {
+        execs.push(command);
+        if (command === "ffmpeg") await writeFile(args.at(-1)!, "jpg");
+        return { status: "ok", stdout: "1.0" };
+      },
       exec: async (command) => { execs.push(command); return true; },
     };
     return { deps, downloads, execs };
@@ -225,7 +240,7 @@ describe("zg xem, zg don", () => {
   const messagesRoute = (url: URL) => {
     const since = Date.parse(url.searchParams.get("since")!);
     const until = url.searchParams.get("until") ? Date.parse(url.searchParams.get("until")!) : Infinity;
-    return { data: [photo, pdf, video].filter((m) => Date.parse(m.ts) >= since && Date.parse(m.ts) < until), next_cursor: null, last_cursor: null };
+    return { data: [photo, pdf, video, sticker, voice, heard, gif].filter((m) => Date.parse(m.ts) >= since && Date.parse(m.ts) < until), next_cursor: null, last_cursor: null };
   };
 
   it("tải ảnh bản hd và PDF, in đường dẫn, nhắc zg don", async () => {
@@ -265,7 +280,7 @@ describe("zg xem, zg don", () => {
     expect(h.calls[0]!.searchParams.has("until")).toBe(false);
   });
 
-  it("mã sai, không thấy tin, video, link hết hạn: báo từng mã, vẫn làm mã đúng, mã 1", async () => {
+  it("mã sai, không thấy tin, sticker, link hết hạn: báo từng mã, vẫn làm mã đúng, mã 1", async () => {
     const m = mediaDeps();
     const expired = message({ msg_id: "m12", type: "chat.photo", text: null, ts: "2026-12-16T02:33:00Z", attachment: { href: "https://photo-stal-1.zdn.vn/gone.jpg" } });
     const h = harness({
@@ -275,18 +290,68 @@ describe("zg xem, zg don", () => {
       },
     }, m.deps);
     const code = await h.exec([
-      "xem", "../etc/passwd", `g1/m404@${Date.parse(pdf.ts)}`, `g1/m11@${Date.parse(video.ts)}`,
+      "xem", "../etc/passwd", `g1/m404@${Date.parse(pdf.ts)}`, `g1/m13@${Date.parse(sticker.ts)}`,
       `g1/m12@${Date.parse(expired.ts)}`, `g1/m10@${Date.parse(pdf.ts)}`,
     ]);
     expect(code).toBe(1);
     expect(h.err).toEqual([
       "../etc/passwd: mã sai dạng, cần <thread_id>/<msg_id>@<ms> lấy từ zg chat hoặc zg tim",
       `g1/m404@${Date.parse(pdf.ts)}: không thấy tin này trong phạm vi được đọc`,
-      `g1/m11@${Date.parse(video.ts)}: Claude chưa xem được loại này (video, ghi âm, sticker)`,
+      `g1/m13@${Date.parse(sticker.ts)}: Claude chưa xem được sticker`,
       `g1/m12@${Date.parse(expired.ts)}: link đã hết hạn hoặc file đã bị xoá trên Zalo (HTTP 404)`,
     ]);
     expect(h.out[0]).toContain("[file] bao-gia.pdf");
-    expect(m.downloads).not.toContain("https://video-stal-1.dlmd.me/v.mp4");
+  });
+
+  it("video: in độ dài và từng khung kèm mốc giây", async () => {
+    const m = mediaDeps();
+    const h = harness({ "/v1/threads/g1/messages": messagesRoute }, m.deps);
+    const ref = `g1/m11@${Date.parse(video.ts)}`;
+    expect(await h.exec(["xem", ref])).toBe(0);
+    const base = join(m.deps.tmpRoot, (await readdir(m.deps.tmpRoot))[0]!);
+    expect(h.out.slice(0, 4)).toEqual([
+      `${ref}: [video] · dài 1 giây · 1 KB`,
+      `  file gốc: ${join(base, "m11.mp4")}`,
+      `  khung 0,3 giây: ${join(base, "m11.khung-1.jpg")}`,
+      `  khung 0,8 giây: ${join(base, "m11.khung-2.jpg")}`,
+    ]);
+    expect(m.execs).toEqual(["ffprobe", "ffmpeg", "ffmpeg"]);
+  });
+
+  it("gif khai nhầm là jpeg vẫn tách khung; không tách được thì mở như ảnh", async () => {
+    const m = mediaDeps();
+    const h = harness({ "/v1/threads/g1/messages": messagesRoute }, m.deps);
+    const ref = `g1/m16@${Date.parse(gif.ts)}`;
+    expect(await h.exec(["xem", ref])).toBe(0);
+    expect(h.out[1]).toMatch(/m16\.gif$/);
+    expect(h.out[2]).toMatch(/^ {2}khung .+m16\.khung-1\.jpg$/);
+    m.deps.capture = async () => ({ status: "failed", stdout: "" });
+    h.out.length = 0;
+    expect(await h.exec(["xem", ref, "--json"])).toBe(0);
+    expect(JSON.parse(h.out.join("\n"))[0]).toMatchObject({ ok: true, frames: [], image: expect.stringMatching(/m16\.gif$/) });
+  });
+
+  it("máy chưa có ffmpeg: vẫn để lại video, chỉ cách cài, mã 0", async () => {
+    const m = mediaDeps();
+    m.deps.capture = async () => ({ status: "missing", stdout: "" });
+    const h = harness({ "/v1/threads/g1/messages": messagesRoute }, m.deps);
+    expect(await h.exec(["xem", `g1/m11@${Date.parse(video.ts)}`])).toBe(0);
+    expect(h.out.join("\n")).toContain("brew install ffmpeg");
+    expect(h.out.join("\n")).toContain("m11.mp4");
+  });
+
+  it("tin thoại: đã nghe thì in chữ và không tải; chưa nghe thì để lại file âm thanh", async () => {
+    const m = mediaDeps();
+    const h = harness({ "/v1/threads/g1/messages": messagesRoute }, m.deps);
+    const heardRef = `g1/m15@${Date.parse(heard.ts)}`;
+    expect(await h.exec(["xem", heardRef])).toBe(0);
+    expect(h.out.slice(0, 2)).toEqual([`${heardRef}: [ghi âm] · dài 4,2 giây`, "  máy nghe (có thể sai): mai mười giờ gặp nhé"]);
+    expect(m.downloads).toEqual([]);
+    h.out.length = 0;
+    expect(await h.exec(["xem", `g1/m14@${Date.parse(voice.ts)}`])).toBe(0);
+    expect(h.out[1]).toMatch(/file gốc: .+m14\.aac$/);
+    expect(h.out[2]).toContain("gateway chưa có bản chữ");
+    expect(m.execs).toEqual([]);
   });
 
   it("cuộc chat ngoài phạm vi (404) thì báo không thấy", async () => {

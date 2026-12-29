@@ -5,7 +5,7 @@ import { setDefaultAutoSelectFamily } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createClient } from "../../client/src/index.js";
-import { sandboxed } from "./media.js";
+import { capture, sandboxed } from "./media.js";
 import { run, type MediaDeps } from "./zg.js";
 
 // Địa chỉ gateway: biến ZG_URL (vd http://<IP tailnet>:8790). Không đặt thì gọi gateway chạy trên chính máy này.
@@ -41,6 +41,6 @@ const code = await run(
   process.argv.slice(2),
   () => createClient({ baseUrl: process.env.ZG_URL ?? DEFAULT_URL, apiKey: readKey(), timeoutMs: 20_000 }),
   { out: (line) => console.log(line), err: (line) => console.error(line), now: () => new Date() },
-  { fetch, exec, tmpRoot: join(tmpdir(), "zg-xem") },
+  { fetch, exec, capture, tmpRoot: join(tmpdir(), "zg-xem") },
 );
 process.exitCode = code;

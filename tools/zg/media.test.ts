@@ -1,11 +1,12 @@
+import { execFileSync } from "node:child_process";
 import { mkdtemp, readdir, readFile, rm, stat, utimes, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { Message } from "../../client/src/index.js";
 import {
-  attachmentParams, convert, download, downloadWithRetry, DownloadError, extFromContentType, isAllowedUrl, parseRef, pickSource, purgeOld,
-  refOf, safeExt, sandboxed, SANDBOX_PROFILE, saveFile, type Exec,
+  attachmentParams, capture, convert, download, downloadWithRetry, DownloadError, extFromContentType, extractFrames, frameTimes, isAllowedUrl, NO_FFMPEG_NOTE, parseRef, pickSource, purgeOld,
+  refOf, safeExt, sandboxed, SANDBOX_PROFILE, saveFile, type Capture, type CaptureResult, type Exec,
 } from "./media.js";
 
 const msg = (over: Partial<Message> = {}): Message => ({
@@ -22,6 +23,7 @@ describe("isAllowedUrl", () => {
     "https://file-stal-14.flchat.vn/a",
     "https://zalo-gif.zadn.vn/g.gif",
     "https://video-stal-16.dlmd.me/v.mp4",
+    "https://video-1.mdchat.me/v.mp4",
     "https://zdn.vn/x",
   ])("cho phép %s", (url) => expect(isAllowedUrl(url)).toBe(true));
 
@@ -80,9 +82,14 @@ describe("pickSource", () => {
   it("host lạ thì không tải", () => {
     expect(pickSource(msg({ attachment: { href: "https://evil.com/a.jpg" } }))).toMatchObject({ ok: false, reason: "không có link hợp lệ tới máy chủ Zalo" });
   });
-  it("video, ghi âm, sticker, tin chữ, tin thu hồi: không tải", () => {
-    expect(pickSource(msg({ type: "chat.video.msg" }))).toMatchObject({ ok: false, kind: "video" });
-    expect(pickSource(msg({ type: "chat.voice" }))).toMatchObject({ ok: false, kind: "voice" });
+  it("video lấy href và độ dài; tin thoại ưu tiên m4a", () => {
+    const video = msg({ type: "chat.video.msg", attachment: { href: "https://video-1.dlmd.me/v.mp4", params: JSON.stringify({ duration: 12_500 }) } });
+    expect(pickSource(video)).toEqual({ ok: true, kind: "video", url: "https://video-1.dlmd.me/v.mp4", ext: "mp4", seconds: 12.5 });
+    const voice = { href: "https://voice-1.zdn.vn/a.aac", params: JSON.stringify({ m4a: "https://voice-1.zdn.vn/a.m4a" }) };
+    expect(pickSource(msg({ type: "chat.voice", attachment: voice }))).toMatchObject({ ok: true, url: "https://voice-1.zdn.vn/a.m4a", ext: "m4a" });
+    expect(pickSource(msg({ type: "chat.voice", attachment: { href: voice.href } }))).toMatchObject({ ok: true, url: voice.href, ext: "aac" });
+  });
+  it("sticker, tin chữ, tin thu hồi: không tải", () => {
     expect(pickSource(msg({ type: "chat.sticker" }))).toMatchObject({ ok: false, kind: "sticker" });
     expect(pickSource(msg({ type: "webchat" }))).toMatchObject({ ok: false, kind: null });
     expect(pickSource(msg({ recalled_at: "2026-12-16T03:00:00Z" }))).toMatchObject({ ok: false, reason: "tin đã thu hồi" });
@@ -283,5 +290,102 @@ describe("file tạm và đổi định dạng", () => {
     const r = recorder();
     expect(await convert(root, join(root, "d.zip"), "zip", 10, r.exec)).toEqual({ textPaths: [], note: "loại .zip không mở, không giải nén" });
     expect(r.calls).toEqual([]);
+  });
+});
+
+describe("extractFrames", () => {
+  let root: string;
+  beforeEach(async () => { root = await mkdtemp(join(tmpdir(), "zg-khung-")); });
+  afterEach(async () => { await rm(root, { recursive: true, force: true }); });
+
+  const fake = (probe: CaptureResult, frame: (n: number) => CaptureResult["status"] | "empty") => {
+    const calls: { command: string; args: string[] }[] = [];
+    let n = 0;
+    const run: Capture = async (command, args) => {
+      calls.push({ command, args });
+      if (command === "ffprobe") return probe;
+      const status = frame(++n);
+      if (status === "ok") await writeFile(args.at(-1)!, "jpg");
+      return { status: status === "empty" ? "ok" : status, stdout: "" };
+    };
+    return { calls, run };
+  };
+
+  it("mốc nằm giữa các đoạn bằng nhau, video ngắn thì ít khung", () => {
+    expect(frameTimes(80)).toEqual([5, 15, 25, 35, 45, 55, 65, 75]);
+    expect(frameTimes(1)).toEqual([0.25, 0.75]);
+    expect(frameTimes(0.1)).toEqual([0.05]);
+  });
+
+  it("chỉ đọc file trên máy, ép định dạng trước -i", async () => {
+    const f = fake({ status: "ok", stdout: "8.0\n" }, () => "ok");
+    const result = await extractFrames(join(root, "m.mp4"), "mov", undefined, f.run);
+    expect(result.frames).toHaveLength(8);
+    expect(result.frames[0]).toEqual({ path: join(root, "m.khung-1.jpg"), at: 0.5 });
+    expect(result).toMatchObject({ seconds: 8 });
+    expect(result).not.toHaveProperty("note");
+    for (const { command, args } of f.calls) {
+      const before = command === "ffmpeg" ? args.slice(0, args.indexOf("-i")) : args.slice(0, -1);
+      expect(before.join(" ")).toContain("-protocol_whitelist file -f mov");
+    }
+  });
+
+  it("chưa cài ffmpeg, file hỏng, quá giờ: ghi chú, không ném lỗi", async () => {
+    const none = (status: CaptureResult["status"]) => extractFrames(join(root, "m.mp4"), "mov", 5, fake({ status, stdout: "" }, () => "ok").run);
+    expect(await none("missing")).toEqual({ frames: [], note: NO_FFMPEG_NOTE });
+    expect((await none("failed")).note).toContain("file hỏng");
+    expect((await none("timeout")).note).toContain("quá lâu");
+    const noFfmpeg = fake({ status: "ok", stdout: "5" }, () => "missing");
+    expect(await extractFrames(join(root, "m.mp4"), "mov", 5, noFfmpeg.run)).toEqual({ frames: [], seconds: 5, note: NO_FFMPEG_NOTE });
+  });
+
+  it("thiếu vài khung thì nói rõ; ffprobe không biết độ dài thì dùng số Zalo khai", async () => {
+    const f = fake({ status: "ok", stdout: "N/A" }, (n) => n === 8 ? "empty" : "ok");
+    expect(await extractFrames(join(root, "m.mp4"), "mov", 16, f.run)).toMatchObject({ seconds: 16, note: "chỉ tách được 7/8 khung" });
+  });
+
+  it("hết 90 giây thì dừng, giữ khung đã có", async () => {
+    let now = 0;
+    const f = fake({ status: "ok", stdout: "8" }, () => { now += 50_000; return "ok"; });
+    const result = await extractFrames(join(root, "m.mp4"), "mov", undefined, f.run, () => now);
+    expect(result.frames).toHaveLength(2);
+    expect(result.note).toBe("chỉ tách được 2/8 khung, dừng vì quá lâu");
+  });
+
+  it("lệnh chưa cài: capture báo missing", async () => {
+    expect((await capture("zg-khong-co-lenh-nay", [], 5000)).status).toBe("missing");
+  });
+
+  const hasFfmpeg = (() => {
+    try {
+      execFileSync("ffmpeg", ["-version"], { stdio: "ignore" });
+      execFileSync("ffprobe", ["-version"], { stdio: "ignore" });
+      return true;
+    } catch {
+      return false;
+    }
+  })();
+  describe.skipIf(!hasFfmpeg)("ffmpeg thật", () => {
+    const make = (name: string, args: string[]) => {
+      const path = join(root, name);
+      execFileSync("ffmpeg", ["-v", "error", "-f", "lavfi", "-i", "testsrc=duration=4:size=1920x1080:rate=10", ...args, path]);
+      return path;
+    };
+    const isJpeg = async (path: string) => (await readFile(path)).subarray(0, 3).toString("hex") === "ffd8ff";
+
+    it("mp4 và gif ra đủ khung jpg", async () => {
+      const video = await extractFrames(make("v.mp4", ["-c:v", "mpeg4"]), "mov", undefined, capture);
+      expect(video.frames.map((f) => f.at)).toEqual([0.25, 0.75, 1.25, 1.75, 2.25, 2.75, 3.25, 3.75]);
+      expect(video).not.toHaveProperty("note");
+      for (const frame of video.frames) expect(await isJpeg(frame.path)).toBe(true);
+      const gif = await extractFrames(make("g.gif", ["-vf", "scale=160:-1"]), "gif", undefined, capture);
+      expect(gif.frames).toHaveLength(8);
+    }, 60_000);
+
+    it("danh sách phát giả đuôi mp4 thì không mở", async () => {
+      const path = join(root, "x.mp4");
+      await writeFile(path, "#EXTM3U\n#EXTINF:1,\nfile:///etc/hosts\n");
+      expect(await extractFrames(path, "mov", 5, capture)).toMatchObject({ frames: [], note: expect.stringContaining("file hỏng") });
+    }, 30_000);
   });
 });
