@@ -43,8 +43,10 @@ const environmentSchema = z.object({
   SEND_MAX_PER_DAY: z.coerce.number().int().min(1).max(MAX_SEND_PER_DAY).default(DEFAULT_SEND_PER_DAY),
   /** Trần tin gửi đi trong 10 phút, cho đợt gửi nhiều nơi. Gửi dồn thì dễ bị Zalo khoá hơn; không cho quá 30. */
   SEND_MAX_PER_10_MIN: z.coerce.number().int().min(1).max(MAX_SEND_PER_10_MIN).default(DEFAULT_SEND_PER_10_MIN),
-  /** Id các nhóm quen được gửi dù 30 ngày qua không ai khác nhắn, cách nhau dấu phẩy. Chỉ nhóm, không có cách mở cho mọi cuộc chat. */
+  /** Id các nhóm quen được gửi dù 30 ngày qua không ai khác nhắn, cách nhau dấu phẩy. Chỉ nhóm. Mở cho mọi cuộc chat: RECENT_INCOMING_CHECK. */
   SEND_QUIET_GROUPS: z.string().regex(/^\s*(\d+\s*(,\s*\d+\s*)*)?$/, "must be group ids separated by commas").optional(),
+  /** off: bỏ chốt "có người khác nhắn trong 30 ngày" cho mọi cuộc chat, cả gửi tin và thao tác. Dễ bị Zalo coi là spam hơn. */
+  RECENT_INCOMING_CHECK: z.enum(["on", "off"]).default("on"),
   KUMA_PUSH_URL: z.url().optional(),
   ZALO_CREDENTIALS_FILE: z.string().min(1).optional(),
   TELEGRAM_BOT_TOKEN: z.string().min(1).optional(),
@@ -109,6 +111,12 @@ export function readSendMaxPerDay(environment: NodeJS.ProcessEnv = process.env):
 export function readSendMaxPer10Min(environment: NodeJS.ProcessEnv = process.env): number {
   const parsed = environmentSchema.shape.SEND_MAX_PER_10_MIN.safeParse(environment.SEND_MAX_PER_10_MIN);
   return parsed.success ? parsed.data : DEFAULT_SEND_PER_10_MIN;
+}
+
+/** Có đòi cuộc chat phải có người khác nhắn trong 30 ngày không. Đọc lúc chạy; giá trị sai thì vẫn đòi. */
+export function isRecentIncomingRequired(environment: NodeJS.ProcessEnv = process.env): boolean {
+  const parsed = environmentSchema.shape.RECENT_INCOMING_CHECK.safeParse(environment.RECENT_INCOMING_CHECK);
+  return !parsed.success || parsed.data === "on";
 }
 
 /** Nhóm có nằm trong SEND_QUIET_GROUPS không. Đọc lúc gửi; danh sách sai định dạng thì coi như trống. */

@@ -2,7 +2,7 @@ import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
 
 import { confirmSettings } from "./confirm/settings.js";
-import { isQuietGroupAllowed, loadConfig, readSendMaxPer10Min, readSendMaxPerDay } from "./config.js";
+import { isQuietGroupAllowed, isRecentIncomingRequired, loadConfig, readSendMaxPer10Min, readSendMaxPerDay } from "./config.js";
 
 const validEnvironment = {
   DATABASE_URL: "postgresql://gateway:password@localhost:5432/zalo_gateway",
@@ -84,6 +84,16 @@ describe("loadConfig", () => {
     for (const value of ["31", "0", "-1", "1.5", "nhiều", ""]) {
       expect(() => loadConfig({ ...validEnvironment, SEND_MAX_PER_10_MIN: value })).toThrow("SEND_MAX_PER_10_MIN");
       expect(readSendMaxPer10Min({ SEND_MAX_PER_10_MIN: value })).toBe(10);
+    }
+  });
+
+  it("asks for a recent message from someone else unless RECENT_INCOMING_CHECK is exactly off", () => {
+    expect(loadConfig(validEnvironment).RECENT_INCOMING_CHECK).toBe("on");
+    expect(isRecentIncomingRequired({})).toBe(true);
+    expect(isRecentIncomingRequired({ RECENT_INCOMING_CHECK: "off" })).toBe(false);
+    for (const value of ["", "OFF", "false", "0"]) {
+      expect(() => loadConfig({ ...validEnvironment, RECENT_INCOMING_CHECK: value })).toThrow("RECENT_INCOMING_CHECK");
+      expect(isRecentIncomingRequired({ RECENT_INCOMING_CHECK: value })).toBe(true);
     }
   });
 

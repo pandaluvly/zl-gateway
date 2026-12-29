@@ -153,7 +153,7 @@ curl -sS -H "Authorization: Bearer $ZG_KEY" -H "Content-Type: video/mp4" \
 - Bỏ một file khỏi nháp: `DELETE /v1/outbox/<id>/files/<file_id>`. Thêm hay bỏ file chỉ làm được khi nháp còn `draft`.
 - `GET /v1/outbox/<id>` trả nháp kèm danh sách `files` (tên, loại, cỡ), không kèm nội dung file.
 
-Gửi thật vẫn chỉ có một cửa: `POST /v1/outbox/<id>/send` với `{"confirm": true}`, và **luôn do người bấm**. Hermes hay app khác chỉ tạo nháp và thêm file, không bao giờ tự gọi `send`. Mọi chốt cũ vẫn giữ: gateway phải đặt `SEND_MODE=approve`, cuộc chat phải có tin của khách trong 30 ngày (trừ nhóm chủ tài khoản ghi trong `SEND_QUIET_GROUPS`), tối đa 10 tin mỗi 10 phút và 50 tin mỗi ngày (mặc định; đổi bằng `SEND_MAX_PER_10_MIN`, `SEND_MAX_PER_DAY`). Một nháp có nhiều file vẫn chỉ tính là một lần gửi. Nháp không có chữ cũng không có file thì 400 `empty_message`.
+Gửi thật vẫn chỉ có một cửa: `POST /v1/outbox/<id>/send` với `{"confirm": true}`, và **luôn do người bấm**. Hermes hay app khác chỉ tạo nháp và thêm file, không bao giờ tự gọi `send`. Mọi chốt cũ vẫn giữ: gateway phải đặt `SEND_MODE=approve`, cuộc chat phải có tin của khách trong 30 ngày (trừ nhóm chủ tài khoản ghi trong `SEND_QUIET_GROUPS`, hoặc khi chủ tài khoản đặt `RECENT_INCOMING_CHECK=off`), tối đa 10 tin mỗi 10 phút và 50 tin mỗi ngày (mặc định; đổi bằng `SEND_MAX_PER_10_MIN`, `SEND_MAX_PER_DAY`). Một nháp có nhiều file vẫn chỉ tính là một lần gửi. Nháp không có chữ cũng không có file thì 400 `empty_message`.
 
 Trên Zalo, khách sẽ thấy:
 - nháp có đúng một ảnh (jpg, png, webp): chữ nằm làm chú thích dưới ảnh, tất cả là một tin;
@@ -260,7 +260,7 @@ Mỗi thao tác trả về có trường `target`: chữ của tin, câu hỏi b
 Luật chạy:
 - Gateway phải đặt `SEND_MODE=approve`. Mỗi thao tác chạy đúng một lần, không tự thử lại.
 - Tối đa 30 thao tác mỗi 10 phút và 200 mỗi ngày, tính riêng với trần gửi tin.
-- Thao tác mà người khác thấy (bình chọn, tạo hay sửa nhắc hẹn, ghi chú, cảm xúc) chỉ chạy khi cuộc chat có người khác nhắn trong 30 ngày, giống gửi tin. Không có thì báo 409 `no_recent_incoming`. Khoá bình chọn, xoá nhắc hẹn và thu hồi không cần điều kiện này.
+- Thao tác mà người khác thấy (bình chọn, tạo hay sửa nhắc hẹn, ghi chú, cảm xúc) chỉ chạy khi cuộc chat có người khác nhắn trong 30 ngày, giống gửi tin (trừ khi `RECENT_INCOMING_CHECK=off`). Không có thì báo 409 `no_recent_incoming`. Khoá bình chọn, xoá nhắc hẹn và thu hồi không cần điều kiện này.
 - Mỗi key giữ tối đa 100 nháp thao tác, quá thì báo 429 `too_many_drafts`.
 - Sửa, xoá nhắc hẹn, sửa ghi chú, bỏ phiếu và thêm lựa chọn: gateway hỏi Zalo lúc tạo và hỏi lại lúc chạy, nên mỗi lần có thể mất vài giây. Mã phải nằm trong 50 mục đầu của chính cuộc chat. Mục đã đổi trên Zalo thì phải tạo nháp mới.
 - Lúc chạy, gateway đọc lại thứ thao tác trỏ tới. Tin đã bị thu hồi chẳng hạn thì báo 409 `target_gone` và giữ nguyên nháp.
@@ -508,4 +508,4 @@ curl -s -H "Authorization: Bearer $ZG_KEY" -H 'content-type: application/json' -
 | `bank_account.delete` | `bank_account_id` |
 
 - Tin xác nhận gửi chủ tài khoản ghi đủ ngân hàng, số tài khoản và tên.
-- `bank_card.send` cần có người khác nhắn trong 30 ngày, và không thu hồi được qua gateway. Zalo không trả mã tin, nên gateway chờ tối đa 20 giây để thấy thẻ quay về; không thấy thì báo `bank_unverified`. Mở Zalo xem trước khi gửi lại.
+- `bank_card.send` cần có người khác nhắn trong 30 ngày (trừ khi `RECENT_INCOMING_CHECK=off`), và không thu hồi được qua gateway. Zalo không trả mã tin, nên gateway chờ tối đa 20 giây để thấy thẻ quay về; không thấy thì báo `bank_unverified`. Mở Zalo xem trước khi gửi lại.

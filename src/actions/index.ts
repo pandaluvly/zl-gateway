@@ -1,7 +1,7 @@
 // Hàng chờ thao tác thường (spec 2026-12-22 Phần B, B3). Chỉ src/api/actions.ts được nạp module này (test/read-only-source.test.ts).
 // Mỗi thao tác chạy đúng một lần, sau một lần gọi `run` riêng (confirm: true); không tự thử lại.
 import type { Pool, PoolClient } from "pg";
-import { readSendMode } from "../config.js";
+import { isRecentIncomingRequired, readSendMode } from "../config.js";
 import { errorCode, isNetworkError } from "../errors.js";
 import { logger } from "../logger.js";
 import { resolvePoll } from "../api/messageFile.js";
@@ -331,7 +331,7 @@ export class ActionService {
       const target = row.thread_id && row.thread_type ? { id: row.thread_id, type: row.thread_type } : null;
       const calls = await this.calls(db, row.action, row.params, target, looked);
       const client = this.client();
-      if (isOutward(row.action) && !(target && await hasRecentIncoming(db, target.id, row.owner_uid, client?.getOwnId() ?? null))) {
+      if (isOutward(row.action) && isRecentIncomingRequired(this.environment) && !(target && await hasRecentIncoming(db, target.id, row.owner_uid, client?.getOwnId() ?? null))) {
         throw new ActionNoRecentIncomingError();
       }
 

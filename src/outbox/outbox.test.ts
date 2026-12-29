@@ -171,6 +171,21 @@ describe.skipIf(!testDatabaseUrl)("outbox records", () => {
     await expect(new OutboxService(database.pool, () => client, { ...listed, SEND_MAX_PER_DAY: "1" }).send(over.id, "bot")).rejects.toMatchObject({ window: "24h" });
   });
 
+  it("sends to any silent chat with RECENT_INCOMING_CHECK=off, but keeps every other check", async () => {
+    await database.pool.query("INSERT INTO threads (id,account_id,type,name) SELECT v.id, t.account_id, v.type, v.id FROM threads t, (VALUES ('9101','group'),('9103','user')) v(id,type) WHERE t.id='g1'");
+    const off = { SEND_MODE: "approve", RECENT_INCOMING_CHECK: "off" };
+    const open = new OutboxService(database.pool, () => client, off);
+    for (const thread of ["9101", "9103"]) {
+      const draft = await open.createDraft(thread, "Chào", "llm", "bot");
+      await expect(service.send(draft.id, "bot")).rejects.toBeInstanceOf(OutboxNoRecentIncomingError);
+      await expect(new OutboxService(database.pool, () => client, { ...off, SEND_MODE: "off" }).send(draft.id, "bot")).rejects.toBeInstanceOf(OutboxDisabledError);
+      await open.send(draft.id, "bot");
+    }
+    expect(client.sent.map(({ threadId }) => threadId)).toEqual(["9101", "9103"]);
+    const over = await open.createDraft("9101", "Tin nữa", "llm", "bot");
+    await expect(new OutboxService(database.pool, () => client, { ...off, SEND_MAX_PER_DAY: "2" }).send(over.id, "bot")).rejects.toMatchObject({ window: "24h" });
+  });
+
   it("answers unavailable without changing the draft when the listener is not connected", async () => {
     ready = false;
     const draft = await service.createDraft("g1", "Chờ", "llm", "bot");
