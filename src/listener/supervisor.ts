@@ -213,6 +213,15 @@ export class ListenerSupervisor {
   }
 
   private async save(item: BufferedEvent): Promise<void> {
+    if (this.missed.unmarked) {
+      try {
+        await this.missed.writeMark();
+      } catch (error) {
+        // Database hỏng: tin vào đệm, chờ ghi được mốc. Lỗi khác thì vẫn lưu, không vì cái mốc mà bỏ tin.
+        if (isConnectionError(error)) throw error;
+        logger.warn("could not record where missed messages start", { code: errorCode(error) ?? null });
+      }
+    }
     if (item.event === "message") await this.store.saveMessage(item.data);
     else if (item.event === "undo") await this.store.saveUndo(item.data);
     else if (item.event === "reaction") await this.store.saveReaction(item.data);

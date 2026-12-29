@@ -38,13 +38,16 @@ export class MissedMessages {
   /** Lúc rớt kết nối, chưa kịp ghi vào database. */
   private lostAt: number | null = null;
   /** Lần ghi mốc gần nhất hỏng: phải ghi lại trước khi lấy bù. */
-  private unmarked = false;
+  unmarked = false;
   /** Tăng mỗi lần dừng: lượt lấy bù của kết nối cũ tự bỏ. */
   private generation = 0;
   private running = false;
   private retries = 0;
   /** Loại chat đã đọc xong trong kết nối này: lượt thử lại không hỏi lại. */
   private readonly finished = new Set<ZaloThreadKind>();
+  /** Số lần Zalo trả rỗng trong kết nối này, từng loại chat. Lần không trả lời không tính. */
+  private readonly empties = new Map<ZaloThreadKind, number>();
+  private marking?: Promise<void>;
   private retryTimer?: NodeJS.Timeout;
   private waiting?: { kind: ZaloThreadKind; settle: (messages: unknown) => void };
   private wake?: () => void;
@@ -64,17 +67,26 @@ export class MissedMessages {
     this.stop();
     this.retries = 0;
     this.finished.clear();
+    this.empties.clear();
     try {
       await this.writeMark();
     } catch (error) {
       this.unmarked = true;
-      // Ghi lại sau thì tin mới đã đẩy "tin cuối" đi: ít nhất giữ được lúc này.
+      // Dùng khi database chưa có tin nào khác để làm mốc sớm hơn.
       this.lostAt ??= this.now();
       logger.warn("could not record where missed messages start", { code: errorCode(error) ?? null });
     }
   }
 
-  private async writeMark(): Promise<void> {
+  /**
+   * Gọi trước khi lưu tin nếu còn `unmarked`: phải có mốc trước, kẻo tin sắp lưu thành "tin cuối" và che mất khoảng lỡ.
+   * Ném khi database hỏng: người gọi giữ tin lại.
+   */
+  writeMark(): Promise<void> {
+    return this.marking ??= this.storeMark().finally(() => { this.marking = undefined; });
+  }
+
+  private async storeMark(): Promise<void> {
     this.since = (await this.store.markMissed(this.lostAt === null ? null : new Date(this.lostAt)))?.getTime() ?? null;
     this.lostAt = null;
     this.unmarked = false;
@@ -178,7 +190,9 @@ export class MissedMessages {
       if (rest.length === 0) {
         if (page > 1) return caughtUp();
         // Có tin đã biết sau mốc mà Zalo trả rỗng: hỏi lại vài lần, vẫn rỗng thì thôi, không giữ mốc mãi.
-        return finish("empty", anchor.nextAt === null || this.retries >= RETRY_MS.length);
+        const empties = (this.empties.get(kind) ?? 0) + 1;
+        this.empties.set(kind, empties);
+        return finish("empty", anchor.nextAt === null || empties > RETRY_MS.length);
       }
       const fresh = rest.filter((message) => idOf(message) !== "" && idOf(message) !== anchor.msgId && Number.isFinite(timeOf(message)) && !found.has(idOf(message)));
       // Trang có tin mà không tin nào mới: Zalo lặp trang cũ, chưa chắc đã hết.

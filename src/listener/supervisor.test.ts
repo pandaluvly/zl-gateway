@@ -284,7 +284,7 @@ describe("ListenerSupervisor", () => {
     vi.useFakeTimers();
     const client = new FakeZaloClient();
     const error = Object.assign(new Error("connection reset"), { code: "ECONNRESET" });
-    const store = { saveMessage: vi.fn().mockRejectedValueOnce(error).mockResolvedValue(undefined), saveUndo: vi.fn(), saveGroupEvent: vi.fn(), flush: vi.fn() };
+    const store = { markMissed: vi.fn(async () => null), saveMessage: vi.fn().mockRejectedValueOnce(error).mockResolvedValue(undefined), saveUndo: vi.fn(), saveGroupEvent: vi.fn(), flush: vi.fn() };
     const supervisor = new ListenerSupervisor(client, store as never, { query: vi.fn(async () => ({ rows: [] })) } as never, 1, { alert: vi.fn(async () => undefined) });
     await supervisor.start(true);
 
