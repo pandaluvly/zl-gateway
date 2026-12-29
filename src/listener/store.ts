@@ -4,6 +4,7 @@ import { applyMembershipRules } from "../admin.js";
 import { errorCode, isNetworkError } from "../errors.js";
 import { logger } from "../logger.js";
 import type { Notifier } from "../notify/index.js";
+import type { ZaloThreadKind } from "../zalo/client.js";
 import type { ZaloRateLimit } from "../zalo/rateLimit.js";
 import { GroupEventType, type GroupEvent, type Message, type Reaction, type Undo } from "../zalo/zcaTypes.js";
 import { writeGroupInfo } from "./groupWrite.js";
@@ -64,6 +65,25 @@ export class MessageStore {
   }
   async clearMissed(): Promise<void> {
     await this.pool.query("UPDATE accounts SET missed_since=NULL WHERE id=$1", [this.accountId]);
+  }
+  /**
+   * Tin để hỏi Zalo "sau tin này có gì": tin cuối của loại chat này tính tới `cutoff`. Nếu sau nó chưa có tin nào đã lưu
+   * (tới `since`) thì lùi thêm một tin, để câu trả lời luôn phải có ít nhất một tin đã biết. `nextAt`: giờ của tin đã biết đó.
+   */
+  async lastKnown(kind: ZaloThreadKind, since: Date, cutoff: Date): Promise<{ msgId: string; at: Date; nextAt: Date | null } | null> {
+    const from = "FROM messages m JOIN threads t ON t.id=m.thread_id WHERE t.account_id=$1 AND t.type=$2";
+    const [last, previous] = (await this.pool.query<{ msg_id: string; ts: Date }>(
+      `SELECT m.msg_id, m.ts ${from} AND m.ts <= $3 ORDER BY m.ts DESC, m.id DESC LIMIT 2`, [this.accountId, kind, cutoff])).rows;
+    if (last === undefined) {
+      // Mọi tin loại này đều nằm giữa cutoff và since: hỏi từ tin sớm nhất.
+      const first = (await this.pool.query<{ msg_id: string; ts: Date }>(
+        `SELECT m.msg_id, m.ts ${from} AND m.ts <= $3 ORDER BY m.ts, m.id LIMIT 1`, [this.accountId, kind, since])).rows[0];
+      return first === undefined ? null : { msgId: first.msg_id, at: first.ts, nextAt: null };
+    }
+    const next = (await this.pool.query<{ ts: Date | null }>(
+      `SELECT min(m.ts) AS ts ${from} AND m.ts > $3 AND m.ts <= $4`, [this.accountId, kind, last.ts, since])).rows[0]?.ts ?? null;
+    if (next !== null || previous === undefined) return { msgId: last.msg_id, at: last.ts, nextAt: next };
+    return { msgId: previous.msg_id, at: previous.ts, nextAt: last.ts };
   }
   /** Các msg_id chưa có trong database. */
   async unknownMessages(ids: readonly string[]): Promise<Set<string>> {
