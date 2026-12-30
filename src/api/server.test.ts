@@ -230,6 +230,24 @@ describe.skipIf(!testDatabaseUrl)("API v1", () => {
     expect(hidden.body).toBe((await get("/v1/people/nobody")).body);
   });
 
+  it("shows and finds the name the owner saved only for a key that sees everything", async () => {
+    await query("UPDATE people SET zalo_name = display_name, contact_name = 'Chú Ba chủ nhà' WHERE uid = 'lurker'");
+    try {
+      const found = async (q: string, key?: string) => (await get(`/v1/people?q=${encodeURIComponent(q)}`, key)).json<{ data: { uid: string; display_name: string; zalo_name: string }[] }>().data.map((person) => [person.uid, person.display_name, person.zalo_name]);
+      const member = async (key?: string) => (await get("/v1/threads/g-bep", key)).json<{ members: { uid: string; name: string }[] }>().members.map(({ name }) => name);
+      const all = [["lurker", "Chú Ba chủ nhà", "Tên lurker"]];
+      expect(await found("chu ba", keys.all)).toEqual(all);
+      expect(await found("ten lurker", keys.all)).toEqual(all);
+      expect(await member(keys.all)).toEqual(["Chú Ba chủ nhà"]);
+      expect(await found("chu ba")).toEqual([]);
+      expect(await found("ten lurker")).toEqual([["lurker", "Tên lurker", "Tên lurker"]]);
+      expect(await member()).toEqual(["Tên lurker"]);
+      expect((await get("/v1/people/lurker")).body).not.toContain("chủ nhà");
+    } finally {
+      await query("UPDATE people SET zalo_name = null, contact_name = null WHERE uid = 'lurker'");
+    }
+  });
+
   it("never writes a query string to access_log, however the path is spelled", async () => {
     await get("/v1/search?q=tuyetmat");
     await get("/v1/search%3Fq=tuyetmat");

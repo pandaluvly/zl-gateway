@@ -2090,8 +2090,10 @@ components:
       required: [uid, display_name, zalo_name, aliases]
       properties:
         uid: { type: string }
-        display_name: { type: [string, "null"] }
-        zalo_name: { type: [string, "null"] }
+        display_name:
+          type: [string, "null"]
+          description: Tên để hiện. Key phạm vi tất cả thấy tên chủ tài khoản lưu trong máy hay đặt gợi nhớ nếu có; key khác chỉ thấy tên Zalo.
+        zalo_name: { type: [string, "null"], description: Tên người đó tự đặt trên Zalo. }
         aliases:
           type: array
           items:

@@ -8,6 +8,7 @@ import { createPool } from "./db/pool.js";
 import { holdZaloApiLock } from "./db/zaloApiLock.js";
 import { backoffMs, errorCode } from "./errors.js";
 import { logger } from "./logger.js";
+import { ProfileSync } from "./listener/profiles.js";
 import { MessageStore } from "./listener/store.js";
 import { ListenerSupervisor, type ListenerStatus } from "./listener/supervisor.js";
 import { syncDirectory } from "./listener/syncDirectory.js";
@@ -31,7 +32,7 @@ const sessionStore = new DbSessionProvider(database, encryptionKey);
 // Client sau khi quét QR luôn đọc phiên từ DB, kể cả khi lúc khởi động dùng file.
 const qrLogin = new QrLogin(() => new RealZaloClient(sessionStore), sessionStore, notifier);
 // `status` dùng cho healthz khi chưa có listener (đang khởi động, hoặc need_qr ngay từ đầu).
-const running: { listener?: ListenerSupervisor; client?: RealZaloClient; rateLimit?: ZaloRateLimit; server?: FastifyInstance; status: ListenerStatus } = { status: "reconnecting" };
+const running: { listener?: ListenerSupervisor; client?: RealZaloClient; rateLimit?: ZaloRateLimit; profiles?: ProfileSync; server?: FastifyInstance; status: ListenerStatus } = { status: "reconnecting" };
 let directorySync: Promise<unknown> = Promise.resolve();
 let stopping = false;
 let membershipRunning = false;
@@ -59,6 +60,7 @@ const stop = (): void => {
   // Chốt chặn: một query treo không được giữ tiến trình sống mãi.
   setTimeout(() => process.exit(1), 15_000).unref();
   clearInterval(membershipTimer);
+  running.profiles?.stop();
   void (async () => {
     try {
       await running.listener?.stop();
@@ -123,6 +125,9 @@ async function startListener(client: RealZaloClient): Promise<void> {
   running.listener = listener;
   running.client = client;
   running.rateLimit = rateLimit;
+  running.profiles?.stop();
+  const profiles = new ProfileSync(database, rateLimit, () => listener.status === "connected", () => { void notifier.alert("directory_sync_failed"); });
+  running.profiles = profiles;
   running.status = "reconnecting";
   await listener.start(true);
   if (stopping) return;
@@ -133,7 +138,7 @@ async function startListener(client: RealZaloClient): Promise<void> {
     if (stopping) return;
     logger.error("directory sync failed", { error });
     void notifier.alert("directory_sync_failed");
-  });
+  }).then(() => { if (!stopping) profiles.start(); });
   logger.info("zl-gateway listener started");
 }
 
@@ -165,6 +170,8 @@ async function loginByQr(): Promise<void> {
   running.listener = undefined;
   running.client = undefined;
   running.rateLimit = undefined;
+  running.profiles?.stop();
+  running.profiles = undefined;
   await startListener(result.client);
 }
 

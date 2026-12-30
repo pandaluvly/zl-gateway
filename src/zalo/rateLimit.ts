@@ -89,6 +89,14 @@ export class ZaloRateLimit {
     return result;
   }
 
+  /** Hồ sơ của tối đa 20 người, MỘT lần: bị chặn vì hỏi nhiều thì thử lại ngay chỉ tốn thêm lượt. */
+  async getProfiles(ids: string[]): Promise<Record<string, ProfileInfo>> {
+    const run = () => this.runAttempt(() => this.client.getUserInfo(ids));
+    const result = this.tail.then(run, run);
+    this.tail = result.then(() => undefined, () => undefined);
+    return (await result).changed_profiles ?? {};
+  }
+
   async getUserInfo(ids: string[]): Promise<Record<string, ProfileInfo>> {
     const result: Record<string, ProfileInfo> = {};
     for (let i = 0; i < ids.length; i += 20) {

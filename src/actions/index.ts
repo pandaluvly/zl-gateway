@@ -468,15 +468,15 @@ export class ActionService {
   readonly namesOf: NamesOf = async (uids) => {
     if (uids.length === 0) return new Map();
     const found = await this.database.query<{ id: string; name: string | null }>(
-      `SELECT u.id, coalesce(t.name, p.display_name, p.zalo_name) AS name FROM unnest($1::text[]) AS u(id)
+      `SELECT u.id, coalesce(p.contact_name, t.name, p.display_name, p.zalo_name) AS name FROM unnest($1::text[]) AS u(id)
        LEFT JOIN threads t ON t.id = u.id AND t.type = 'user' LEFT JOIN people p ON p.uid = u.id`, [uids]);
     return new Map(found.rows.map((row) => [row.id, row.name]));
   };
 
-  /** Người gateway đã biết, kèm tên. `chatNames`: dùng cả tên chat riêng, chỉ cho key thấy tất cả. Người lạ không có trong kết quả. */
+  /** Người gateway đã biết, kèm tên. `chatNames`: dùng cả tên chat riêng và tên chủ tài khoản lưu, chỉ cho key thấy tất cả. Người lạ không có trong kết quả. */
   readonly peopleOf = (chatNames: boolean): PeopleOf => async (uids) => {
     const found = await this.database.query<{ id: string; name: string | null }>(
-      `SELECT p.uid AS id, coalesce(CASE WHEN $2::boolean THEN t.name END, p.display_name, p.zalo_name) AS name FROM people p LEFT JOIN threads t ON t.id = p.uid AND t.type = 'user' WHERE p.uid = ANY($1::text[])`, [uids, chatNames]);
+      `SELECT p.uid AS id, coalesce(CASE WHEN $2::boolean THEN coalesce(p.contact_name, t.name) END, p.display_name, p.zalo_name) AS name FROM people p LEFT JOIN threads t ON t.id = p.uid AND t.type = 'user' WHERE p.uid = ANY($1::text[])`, [uids, chatNames]);
     return new Map(found.rows.map((row) => [row.id, row.name]));
   };
 
