@@ -13,7 +13,7 @@ const SMALL_BATCH = 5;
 const PROBES = 2;
 /** Chừng này người liền nhau hỏi riêng mà vẫn bị từ chối thì dừng lượt. */
 const MAX_REFUSED_IN_A_ROW = 3;
-/** Giữ thấp để chừa phần cho việc khác. Lượt bị từ chối cũng tính. */
+/** Giữ thấp để chừa phần cho việc khác. Lượt bị từ chối cũng tính, nhưng chỉ trong một lượt chạy. */
 const BATCHES_PER_HOUR = 40;
 const PASS_EVERY_MS = 3_600_000;
 const REFRESH_DAYS = 7;
@@ -68,8 +68,8 @@ export class ProfileSync {
   private readonly sizes = new Map<string, number>();
   private readonly refused = new Set<string>();
   private stuck = 0;
-  /** Số người trong lô hỏi gần nhất: chỉ một người hỏng thì không phải danh bạ kẹt. */
-  private lastLot = 0;
+  /** Lượt gần nhất có ai mới bị từ chối: chỉ còn những người đã biết là bị từ chối thì không phải danh bạ kẹt. */
+  private newlyRefused = false;
 
   constructor(private readonly pool: Pool, private readonly queue: Pick<ZaloRateLimit, "getProfiles">,
     private readonly ready: () => boolean = () => true, private readonly onStuck: () => void = () => undefined) {}
@@ -79,7 +79,7 @@ export class ProfileSync {
     if (this.stopped) return;
     // Mất kết nối hay chờ quét QR thì không hỏi Zalo.
     if (!this.ready()) return this.again(NOT_READY_RETRY_MS);
-    void this.pass().then(({ asked, failed }) => failed && asked === 0 && this.lastLot > 1, (error: unknown) => {
+    void this.pass().then(({ asked, failed }) => failed && asked === 0 && this.newlyRefused, (error: unknown) => {
       logger.warn("profile sync could not use the database", { code: errorCode(error) ?? null });
       return true;
     }).then((nothing) => {
@@ -103,6 +103,7 @@ export class ProfileSync {
   /** Một lượt. Zalo từ chối một lô thì hỏi thử vài người trong lô: có người trả lời thì chỉ lô đó hỏng, đi tiếp; không ai trả lời thì dừng, chờ lượt sau. */
   async pass(): Promise<{ asked: number; failed: boolean }> {
     const { lots, budget } = await due(this.pool, this.sizes, this.refused);
+    this.newlyRefused = false;
     let asked = 0, named = 0, calls = 0, refusals = 0, inARow = 0, failed = false;
     let why: { name: string | null; code: string | null } = { name: null, code: null };
 
@@ -142,9 +143,10 @@ export class ProfileSync {
 
     for (const batch of lots) {
       if (this.stopped || calls >= budget) break;
-      this.lastLot = batch.length;
-      if (await ask(batch, batch.length === BATCH)) { inARow = 0; continue; }
+      // Một người không có hồ sơ là chuyện thường; cả lô không có ai thì đừng coi là đã hỏi.
+      if (await ask(batch, batch.length > 1)) { inARow = 0; continue; }
       if (this.stopped) break;
+      if (batch.some((uid) => !this.refused.has(uid))) this.newlyRefused = true;
       if (batch.length === 1) {
         this.refused.add(batch[0]!);
         inARow += 1;
@@ -152,14 +154,15 @@ export class ProfileSync {
         failed = true;
         break;
       }
-      let answered: string | undefined;
+      let answered: string | undefined, probed = false;
       for (const uid of batch.slice(0, PROBES)) {
         if (this.stopped || calls >= budget) break;
+        probed = true;
         if (await ask([uid], true)) { answered = uid; break; }
         this.refused.add(uid);
       }
       if (this.stopped) break;
-      if (answered === undefined) { failed = true; break; }
+      if (answered === undefined) { failed = probed; break; }
       inARow = 0;
       const smaller = batch.length > SMALL_BATCH ? SMALL_BATCH : 1;
       for (const uid of batch) if (uid !== answered) this.sizes.set(uid, smaller);

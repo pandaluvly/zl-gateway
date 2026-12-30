@@ -107,7 +107,7 @@ describe.skipIf(!testDatabaseUrl)("profile sync", () => {
     expect(fake.getProfiles.mock.calls.map(([ids]) => ids.length)).toEqual([1, 1, 1]);
   });
 
-  it("counts refused calls in the hourly budget", async () => {
+  it("counts refused calls in the 40 calls of a pass", async () => {
     await members("k", 900);
     const fake = api(async (ids) => { if (ids.length > 1) throw new Error("no"); return answer(ids); });
     await expect(sync(fake).pass()).resolves.toEqual({ asked: 20, failed: false });
@@ -120,6 +120,34 @@ describe.skipIf(!testDatabaseUrl)("profile sync", () => {
     expect(await synced()).toEqual({ n: 0 });
     await expect(sync(api(async (ids) => ({ ...await answer(ids), f1_0: { displayName: "x\u0000", zaloName: "x\u0000" } }))).pass()).resolves.toEqual({ asked: 20, failed: false });
     expect((await query("SELECT uid FROM people WHERE display_name IS NULL")).rows).toEqual([{ uid: "f1" }]);
+  });
+
+  it("does not take an empty answer for a small batch as asked", async () => {
+    await members("s", 7);
+    await expect(sync(api(async () => ({}))).pass()).resolves.toEqual({ asked: 0, failed: true });
+    expect(await synced()).toEqual({ n: 0 });
+  });
+
+  it("does not write or ask on when stopped while trying single people", async () => {
+    await members("t", 40);
+    const fake = api(async () => { throw new Error("no"); });
+    const running = sync(fake);
+    fake.getProfiles.mockImplementationOnce(async () => { throw new Error("no"); }).mockImplementationOnce(async (ids) => { running.stop(); return answer(ids); });
+    await running.pass();
+    expect(fake.getProfiles).toHaveBeenCalledTimes(2);
+    expect(await synced()).toEqual({ n: 0 });
+  });
+
+  it("sees a full block behind single people as stuck, but not people already known to be refused", async () => {
+    await members("v", 3);
+    const fake = api(async () => { throw new Error("no"); });
+    const running = sync(fake);
+    const state = running as unknown as { sizes: Map<string, number>; newlyRefused: boolean };
+    for (const uid of ["v1", "v2", "v3"]) state.sizes.set(uid, 1);
+    await expect(running.pass()).resolves.toEqual({ asked: 0, failed: true });
+    expect(state.newlyRefused).toBe(true);
+    await expect(running.pass()).resolves.toEqual({ asked: 0, failed: true });
+    expect(state.newlyRefused).toBe(false);
   });
 
   it("waits while Zalo is not connected, and tells the owner once after three passes with nothing", async () => {
