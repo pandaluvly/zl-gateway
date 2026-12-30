@@ -7,7 +7,13 @@ import type { ZaloRateLimit } from "../zalo/rateLimit.js";
 import type { ProfileInfo } from "../zalo/zcaTypes.js";
 
 const BATCH = 20;
-/** Zalo chặn sau khoảng 70 lượt hỏi liền nhau (đo 29/12/2026). Giữ dưới mức đó, chừa phần cho việc khác. */
+/** Lô bị từ chối thì lần sau hỏi những người đó theo lô nhỏ hơn, rồi từng người. */
+const SMALL_BATCH = 5;
+/** Lô bị từ chối thì hỏi thử chừng này người trong lô, từng người một, để biết Zalo chặn hẳn hay chỉ chê lô đó. */
+const PROBES = 2;
+/** Chừng này người liền nhau hỏi riêng mà vẫn bị từ chối thì dừng lượt. */
+const MAX_REFUSED_IN_A_ROW = 3;
+/** Giữ thấp để chừa phần cho việc khác. Lượt bị từ chối cũng tính. */
 const BATCHES_PER_HOUR = 40;
 const PASS_EVERY_MS = 3_600_000;
 const REFRESH_DAYS = 7;
@@ -30,11 +36,12 @@ export async function writeProfile(pool: Pick<Pool, "query">, uid: string, profi
   );
 }
 
-/** Người cần hỏi, trong số lượt còn lại của giờ này. Chưa hỏi lần nào trước; rồi người có chat riêng, người chưa có tên, người ở nhóm còn hoạt động. `troubled` (lô từng lỗi) hỏi sau cùng, từng người một, thứ tự ngẫu nhiên. */
-async function due(pool: Pick<Pool, "query">, troubled: ReadonlySet<string>): Promise<string[][]> {
+/** Người cần hỏi, trong số lượt còn lại của giờ này. Chưa hỏi lần nào trước; rồi người có chat riêng, người chưa có tên, người ở nhóm còn hoạt động.
+ *  `sizes`: cỡ lô của người từng nằm trong lô bị từ chối. `refused`: hỏi riêng vẫn bị từ chối, xếp sau cùng, từng người một, thứ tự ngẫu nhiên. */
+async function due(pool: Pick<Pool, "query">, sizes: ReadonlyMap<string, number>, refused: ReadonlySet<string>): Promise<{ lots: string[][]; budget: number }> {
   const asked = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM people WHERE profile_synced_at > now() - interval '1 hour'");
-  const batches = BATCHES_PER_HOUR - Math.ceil((asked.rows[0]?.count ?? 0) / BATCH);
-  if (batches <= 0) return [];
+  const budget = BATCHES_PER_HOUR - Math.ceil((asked.rows[0]?.count ?? 0) / BATCH);
+  if (budget <= 0) return { lots: [], budget: 0 };
   const found = await pool.query<{ uid: string }>(
     `SELECT p.uid FROM people p
        LEFT JOIN threads d ON d.id = p.uid AND d.type = 'user'
@@ -42,20 +49,24 @@ async function due(pool: Pick<Pool, "query">, troubled: ReadonlySet<string>): Pr
                   FROM members m JOIN threads t ON t.id = m.thread_id WHERE m.left_at IS NULL GROUP BY m.uid) g ON g.uid = p.uid
      WHERE (p.profile_synced_at IS NULL OR p.profile_synced_at < now() - make_interval(days => $1)) AND (d.id IS NOT NULL OR g.uid IS NOT NULL)
      ORDER BY p.uid = ANY($3::text[]), CASE WHEN p.uid = ANY($3::text[]) THEN random() END, p.profile_synced_at IS NOT NULL, d.id IS NULL, p.display_name IS NOT NULL, coalesce(g.active, false) DESC, random() LIMIT $2`,
-    [REFRESH_DAYS, batches * BATCH, [...troubled]],
+    [REFRESH_DAYS, budget * BATCH, [...refused]],
   );
-  const uids = found.rows.map(({ uid }) => uid), healthy = uids.filter((uid) => !troubled.has(uid));
-  const lots: string[][] = [];
-  for (let i = 0; i < healthy.length; i += BATCH) lots.push(healthy.slice(i, i + BATCH));
-  for (const uid of uids) if (troubled.has(uid)) lots.push([uid]);
-  return lots.slice(0, batches);
+  const lots: string[][] = [], open = new Map<number, string[]>();
+  for (const { uid } of found.rows) {
+    const size = refused.has(uid) ? 1 : sizes.get(uid) ?? BATCH;
+    let lot = open.get(size);
+    if (!lot) { lot = []; open.set(size, lot); lots.push(lot); }
+    lot.push(uid);
+    if (lot.length === size) open.delete(size);
+  }
+  return { lots, budget };
 }
 
 export class ProfileSync {
   private stopped = false;
   private timer: NodeJS.Timeout | undefined;
-  /** Người trong lô từng lỗi: hỏi sau cùng, để một người làm Zalo báo lỗi không chặn cả danh bạ. */
-  private readonly troubled = new Set<string>();
+  private readonly sizes = new Map<string, number>();
+  private readonly refused = new Set<string>();
   private stuck = 0;
   /** Số người trong lô hỏi gần nhất: chỉ một người hỏng thì không phải danh bạ kẹt. */
   private lastLot = 0;
@@ -89,31 +100,30 @@ export class ProfileSync {
     clearTimeout(this.timer);
   }
 
-  /** Một lượt. Zalo báo lỗi thì dừng, giữ phần đã ghi, chờ lượt sau; không thử lại ngay. */
+  /** Một lượt. Zalo từ chối một lô thì hỏi thử vài người trong lô: có người trả lời thì chỉ lô đó hỏng, đi tiếp; không ai trả lời thì dừng, chờ lượt sau. */
   async pass(): Promise<{ asked: number; failed: boolean }> {
-    const lots = await due(this.pool, this.troubled);
-    let asked = 0, named = 0, failed = false;
-    for (const batch of lots) {
-      if (this.stopped) break;
-      this.lastLot = batch.length;
+    const { lots, budget } = await due(this.pool, this.sizes, this.refused);
+    let asked = 0, named = 0, calls = 0, refusals = 0, inARow = 0, failed = false;
+    let why: { name: string | null; code: string | null } = { name: null, code: null };
+
+    /** Hỏi một lần và ghi. `false`: Zalo từ chối, hoặc trả lời rỗng ở chỗ phải có người (chặn ngầm, đổi dạng trả lời). */
+    const ask = async (batch: string[], mustName: boolean): Promise<boolean> => {
+      calls += 1;
       let profiles: Record<string, Partial<Names>>;
       try {
         profiles = await this.queue.getProfiles(batch);
       } catch (error) {
-        failed = true;
-        for (const uid of batch) this.troubled.add(uid);
-        logger.warn("profile sync paused until the next pass", { asked, name: error instanceof Error ? error.name : null, code: errorCode(error) ?? null });
-        break;
+        why = { name: error instanceof Error ? error.name : null, code: String(errorCode(error) ?? "") || null };
+        refusals += 1;
+        return false;
       }
-      if (this.stopped) break;
+      if (this.stopped) return true;
       const wanted = new Set(batch);
       const found = Object.entries(profiles).map(([key, profile]) => [key.replace(/_0$/, ""), profile] as const).filter(([uid]) => wanted.has(uid));
-      if (found.length === 0 && batch.length === BATCH) {
-        // Cả lô đầy không có ai: nhiều khả năng Zalo đổi dạng trả lời hay chặn ngầm, đừng coi là đã hỏi.
-        failed = true;
-        for (const uid of batch) this.troubled.add(uid);
-        logger.warn("profile sync got an empty answer", { asked });
-        break;
+      if (found.length === 0 && mustName) {
+        why = { name: "EmptyAnswer", code: null };
+        refusals += 1;
+        return false;
       }
       for (const [uid, profile] of found) {
         try {
@@ -123,12 +133,39 @@ export class ProfileSync {
           logger.warn("could not save a profile", { code: errorCode(error) ?? null });
         }
       }
-      for (const uid of batch) this.troubled.delete(uid);
       // Người Zalo không trả lời cũng tính là đã hỏi, để không hỏi lại mỗi giờ.
       await this.pool.query("UPDATE people SET profile_synced_at=now() WHERE uid = ANY($1::text[])", [batch]);
+      for (const uid of batch) { this.sizes.delete(uid); this.refused.delete(uid); }
       asked += batch.length;
+      return true;
+    };
+
+    for (const batch of lots) {
+      if (this.stopped || calls >= budget) break;
+      this.lastLot = batch.length;
+      if (await ask(batch, batch.length === BATCH)) { inARow = 0; continue; }
+      if (this.stopped) break;
+      if (batch.length === 1) {
+        this.refused.add(batch[0]!);
+        inARow += 1;
+        if (inARow < MAX_REFUSED_IN_A_ROW) continue;
+        failed = true;
+        break;
+      }
+      let answered: string | undefined;
+      for (const uid of batch.slice(0, PROBES)) {
+        if (this.stopped || calls >= budget) break;
+        if (await ask([uid], true)) { answered = uid; break; }
+        this.refused.add(uid);
+      }
+      if (this.stopped) break;
+      if (answered === undefined) { failed = true; break; }
+      inARow = 0;
+      const smaller = batch.length > SMALL_BATCH ? SMALL_BATCH : 1;
+      for (const uid of batch) if (uid !== answered) this.sizes.set(uid, smaller);
     }
-    if (asked > 0 && !failed) logger.info("profile sync pass finished", { asked, named });
+    if (failed) logger.warn("profile sync paused until the next pass", { asked, named, calls, refusals, ...why });
+    else if (calls > 0) logger.info("profile sync pass finished", { asked, named, calls, refusals, ...(refusals > 0 ? why : {}) });
     return { asked, failed };
   }
 }
