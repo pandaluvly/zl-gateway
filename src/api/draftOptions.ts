@@ -118,7 +118,7 @@ export async function checkDraftOptions(
   if (kind === "card") {
     if (text !== "") throw bad("a contact card draft has no text");
     if (typeof options.user_id !== "string") throw bad("user_id is required");
-    // Chỉ người key thấy được (thành viên hay người gửi tin trong thread thuộc phạm vi, như GET /v1/people):
+    // Chỉ người key thấy được (thành viên hay người gửi tin trong thread thuộc phạm vi; bạn bè chưa có chat hay nhóm chung thì không):
     // không gửi danh thiếp của người lạ, không lộ người ở thread ngoài phạm vi. Không có hay ngoài phạm vi: cùng một lỗi.
     const params: unknown[] = [options.user_id];
     const person = await pool.query(
@@ -127,7 +127,7 @@ export async function checkDraftOptions(
          OR EXISTS (SELECT 1 FROM messages m WHERE m.sender_uid = p.uid AND ${inScope(key.scope, "m.thread_id", params)}))`,
       params,
     );
-    if (person.rows.length === 0) throw bad("user_id must be someone this key can see (GET /v1/people)");
+    if (person.rows.length === 0) throw bad("user_id must be a member or sender in a chat this key can see");
     return { text, options: { user_id: options.user_id } };
   }
 
