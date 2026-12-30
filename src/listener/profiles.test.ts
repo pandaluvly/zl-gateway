@@ -91,8 +91,8 @@ describe.skipIf(!testDatabaseUrl)("profile sync", () => {
     const fake = api(answer);
     const running = sync(fake);
     await writeProfile(database.pool, "u", { displayName: "Anh Phúc", zaloName: "Phuc" });
-    fake.read.mockRejectedValueOnce(new Error("no")).mockResolvedValueOnce([]).mockResolvedValueOnce({ la: 1 });
-    for (let i = 0; i < 3; i += 1) await expect(running.friends()).resolves.toBe(false);
+    fake.read.mockRejectedValueOnce(new Error("no")).mockResolvedValueOnce([]).mockResolvedValueOnce({ la: 1 }).mockResolvedValueOnce([{ userId: "u", ten: "đổi tên trường" }]);
+    for (let i = 0; i < 4; i += 1) await expect(running.friends()).resolves.toBe(false);
     expect(await names("u")).toMatchObject({ contact_name: "Anh Phúc" });
     await expect(running.friends()).resolves.toBe(true);
   });
@@ -196,6 +196,16 @@ describe.skipIf(!testDatabaseUrl)("profile sync", () => {
       running.stop();
       vi.useRealTimers();
     }
+  });
+
+  it("skips a friend whose name cannot be stored, but tries again later when many fail", async () => {
+    const friends = (bad: number) => Array.from({ length: 20 }, (_, n) => ({ userId: `z${n}`, displayName: n < bad ? "x\u0000" : "Tên", zaloName: n < bad ? "x\u0000" : "Tên" }));
+    const fake = api(answer);
+    fake.read.mockResolvedValueOnce(friends(15)).mockResolvedValueOnce(friends(1));
+    const running = sync(fake);
+    await expect(running.friends()).resolves.toBe(false);
+    await expect(running.friends()).resolves.toBe(true);
+    expect((await query("SELECT count(*)::int AS n FROM people WHERE display_name = 'Tên'")).rows).toEqual([{ n: 19 }]);
   });
 
   it("does not ask about anyone, and tells the owner, while the friend list keeps being refused", async () => {

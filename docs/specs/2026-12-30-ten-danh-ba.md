@@ -9,7 +9,7 @@
 
 ## Hành vi
 1. Đồng bộ danh bạ chỉ còn nhóm và thành viên, vẫn 7 ngày một lần.
-2. Bạn bè: lấy cả danh sách trong một lần hỏi, mỗi ngày một lần, có tên Zalo và tên chủ tài khoản lưu. Chưa lấy được thì giờ sau lấy lại, lượt đó không hỏi gì thêm. Người có chat riêng mà không phải bạn bè: hỏi theo lô 20 người, lưu ngay từng lô, mỗi giờ một lượt, tối đa 40 lần hỏi mỗi lượt, lần bị từ chối cũng tính.
+2. Bạn bè: lấy cả danh sách trong một lần hỏi, mỗi ngày một lần và mỗi lần khởi động lại, có tên Zalo và tên chủ tài khoản lưu. Chưa lấy được thì giờ sau lấy lại, lượt đó không hỏi gì thêm. Người có chat riêng mà không phải bạn bè: hỏi theo lô 20 người, lưu ngay từng lô, mỗi giờ một lượt, tối đa 40 lần hỏi mỗi lượt, lần bị từ chối cũng tính.
 3. Thứ tự: chưa hỏi lần nào, rồi người chưa có tên. Mỗi người hỏi lại sau 7 ngày. Thành viên nhóm không phải bạn bè và không có chat riêng thì KHÔNG hỏi: ai nhắn thì tin đã kèm tên Zalo, ai chưa nhắn thì danh sách thành viên không có tên.
 4. `people.contact_name`: tên chủ tài khoản lưu trong máy hay đặt gợi nhớ, trống khi giống tên Zalo. `display_name`, `zalo_name` trong database là tên Zalo.
 5. API: `display_name` của `/v1/people` và `name` của thành viên nhóm ưu tiên tên chủ tài khoản lưu, tìm bằng tên nào cũng ra. Key phạm vi tất cả thấy cả bạn bè chưa có chat hay nhóm chung; key khác thì không.

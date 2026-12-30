@@ -19,6 +19,7 @@ const PASS_EVERY_MS = 3_600_000;
 const FRIENDS_EVERY_MS = 24 * 3_600_000;
 /** Lấy cả danh sách bạn bè trong một lần hỏi (mặc định của zca-js): chia trang thì từ lần thứ ba, thứ tư liền nhau Zalo báo lỗi. */
 const FRIENDS_COUNT = 20_000;
+const MAX_LOST = 10;
 const REFRESH_DAYS = 7;
 const NOT_READY_RETRY_MS = 60_000;
 /** Chừng này lượt liền không được gì thì báo chủ tài khoản, một lần. */
@@ -112,12 +113,12 @@ export class ProfileSync {
       logger.warn("friend list refused", { name: error instanceof Error ? error.name : null, code: errorCode(error) ?? null });
       return false;
     }
-    const friends = Array.isArray(list) ? (list as (Partial<Names> & { userId?: unknown })[]).filter((friend) => text(friend?.userId) !== null) : [];
+    const friends = Array.isArray(list) ? (list as (Partial<Names> & { userId?: unknown })[]).filter((friend) => text(friend?.userId) !== null && (text(friend.zaloName) ?? text(friend.displayName)) !== null) : [];
     if (friends.length === 0) {
-      logger.warn("friend list was empty");
+      logger.warn("friend list had no names");
       return false;
     }
-    let named = 0;
+    let named = 0, lost = 0;
     for (const friend of friends) {
       if (this.stopped) return true;
       try {
@@ -125,6 +126,8 @@ export class ProfileSync {
         named += 1;
       } catch (error) {
         logger.warn("could not save a profile", { code: errorCode(error) ?? null });
+        // Vài tên không ghi được thì bỏ qua; nhiều hơn là database hỏng, giờ sau lấy lại.
+        if ((lost += 1) >= MAX_LOST) return false;
       }
     }
     if (named === 0) return false;
