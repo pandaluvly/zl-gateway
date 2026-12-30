@@ -40,12 +40,12 @@ describe.skipIf(!testDatabaseUrl)("profile sync", () => {
     expect(await names("u")).toMatchObject({ display_name: "Phuc", zalo_name: "Phuc", contact_name: null });
   });
 
-  it("keeps what it got when Zalo refuses, does not retry at once, and goes on from there next time", async () => {
+  it("keeps what it got when Zalo refuses everything, stops after two single tries, and goes on from there next time", async () => {
     await members("a", 60);
     let calls = 0;
-    const refusing = api(async (ids) => { if ((calls += 1) === 3) throw new Error("Vượt quá số request cho phép"); return answer(ids); });
+    const refusing = api(async (ids) => { if ((calls += 1) >= 3) throw new Error("Vượt quá số request cho phép"); return answer(ids); });
     await expect(sync(refusing).pass()).resolves.toEqual({ asked: 40, failed: true });
-    expect(refusing.getProfiles).toHaveBeenCalledTimes(3);
+    expect(refusing.getProfiles.mock.calls.map(([ids]) => ids.length)).toEqual([20, 20, 20, 1, 1]);
     expect(await synced()).toEqual({ n: 40 });
     const next = api(answer);
     await expect(sync(next).pass()).resolves.toEqual({ asked: 20, failed: false });
@@ -89,18 +89,29 @@ describe.skipIf(!testDatabaseUrl)("profile sync", () => {
     await expect(sync(fake).pass()).resolves.toEqual({ asked: 1, failed: false });
   });
 
-  it("puts a batch that fails behind everyone else, even people of a higher rank", async () => {
-    await query("INSERT INTO people (uid) VALUES ('hong')");
-    await query("INSERT INTO threads (id,account_id,type) VALUES ('hong',1,'user')");
-    await members("e", 30);
-    const fake = api(async (ids) => { if (ids.includes("hong")) throw new Error("bad uid"); return answer(ids); });
+  it("goes past private chats Zalo refuses, and narrows down to the people it refuses", async () => {
+    await query("INSERT INTO people (uid) SELECT 'dm' || n FROM generate_series(1,40) n");
+    await query("INSERT INTO threads (id,account_id,type) SELECT 'dm' || n, 1, 'user' FROM generate_series(1,40) n");
+    await members("e", 60);
+    // Mỗi lô chat riêng đều có người bị từ chối: đúng cảnh thật ngày 30/12/2026.
+    const bad = new Set(["dm1", "dm2", "dm3"]);
+    const fake = api(async (ids) => { if (ids.length > 5 ? ids.some((id) => id.startsWith("dm")) : ids.some((id) => bad.has(id))) throw new Error("Vượt quá số request cho phép"); return answer(ids); });
     const running = sync(fake);
-    await expect(running.pass()).resolves.toEqual({ asked: 0, failed: true });
-    // 11 người khoẻ đi trước; lô lỗi hỏi từng người nên cuối cùng chỉ còn đúng người hỏng.
-    for (let pass = 0; pass < 25 && (await synced()).n < 30; pass += 1) await running.pass();
-    expect(await synced()).toEqual({ n: 30 });
-    expect(fake.getProfiles.mock.calls[1]![0]).toHaveLength(11);
-    expect(await names("hong")).toMatchObject({ synced: false });
+    const first = await running.pass();
+    expect(first.failed).toBe(false);
+    expect((await query("SELECT count(*)::int AS n FROM people WHERE uid LIKE 'e%' AND display_name IS NOT NULL")).rows).toEqual([{ n: 60 }]);
+    for (let pass = 0; pass < 6; pass += 1) await running.pass();
+    expect((await query("SELECT uid FROM people WHERE display_name IS NULL ORDER BY uid")).rows).toEqual([{ uid: "dm1" }, { uid: "dm2" }, { uid: "dm3" }]);
+    fake.getProfiles.mockClear();
+    await running.pass();
+    expect(fake.getProfiles.mock.calls.map(([ids]) => ids.length)).toEqual([1, 1, 1]);
+  });
+
+  it("counts refused calls in the 40 calls of a pass", async () => {
+    await members("k", 900);
+    const fake = api(async (ids) => { if (ids.length > 1) throw new Error("no"); return answer(ids); });
+    await expect(sync(fake).pass()).resolves.toEqual({ asked: 20, failed: false });
+    expect(fake.getProfiles).toHaveBeenCalledTimes(40);
   });
 
   it("does not take an empty answer for a full batch as asked, and saves the rest when one name cannot be stored", async () => {
@@ -109,6 +120,34 @@ describe.skipIf(!testDatabaseUrl)("profile sync", () => {
     expect(await synced()).toEqual({ n: 0 });
     await expect(sync(api(async (ids) => ({ ...await answer(ids), f1_0: { displayName: "x\u0000", zaloName: "x\u0000" } }))).pass()).resolves.toEqual({ asked: 20, failed: false });
     expect((await query("SELECT uid FROM people WHERE display_name IS NULL")).rows).toEqual([{ uid: "f1" }]);
+  });
+
+  it("does not take an empty answer for a small batch as asked", async () => {
+    await members("s", 7);
+    await expect(sync(api(async () => ({}))).pass()).resolves.toEqual({ asked: 0, failed: true });
+    expect(await synced()).toEqual({ n: 0 });
+  });
+
+  it("does not write or ask on when stopped while trying single people", async () => {
+    await members("t", 40);
+    const fake = api(async () => { throw new Error("no"); });
+    const running = sync(fake);
+    fake.getProfiles.mockImplementationOnce(async () => { throw new Error("no"); }).mockImplementationOnce(async (ids) => { running.stop(); return answer(ids); });
+    await running.pass();
+    expect(fake.getProfiles).toHaveBeenCalledTimes(2);
+    expect(await synced()).toEqual({ n: 0 });
+  });
+
+  it("sees a full block behind single people as stuck, but not people already known to be refused", async () => {
+    await members("v", 3);
+    const fake = api(async () => { throw new Error("no"); });
+    const running = sync(fake);
+    const state = running as unknown as { sizes: Map<string, number>; newlyRefused: boolean };
+    for (const uid of ["v1", "v2", "v3"]) state.sizes.set(uid, 1);
+    await expect(running.pass()).resolves.toEqual({ asked: 0, failed: true });
+    expect(state.newlyRefused).toBe(true);
+    await expect(running.pass()).resolves.toEqual({ asked: 0, failed: true });
+    expect(state.newlyRefused).toBe(false);
   });
 
   it("waits while Zalo is not connected, and tells the owner once after three passes with nothing", async () => {
@@ -126,7 +165,7 @@ describe.skipIf(!testDatabaseUrl)("profile sync", () => {
       for (const [index, wait] of [60_000, 3_600_000, 3_600_000, 3_600_000].entries()) {
         expect(stuck).toHaveBeenCalledTimes(index >= 3 ? 1 : 0);
         await vi.advanceTimersByTimeAsync(wait);
-        await vi.waitFor(() => { expect(fake.getProfiles).toHaveBeenCalledTimes(index + 1); expect(again).toHaveBeenCalledTimes(index + 2); });
+        await vi.waitFor(() => { expect(fake.getProfiles).toHaveBeenCalledTimes(3 * (index + 1)); expect(again).toHaveBeenCalledTimes(index + 2); });
       }
       expect(stuck).toHaveBeenCalledTimes(1);
     } finally {
