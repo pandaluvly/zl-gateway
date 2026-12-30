@@ -117,18 +117,19 @@ async function visibleThread(pool: Pool, key: ApiKey, id: string) {
 /** Tên hiện của `p`. Tên chủ tài khoản lưu trong máy là chuyện riêng: chỉ key thấy tất cả mới được đọc và tìm theo. */
 const shownName = (key: ApiKey): string => key.scope.all ? "coalesce(p.contact_name, p.display_name, p.zalo_name)" : "p.display_name";
 
-/** Chỉ người là thành viên hoặc người gửi tin trong thread thuộc phạm vi. */
+/** Key hẹp: chỉ người là thành viên hoặc người gửi tin trong thread thuộc phạm vi. Key thấy tất cả: mọi người đã lưu, kể cả bạn bè chưa có chat. */
 function peopleQuery(key: ApiKey, params: unknown[]): string {
   // Không trả first_seen_at/last_seen_at: chúng tính cả hoạt động ở thread ngoài phạm vi.
-  return `WITH visible AS (
+  const visible = key.scope.all ? "" : `WITH visible AS (
       SELECT mb.uid FROM members mb WHERE ${inScope(key.scope, "mb.thread_id", params)}
       UNION
       SELECT m.sender_uid FROM messages m WHERE m.sender_uid IS NOT NULL AND ${inScope(key.scope, "m.thread_id", params)}
-    )
+    )`;
+  return `${visible}
     SELECT p.uid, ${shownName(key)} AS display_name, p.zalo_name,
       coalesce((SELECT json_agg(json_build_object('alias', a.alias, 'note', a.note) ORDER BY a.id) FROM people_aliases a WHERE a.uid = p.uid), '[]'::json) AS aliases,
       '1970-01-01T00:00:00Z' AS cursor_ts, p.uid AS cursor_id
-    FROM people p JOIN visible v ON v.uid = p.uid`;
+    FROM people p ${key.scope.all ? "" : "JOIN visible v ON v.uid = p.uid"}`;
 }
 
 export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => null, publishEvent = () => undefined, now = Date.now, fetchMedia = fetch, maxDownloadBytes, outboxFilesDir, zaloReader = () => null, confirm = CONFIRM_OFF, confirmFetch }: RouteDependencies): FastifyPluginAsync => async (v1) => {

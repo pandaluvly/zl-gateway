@@ -219,6 +219,12 @@ describe.skipIf(!testDatabaseUrl)("API v1", () => {
     const uids = async (url: string, key?: string) => (await get(url, key)).json<{ data: { uid: string }[] }>().data.map((person) => person.uid);
     expect(await uids("/v1/people")).toEqual(["lurker", "partner"]);
     expect(await uids("/v1/people", keys.all)).toEqual(["lurker", "mom", "partner"]);
+    // Bạn bè chưa có chat hay nhóm chung: chỉ key thấy tất cả mới thấy.
+    await query("INSERT INTO people (uid,display_name) VALUES ('ban-xa','Bạn Xa')");
+    expect(await uids("/v1/people?q=ban%20xa", keys.all)).toEqual(["ban-xa"]);
+    expect(await uids("/v1/people?q=ban%20xa")).toEqual([]);
+    expect((await get("/v1/people/ban-xa")).statusCode).toBe(404);
+    await query("DELETE FROM people WHERE uid = 'ban-xa'");
     expect(await uids("/v1/people?q=duc%20quan%20pho")).toEqual(["partner"]);
     expect(await uids("/v1/people?q=mom")).toEqual([]);
     const first = (await get("/v1/people?limit=1")).json<{ next_cursor: string }>();

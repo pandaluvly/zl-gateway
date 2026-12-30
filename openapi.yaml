@@ -341,7 +341,7 @@ paths:
       tags: [people]
       operationId: listPeople
       summary: Người là thành viên hoặc đã gửi tin trong thread thuộc phạm vi key
-      description: Xếp theo uid.
+      description: Xếp theo uid. Key phạm vi tất cả thấy cả bạn bè chưa có chat hay nhóm chung.
       parameters:
         - name: q
           in: query

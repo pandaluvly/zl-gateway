@@ -9,10 +9,10 @@
 
 ## Hành vi
 1. Đồng bộ danh bạ chỉ còn nhóm và thành viên, vẫn 7 ngày một lần.
-2. Tên người hỏi riêng, mỗi lượt 20 người, lưu ngay từng lượt. Mỗi giờ chạy một lần, tối đa 40 lượt hỏi, lượt bị từ chối cũng tính. Khởi động lại giữa giờ thì trừ đi số người đã hỏi được (đếm từ database); lượt bị từ chối và lô nhỏ không trừ đủ, nên khởi động lại nhiều lần có thể vượt 40.
-3. Thứ tự: chưa hỏi lần nào, người có chat riêng, người chưa có tên, người ở nhóm có tin trong 30 ngày. Mỗi người hỏi lại sau 7 ngày. Người đã rời hết nhóm và không có chat riêng thì không hỏi.
+2. Bạn bè: lấy cả danh sách trong một lần hỏi, mỗi ngày một lần, có tên Zalo và tên chủ tài khoản lưu. Chưa lấy được thì giờ sau lấy lại, lượt đó không hỏi gì thêm. Người có chat riêng mà không phải bạn bè: hỏi theo lô 20 người, lưu ngay từng lô, mỗi giờ một lượt, tối đa 40 lần hỏi mỗi lượt, lần bị từ chối cũng tính.
+3. Thứ tự: chưa hỏi lần nào, rồi người chưa có tên. Mỗi người hỏi lại sau 7 ngày. Thành viên nhóm không phải bạn bè và không có chat riêng thì KHÔNG hỏi: ai nhắn thì tin đã kèm tên Zalo, ai chưa nhắn thì danh sách thành viên không có tên.
 4. `people.contact_name`: tên chủ tài khoản lưu trong máy hay đặt gợi nhớ, trống khi giống tên Zalo. `display_name`, `zalo_name` trong database là tên Zalo.
-5. API: `display_name` của `/v1/people` và `name` của thành viên nhóm ưu tiên tên chủ tài khoản lưu, tìm bằng tên nào cũng ra.
+5. API: `display_name` của `/v1/people` và `name` của thành viên nhóm ưu tiên tên chủ tài khoản lưu, tìm bằng tên nào cũng ra. Key phạm vi tất cả thấy cả bạn bè chưa có chat hay nhóm chung; key khác thì không.
 6. Tên chủ tài khoản lưu là chuyện riêng ("Chú Ba chủ nhà"). Chỉ key phạm vi tất cả đọc và tìm được. Key khác chỉ thấy tên Zalo, và tìm theo tên lưu thì không ra.
 7. Bản cũ từng ghi tên lưu vào `display_name`: migration 0021 chuyển sang `contact_name`.
 8. Tên của chat riêng (`threads.name`) vẫn là tên lưu, như trước. Key hẹp được cấp một chat riêng thì thấy tên đó; đừng gắn nhãn chat riêng cho app ngoài nếu ngại, và nhớ luật thành viên cũng tự gắn nhãn cho chat riêng.
@@ -21,7 +21,8 @@
 
 ## Đo thật ngày 30/12/2026
 - Đồng bộ kiểu cũ hỏng ba lần, lần nào cũng sau đúng 402 giây. Bản đầu của spec này bị từ chối ngay lô đầu (toàn người có chat riêng), hai giờ liền, dù trước đó không hỏi tên lô nào; sáng cùng ngày hỏi từng người thì được.
-- Vì vậy mã 221 ("Vượt quá số request cho phép") có vẻ tuỳ lô có ai, không hẳn vì hỏi nhiều. Chưa biết loại người nào làm Zalo từ chối.
+- Bản hỏi thử từng người (PR #32) được 24 người sau 13 lượt, 8 lượt bị từ chối; hỏi riêng một người cũng có lúc bị từ chối. Danh sách bạn bè thì lấy được: ít nhất 1.400 người, ai cũng có tên. Chia trang hỏi liền nhau thì sau hai, ba lần bị lỗi, giãn 20 giây thì không.
+- Mã 221 ("Vượt quá số request cho phép") có vẻ tuỳ lô có ai, không hẳn vì hỏi nhiều. Chưa biết quy luật. Vì vậy chuyển sang lấy danh sách bạn bè, thôi hỏi thành viên nhóm.
 
 ## Không làm
 - `sender_name` của từng tin giữ nguyên tên Zalo lúc gửi.

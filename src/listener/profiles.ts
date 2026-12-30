@@ -14,8 +14,11 @@ const PROBES = 2;
 /** Chừng này người liền nhau hỏi riêng mà vẫn bị từ chối thì dừng lượt. */
 const MAX_REFUSED_IN_A_ROW = 3;
 /** Giữ thấp để chừa phần cho việc khác. Lượt bị từ chối cũng tính, nhưng chỉ trong một lượt chạy. */
-const BATCHES_PER_HOUR = 40;
+const CALLS_PER_PASS = 40;
 const PASS_EVERY_MS = 3_600_000;
+const FRIENDS_EVERY_MS = 24 * 3_600_000;
+/** Lấy cả danh sách bạn bè trong một lần hỏi (mặc định của zca-js): chia trang thì từ lần thứ ba, thứ tư liền nhau Zalo báo lỗi. */
+const FRIENDS_COUNT = 20_000;
 const REFRESH_DAYS = 7;
 const NOT_READY_RETRY_MS = 60_000;
 /** Chừng này lượt liền không được gì thì báo chủ tài khoản, một lần. */
@@ -36,20 +39,14 @@ export async function writeProfile(pool: Pick<Pool, "query">, uid: string, profi
   );
 }
 
-/** Người cần hỏi, trong số lượt còn lại của giờ này. Chưa hỏi lần nào trước; rồi người có chat riêng, người chưa có tên, người ở nhóm còn hoạt động.
+/** Người cần hỏi: chỉ người có chat riêng mà danh sách bạn bè không có tên. Chưa hỏi lần nào trước, rồi người chưa có tên. Thành viên nhóm thì không hỏi: ai nhắn thì tin đã kèm tên Zalo.
  *  `sizes`: cỡ lô của người từng nằm trong lô bị từ chối. `refused`: hỏi riêng vẫn bị từ chối, xếp sau cùng, từng người một, thứ tự ngẫu nhiên. */
-async function due(pool: Pick<Pool, "query">, sizes: ReadonlyMap<string, number>, refused: ReadonlySet<string>): Promise<{ lots: string[][]; budget: number }> {
-  const asked = await pool.query<{ count: number }>("SELECT count(*)::int AS count FROM people WHERE profile_synced_at > now() - interval '1 hour'");
-  const budget = BATCHES_PER_HOUR - Math.ceil((asked.rows[0]?.count ?? 0) / BATCH);
-  if (budget <= 0) return { lots: [], budget: 0 };
+async function due(pool: Pick<Pool, "query">, sizes: ReadonlyMap<string, number>, refused: ReadonlySet<string>): Promise<string[][]> {
   const found = await pool.query<{ uid: string }>(
-    `SELECT p.uid FROM people p
-       LEFT JOIN threads d ON d.id = p.uid AND d.type = 'user'
-       LEFT JOIN (SELECT m.uid, coalesce(bool_or(t.last_message_at > now() - interval '30 days'), false) AS active
-                  FROM members m JOIN threads t ON t.id = m.thread_id WHERE m.left_at IS NULL GROUP BY m.uid) g ON g.uid = p.uid
-     WHERE (p.profile_synced_at IS NULL OR p.profile_synced_at < now() - make_interval(days => $1)) AND (d.id IS NOT NULL OR g.uid IS NOT NULL)
-     ORDER BY p.uid = ANY($3::text[]), CASE WHEN p.uid = ANY($3::text[]) THEN random() END, p.profile_synced_at IS NOT NULL, d.id IS NULL, p.display_name IS NOT NULL, coalesce(g.active, false) DESC, random() LIMIT $2`,
-    [REFRESH_DAYS, budget * BATCH, [...refused]],
+    `SELECT p.uid FROM people p JOIN threads d ON d.id = p.uid AND d.type = 'user'
+     WHERE p.profile_synced_at IS NULL OR p.profile_synced_at < now() - make_interval(days => $1)
+     ORDER BY p.uid = ANY($3::text[]), CASE WHEN p.uid = ANY($3::text[]) THEN random() END, p.profile_synced_at IS NOT NULL, p.display_name IS NOT NULL, random() LIMIT $2`,
+    [REFRESH_DAYS, CALLS_PER_PASS * BATCH, [...refused]],
   );
   const lots: string[][] = [], open = new Map<number, string[]>();
   for (const { uid } of found.rows) {
@@ -59,7 +56,7 @@ async function due(pool: Pick<Pool, "query">, sizes: ReadonlyMap<string, number>
     lot.push(uid);
     if (lot.length === size) open.delete(size);
   }
-  return { lots, budget };
+  return lots;
 }
 
 export class ProfileSync {
@@ -68,18 +65,23 @@ export class ProfileSync {
   private readonly sizes = new Map<string, number>();
   private readonly refused = new Set<string>();
   private stuck = 0;
+  private friendsAt = -Infinity;
   /** Lượt gần nhất có ai mới bị từ chối: chỉ còn những người đã biết là bị từ chối thì không phải danh bạ kẹt. */
   private newlyRefused = false;
 
-  constructor(private readonly pool: Pool, private readonly queue: Pick<ZaloRateLimit, "getProfiles">,
+  constructor(private readonly pool: Pool, private readonly queue: Pick<ZaloRateLimit, "getProfiles" | "read">,
     private readonly ready: () => boolean = () => true, private readonly onStuck: () => void = () => undefined) {}
 
-  /** Chạy ngay một lượt, rồi mỗi giờ một lượt. Khởi động lại nhiều lần trong một giờ cũng không vượt số lượt: đếm từ database. */
+  /** Chạy ngay một lượt, rồi mỗi giờ một lượt. Danh sách bạn bè: lượt đầu, rồi mỗi ngày một lần; chưa lấy được thì giờ sau lấy lại, lượt đó không hỏi tiếp. */
   start(): void {
     if (this.stopped) return;
     // Mất kết nối hay chờ quét QR thì không hỏi Zalo.
     if (!this.ready()) return this.again(NOT_READY_RETRY_MS);
-    void this.pass().then(({ asked, failed }) => failed && asked === 0 && this.newlyRefused, (error: unknown) => {
+    void this.friends().then(async (ok) => {
+      if (!ok) return true;
+      const { asked, failed } = await this.pass();
+      return failed && asked === 0 && this.newlyRefused;
+    }).catch( (error: unknown) => {
       logger.warn("profile sync could not use the database", { code: errorCode(error) ?? null });
       return true;
     }).then((nothing) => {
@@ -100,9 +102,40 @@ export class ProfileSync {
     clearTimeout(this.timer);
   }
 
+  /** Tên Zalo và tên chủ tài khoản lưu của mọi bạn bè, một lần hỏi. `false`: chưa lấy được. */
+  async friends(): Promise<boolean> {
+    if (Date.now() - this.friendsAt < FRIENDS_EVERY_MS) return true;
+    let list: unknown;
+    try {
+      list = await this.queue.read({ name: "getAllFriends", page: 1, count: FRIENDS_COUNT });
+    } catch (error) {
+      logger.warn("friend list refused", { name: error instanceof Error ? error.name : null, code: errorCode(error) ?? null });
+      return false;
+    }
+    const friends = Array.isArray(list) ? (list as (Partial<Names> & { userId?: unknown })[]).filter((friend) => text(friend?.userId) !== null) : [];
+    if (friends.length === 0) {
+      logger.warn("friend list was empty");
+      return false;
+    }
+    let named = 0;
+    for (const friend of friends) {
+      if (this.stopped) return true;
+      try {
+        await writeProfile(this.pool, String(friend.userId), friend);
+        named += 1;
+      } catch (error) {
+        logger.warn("could not save a profile", { code: errorCode(error) ?? null });
+      }
+    }
+    if (named === 0) return false;
+    this.friendsAt = Date.now();
+    logger.info("friend list saved", { friends: friends.length, named });
+    return true;
+  }
+
   /** Một lượt. Zalo từ chối một lô thì hỏi thử vài người trong lô: có người trả lời thì chỉ lô đó hỏng, đi tiếp; không ai trả lời thì dừng, chờ lượt sau. */
   async pass(): Promise<{ asked: number; failed: boolean }> {
-    const { lots, budget } = await due(this.pool, this.sizes, this.refused);
+    const lots = await due(this.pool, this.sizes, this.refused);
     this.newlyRefused = false;
     let asked = 0, named = 0, calls = 0, refusals = 0, inARow = 0, failed = false;
     let why: { name: string | null; code: string | null } = { name: null, code: null };
@@ -142,7 +175,7 @@ export class ProfileSync {
     };
 
     for (const batch of lots) {
-      if (this.stopped || calls >= budget) break;
+      if (this.stopped || calls >= CALLS_PER_PASS) break;
       // Một người không có hồ sơ là chuyện thường; cả lô không có ai thì đừng coi là đã hỏi.
       if (await ask(batch, batch.length > 1)) { inARow = 0; continue; }
       if (this.stopped) break;
@@ -156,7 +189,7 @@ export class ProfileSync {
       }
       let answered: string | undefined, probed = false;
       for (const uid of batch.slice(0, PROBES)) {
-        if (this.stopped || calls >= budget) break;
+        if (this.stopped || calls >= CALLS_PER_PASS) break;
         probed = true;
         if (await ask([uid], true)) { answered = uid; break; }
         this.refused.add(uid);
