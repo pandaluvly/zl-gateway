@@ -265,6 +265,20 @@ describe.skipIf(!testDatabaseUrl)("MessageStore database", () => {
     await database?.drop();
   });
 
+  it("marks a message as recalled when its recall was saved first, in the same chat only", async () => {
+    const store = new MessageStore(client as never, 1, new ZaloRateLimit(new FakeZaloClient()));
+    const undo = (id: string, thread: string) => store.saveUndo(undoFixture({ uidFrom: "u1", ts: String(Date.now()), content: { globalMsgId: id, cliMsgId: 1, deleteMsg: 1, srcId: 1, destId: 1 } } as never, thread));
+    const message = (id: string) => messageFixture({ msgId: id, uidFrom: "u1", dName: "Minh", ts: String(Date.now()), content: "x" });
+    const thread = message("901").threadId;
+    await undo("901", thread);
+    await undo("902", "chat-khac");
+    for (const id of ["901", "902", "903"]) await store.saveMessage(message(id));
+    const rows = (await client.query("SELECT msg_id, recalled_at IS NOT NULL AS gone FROM messages WHERE msg_id IN ('901','902','903') ORDER BY msg_id")).rows;
+    await client.query("DELETE FROM messages WHERE msg_id IN ('901','902','903')");
+    await client.query("DELETE FROM events WHERE type='undo'");
+    expect(rows).toEqual([{ msg_id: "901", gone: true }, { msg_id: "902", gone: false }, { msg_id: "903", gone: false }]);
+  });
+
   it("deduplicates msg_id and records undo", async () => {
     const store = new MessageStore(client as never, 1, new ZaloRateLimit(new FakeZaloClient()));
     const message = messageFixture({ msgId: "123", uidFrom: "u1", dName: "Minh", ts: String(Date.now()), content: "once" });
