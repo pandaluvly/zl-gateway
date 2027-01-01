@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { GatewayMessage, GatewayTask, GatewayThread } from "../lib/gateway.js";
 import { parseCallbackData } from "../lib/callbackData.js";
-import { AUTO_DONE_TITLE, BACKLOG_TITLE, buildBacklog, buildDigest, buildEventKeyboard, buildExtractionPrompt, buildKeyboard, buildSectionActivity, formatDateHeader, formatEventLine, formatEventProposal, isAwaitingReply, NO_MESSAGES, partitionDigest, sortItems, type AutoDoneItem, type BacklogItem, type DigestLine, type SectionDigest, type TaskRef, type ThreadActivity, type ThreadDigest } from "./digest.js";
+import { AUTO_DONE_TITLE, BACKLOG_TITLE, buildBacklog, buildDigest, buildEventKeyboard, buildExtractionPrompt, buildKeyboard, buildSectionActivity, eventPayloadOf, formatDateHeader, formatEventLine, formatEventProposal, isAwaitingReply, NO_MESSAGES, partitionDigest, sortItems, type AutoDoneItem, type BacklogItem, type DigestLine, type SectionDigest, type TaskRef, type ThreadActivity, type ThreadDigest } from "./digest.js";
 import { AWAITING_FLAG, DIGEST_SECTIONS as SECTIONS, DIGEST_TEXTS, MANUAL_SOURCE_NAME, TASKS_FAILED, TEST_OWNER } from "../testing/profile.js";
 
 const OWNER = "1111";
@@ -501,5 +501,34 @@ describe("event proposal", () => {
   it("has Tạo lịch and Bỏ buttons, and a plain line for when buttons are not possible", () => {
     expect(buildEventKeyboard("77")).toEqual([[{ text: "Tạo lịch", callback_data: "e:77:create" }, { text: "Bỏ", callback_data: "e:77:dismiss" }]]);
     expect(formatEventLine({ title: "Họp", start: at("2026-12-17T09:00"), end: at("2026-12-17T10:00") })).toBe("Hẹn T5, 17/12/2026 09:00: Họp");
+  });
+});
+
+describe("eventPayloadOf", () => {
+  const line = (n: number, width = 60) => ({ text: `${n}. ${"việc ".repeat(width / 5)}`.trim(), item: { n, id: String(1000 + n) } });
+  const whole = (payload: ReturnType<typeof eventPayloadOf>) =>
+    [payload.summary.replace(/\n…$/, ""), ...(payload.data.rest === undefined ? [] : [payload.data.rest])].join("\n");
+
+  it("keeps the exact text and every task id when it fits", () => {
+    const parts = partitionDigest([{ text: "đầu" }, line(1), line(2)]);
+    expect(eventPayloadOf(parts, [])).toEqual({ summary: parts[0]!.text, data: { items: [{ n: 1, id: "1001" }, { n: 2, id: "1002" }], events: [] } });
+  });
+
+  it("moves the overflow to data.rest at a line boundary, nothing lost", () => {
+    const parts = partitionDigest(Array.from({ length: 80 }, (_, i) => line(i + 1)));
+    const payload = eventPayloadOf(parts, []);
+    expect(payload.summary.length).toBeLessThanOrEqual(4000);
+    expect(payload.summary.endsWith("\n…")).toBe(true);
+    expect(payload.data.cut).toBeUndefined();
+    expect(payload.data.items).toHaveLength(80);
+    expect(whole(payload)).toBe(parts.map((part) => part.text).join("\n"));
+  });
+
+  it("stays under the data limit and says so when even that is not enough", () => {
+    const parts = partitionDigest(Array.from({ length: 300 }, (_, i) => line(i + 1, 100)));
+    const payload = eventPayloadOf(parts, Array.from({ length: 30 }, (_, i) => ({ id: String(i), text: "Tạo lịch hẹn số ".repeat(8) })));
+    expect(Buffer.byteLength(JSON.stringify(payload.data))).toBeLessThanOrEqual(8 * 1024 - 512);
+    expect(payload.data.cut).toBe(true);
+    expect(parts.map((part) => part.text).join("\n").startsWith(whole(payload))).toBe(true);
   });
 });

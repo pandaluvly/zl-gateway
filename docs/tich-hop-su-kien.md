@@ -32,7 +32,7 @@ node dist/cli.js key:create --name hermes --all --tasks-read --outbox --events-r
 | `alert.mention` | có người tag tên chủ hộp thư trong group, quá 3 giờ chưa trả lời |
 | `alert.waiting` | chat riêng chờ trả lời quá 3 giờ; hoặc vừa có cuộc gọi nhỡ, tin thoại chưa trả lời |
 | `reply.draft` | có nháp trả lời mới (`draft_id`); không có từ `telegram-alert` khi `ALERT_DRAFTS_OFF=1` |
-| `digest.morning`, `digest.evening`, `digest.weekly` | bản tin 07:00, tin chốt 21:00, tổng kết tuần đã gửi |
+| `digest.morning`, `digest.evening`, `digest.weekly` | bản tin 07:00, tin chốt 21:00, tổng kết tuần đã gửi. `digest.morning` có thêm `data` để dựng lại bản tin kèm nút, xem `consumers/README.md` mục telegram-digest |
 | `message.created` | mỗi tin mới (chỉ qua webhook, không nằm trong `/v1/events`) |
 
 Một sự kiện:

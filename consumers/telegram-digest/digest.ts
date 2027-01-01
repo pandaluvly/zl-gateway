@@ -3,7 +3,7 @@
 // Luật NĐ 13: tin Telegram chỉ có tên thread, số đếm và các việc Claude diễn đạt lại, không nguyên văn tin.
 import { callKind, contactText } from "../lib/contact.js";
 import { buildCallbackData, isTaskId } from "../lib/callbackData.js";
-import type { GatewayMessage, GatewayTask, GatewayThread } from "../lib/gateway.js";
+import { EVENT_DATA_MAX_BYTES, EVENT_SUMMARY_MAX, type GatewayMessage, type GatewayTask, type GatewayThread } from "../lib/gateway.js";
 import { TELEGRAM_CHUNK_LIMIT, type InlineKeyboard } from "../lib/telegram.js";
 import { dayDiff, isoDayVN } from "../lib/vnTime.js";
 import { formatDayVN, formatTimeVN, mergeMessages, TIME_ZONE, truncateCodePoints, WINDOW_MS } from "../lib/format.js";
@@ -387,4 +387,43 @@ export function buildEventKeyboard(id: string): InlineKeyboard {
 /** Dòng hiện thay cho tin đề xuất khi gateway tasks không dùng được (không có nút để bấm). */
 export function formatEventLine(event: Readonly<{ title: string; start: Date; end: Date }>): string {
   return `Hẹn ${formatDateHeader(event.start)} ${hhmm(event.start)}: ${event.title}`;
+}
+
+// ---------- Sự kiện digest.morning ----------
+
+/** Một hẹn mới: id việc ở gateway và câu đề xuất (nút `e:<id>:create|dismiss`). */
+export type EventProposal = Readonly<{ id: string; text: string }>;
+
+export type DigestEventPayload = Readonly<{
+  summary: string;
+  data: Readonly<{ items: readonly Readonly<{ n: number; id: string }>[]; events: readonly EventProposal[]; rest?: string; cut?: true }>;
+}>;
+
+/** Chừa chỗ cho các số đếm job ghi cùng `data`. */
+const DATA_BUDGET = EVENT_DATA_MAX_BYTES - 512;
+const CONTINUES = "\n…";
+
+/**
+ * Nội dung đủ để nơi khác dựng lại bản tin: `items` (số thứ tự ⇒ id việc, cho nút Xong/Mai), `events` (hẹn mới, cho nút Tạo lịch/Bỏ).
+ * Chữ vừa 4.000 ký tự ⇒ `summary` y như tin đã gửi. Dài hơn ⇒ `summary` cắt ở cuối dòng và kết bằng dòng "…", phần sau nằm ở `data.rest`;
+ * `data` không đủ chỗ ⇒ bớt dòng cuối và `cut: true`.
+ */
+export function eventPayloadOf(parts: readonly DigestPart[], events: readonly EventProposal[]): DigestEventPayload {
+  const text = parts.map((part) => part.text).join("\n");
+  const items = parts.flatMap((part) => part.items.map(({ n, id }) => ({ n, id })));
+  const size = (data: object): number => Buffer.byteLength(JSON.stringify(data), "utf8");
+  let cut = false;
+  // Nút quan trọng hơn chữ: giữ items và events trước, chữ thừa lấy phần còn lại.
+  const keptEvents = [...events];
+  while (keptEvents.length > 0 && size({ items, events: keptEvents }) > DATA_BUDGET) { keptEvents.pop(); cut = true; }
+  const keptItems = [...items];
+  while (keptItems.length > 0 && size({ items: keptItems, events: keptEvents }) > DATA_BUDGET) { keptItems.pop(); cut = true; }
+  const base = { items: keptItems, events: keptEvents };
+  if (text.length <= EVENT_SUMMARY_MAX) return { summary: text, data: { ...base, ...(cut ? { cut: true as const } : {}) } };
+
+  const limit = EVENT_SUMMARY_MAX - CONTINUES.length;
+  const at = text.lastIndexOf("\n", limit); // mỗi dòng ≤ TELEGRAM_CHUNK_LIMIT < limit nên luôn có chỗ tách
+  const rest = text.slice(at + 1).split("\n");
+  while (rest.length > 0 && size({ ...base, rest: rest.join("\n"), cut: true }) > DATA_BUDGET) { rest.pop(); cut = true; }
+  return { summary: text.slice(0, at) + CONTINUES, data: { ...base, ...(rest.length > 0 ? { rest: rest.join("\n") } : {}), ...(cut ? { cut: true as const } : {}) } };
 }

@@ -4,6 +4,7 @@
 // Coolify Scheduled Task: `node dist-consumers/consumers/telegram-digest/main.js` lúc 0 0 * * * UTC (07:00 VN).
 // Gateway tasks lỗi thì bản tin vẫn gửi (không mục tồn, không nút). Log chỉ số đếm: không nội dung tin, không tên người/thread, không secret.
 // Bản tin gửi xong ⇒ phát sự kiện `digest.morning` (dedupe theo ngày VN; lỗi phát không làm hỏng job, Kuma đếm event_ok/event_fail/event_off).
+// DIGEST_TELEGRAM_OFF=1 ⇒ không gửi Telegram, chỉ phát sự kiện cho nơi khác dựng bản tin; khi đó phát lỗi là job hỏng (không ai nhận được gì).
 // Các phần theo nhãn và tên chủ hộp thư lấy từ profile (JOBS_PROFILE); profile sai ⇒ job dừng ở stage profile.
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -29,6 +30,7 @@ import {
   buildSectionActivity,
   digestTexts,
   DIRECT_SECTION,
+  eventPayloadOf,
   formatDateHeader,
   formatEventLine,
   formatEventProposal,
@@ -37,6 +39,7 @@ import {
   partitionDigest,
   WINDOW_MS,
   type AutoDoneItem,
+  type EventProposal,
   type OpenTask,
   type SectionDigest,
   type TaskRef,
@@ -62,6 +65,8 @@ export const envSchema = z.object({
   DIGEST_TELEGRAM_CHAT_ID: z.string().regex(/^-?\d+$/),
   OWNER_UID: z.string().regex(/^\d+$/),
   DIGEST_KUMA_PUSH_URL: httpUrl.optional(),
+  /** "1" ⇒ không gửi Telegram, chỉ phát `digest.morning`. Không đặt hoặc "0" ⇒ gửi như thường. */
+  DIGEST_TELEGRAM_OFF: z.enum(["0", "1"]).optional(),
 });
 
 export type JobEnv = z.infer<typeof envSchema>;
@@ -142,6 +147,14 @@ type Pending = Readonly<{
   upcoming: readonly ExtractedEvent[];
 }>;
 
+/** Chế độ chỉ phát sự kiện mà không phát được: không nơi nào nhận bản tin, phải báo down. */
+export class EventNotEmittedError extends Error {
+  constructor() {
+    super("digest.morning was not emitted while Telegram is off");
+    this.name = "EventNotEmittedError";
+  }
+}
+
 /** Lỗi gateway tasks không chặn bản tin: chỉ log tên bước và thông báo của lib (không có key, nội dung tin). */
 function warnTasks(step: string, error: unknown): void {
   logger.warn("telegram-digest tasks failed", {
@@ -177,6 +190,7 @@ export async function runTelegramDigest(deps: JobDeps): Promise<JobResult> {
     stage = "profile";
     const profile = deps.profile ?? loadProfile(deps.env);
     const owner = profile.owner;
+    const telegramOff = env.DIGEST_TELEGRAM_OFF === "1";
     const texts = digestTexts(owner, profile.digest_sections);
     const summarize = deps.summarize ?? ((prompt: string) => runClaude(prompt, { oauthToken: env.CLAUDE_CODE_OAUTH_TOKEN }));
     const summarizeWithFiles = deps.summarizeWithFiles
@@ -345,28 +359,22 @@ export async function runTelegramDigest(deps: JobDeps): Promise<JobResult> {
       })),
     }));
 
-    stage = "telegram";
+    stage = telegramOff ? "event" : "telegram";
     const parts = partitionDigest(buildDigest({ sections, backlog, autoDone: autoDoneItems }, now, texts));
-    for (const part of parts) {
-      await sendTelegram({
-        botToken: env.TELEGRAM_BOT_TOKEN,
-        chatId: env.DIGEST_TELEGRAM_CHAT_ID,
-        text: part.text,
-        ...(part.items.length > 0 ? { replyMarkup: buildKeyboard(part.items) } : {}),
-        fetch: doFetch,
-      });
+    if (!telegramOff) {
+      for (const part of parts) {
+        await sendTelegram({
+          botToken: env.TELEGRAM_BOT_TOKEN,
+          chatId: env.DIGEST_TELEGRAM_CHAT_ID,
+          text: part.text,
+          ...(part.items.length > 0 ? { replyMarkup: buildKeyboard(part.items) } : {}),
+          fetch: doFetch,
+        });
+      }
     }
-    // Sự kiện không gắn một cuộc chat (chỉ key scope_all thấy). Chạy lại cùng ngày ⇒ trùng dedupe_key, server không phát lại.
-    await sink.emit({
-      type: "digest.morning",
-      severity: "info",
-      title: `Bản tin sáng · ${formatDateHeader(now)}`,
-      summary: parts.map((part) => part.text).join("\n"),
-      data: { threads, messages, tasks_new: tasksNew, auto_done: autoDone, backlog: backlogCount },
-      dedupe_key: `digest.morning:${isoDayVN(now)}`,
-    });
 
     // Hẹn: lưu sau khi bản tin đã gửi (bản tin hỏng thì chạy lại vẫn đề xuất được), rồi mỗi hẹn MỚI một tin có nút.
+    const proposals: EventProposal[] = [];
     if (tasksOk) {
       const eventPayload: NewTask[] = [];
       const eventOwner: { event: ExtractedEvent; pending: Pending }[] = [];
@@ -387,29 +395,53 @@ export async function runTelegramDigest(deps: JobDeps): Promise<JobResult> {
       }
       if (eventPayload.length > 0) {
         let created: Awaited<ReturnType<typeof gateway.createTasks>> | null = null;
+        // Chỉ phát sự kiện: lượt trước có thể đã lưu hẹn rồi phát hỏng, nên hẹn có sẵn mà còn mở vẫn được đưa vào.
+        let stillOpen = new Set<string>();
         try {
           created = await gateway.createTasks(eventPayload);
+          if (telegramOff && created.some((row) => !row.created)) {
+            stillOpen = new Set((await gateway.listTasks({ status: "open", kind: "event" })).map((task) => task.id));
+          }
         } catch (error) {
           tasksFailed = true;
           warnTasks("create_events", error);
         }
         for (const [index, owner] of eventOwner.entries()) {
           const row = created?.[index];
-          if (!row?.created || !isTaskId(row.id)) continue;
-          await sendTelegram({
-            botToken: env.TELEGRAM_BOT_TOKEN,
-            chatId: env.DIGEST_TELEGRAM_CHAT_ID,
-            text: formatEventProposal(owner.event, owner.pending.entry.thread),
-            replyMarkup: buildEventKeyboard(row.id),
-            fetch: doFetch,
-          });
-          events += 1;
+          if (!row || !isTaskId(row.id) || !(row.created || stillOpen.has(row.id))) continue;
+          proposals.push({ id: row.id, text: formatEventProposal(owner.event, owner.pending.entry.thread) });
         }
+      }
+    }
+
+    // Sự kiện không gắn một cuộc chat (chỉ key scope_all thấy). Chạy lại cùng ngày ⇒ trùng dedupe_key, server không phát lại.
+    const payload = eventPayloadOf(parts, proposals);
+    await sink.emit({
+      type: "digest.morning",
+      severity: "info",
+      title: `Bản tin sáng · ${formatDateHeader(now)}`,
+      summary: payload.summary,
+      data: { threads, messages, tasks_new: tasksNew, auto_done: autoDone, backlog: backlogCount, telegram: !telegramOff, ...payload.data },
+      dedupe_key: `digest.morning:${isoDayVN(now)}`,
+    });
+    if (telegramOff) {
+      if (sink.counts().ok === 0) throw new EventNotEmittedError();
+      events = proposals.length;
+    } else {
+      for (const proposal of proposals) {
+        await sendTelegram({
+          botToken: env.TELEGRAM_BOT_TOKEN,
+          chatId: env.DIGEST_TELEGRAM_CHAT_ID,
+          text: proposal.text,
+          replyMarkup: buildEventKeyboard(proposal.id),
+          fetch: doFetch,
+        });
+        events += 1;
       }
     }
     logger.info("telegram-digest sent", { parts: parts.length, summaryFailures, tasksNew, autoDone, backlog: backlogCount, events, tasksFailed, mediaOk, mediaSkip, mediaFallback });
 
-    const msg = `threads=${threads} msgs=${messages} sum_fail=${summaryFailures} new=${tasksNew} done=${autoDone} backlog=${backlogCount} events=${events} media_ok=${mediaOk} media_skip=${mediaSkip}${tasksFailed ? " tasks_fail=1" : ""} ${sink.summary()}`;
+    const msg = `threads=${threads} msgs=${messages} sum_fail=${summaryFailures} new=${tasksNew} done=${autoDone} backlog=${backlogCount} events=${events} media_ok=${mediaOk} media_skip=${mediaSkip}${tasksFailed ? " tasks_fail=1" : ""}${telegramOff ? " telegram=off" : ""} ${sink.summary()}`;
     await pushKuma(doFetch, kumaUrl, "up", msg);
     return result(true);
   } catch (error) {

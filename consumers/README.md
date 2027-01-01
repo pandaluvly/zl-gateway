@@ -29,7 +29,7 @@ Profile sai (JSON hỏng, thiếu trường, trường lạ, tên không có fil
 
 ## Sự kiện (spec 2026-12-17 §3)
 
-Sau mỗi tin Telegram đã gửi, job phát một sự kiện qua `POST /v1/events` (`consumers/lib/events.ts`), để nơi khác (Hermes, chat khác) nối vào mà không phải sửa job. Telegram vẫn do job gửi như cũ.
+Sau mỗi tin Telegram đã gửi (riêng `telegram-digest` có thể tắt phần gửi bằng `DIGEST_TELEGRAM_OFF`), job phát một sự kiện qua `POST /v1/events` (`consumers/lib/events.ts`), để nơi khác (Hermes, chat khác) nối vào mà không phải sửa job. Telegram vẫn do job gửi như cũ.
 
 | Job | Loại | `dedupe_key` |
 |---|---|---|
@@ -171,6 +171,20 @@ Zalo · việc cần làm · CN, 13/12/2026 (24 giờ qua)
 
 Tin gửi dạng plain text, không `parse_mode`, nên tên thread hay lời Claude không thể tiêm Markdown/HTML.
 
+### Chỉ phát sự kiện
+
+`digest.morning` mang đủ nội dung để nơi khác tự dựng bản tin kèm nút. Ngoài các số đếm, `data` có:
+
+| Trường | Ý nghĩa |
+|---|---|
+| `telegram` | `true` nếu job đã gửi Telegram, `false` khi `DIGEST_TELEGRAM_OFF=1` |
+| `items` | `[{n, id}]`: số thứ tự trong bản tin và id việc, để gắn nút `t:<id>:done`, `t:<id>:snooze` |
+| `events` | `[{id, text}]`: hẹn mới và câu đề xuất, để gắn nút `e:<id>:create`, `e:<id>:dismiss` |
+| `rest` | chỉ có khi bản tin dài quá 4.000 ký tự: `summary` dừng ở cuối một dòng và kết bằng dòng `…`, phần sau nằm ở đây |
+| `cut` | `true` khi cả `rest` cũng không đủ chỗ (`data` tối đa 8 KB) nên vẫn thiếu phần cuối |
+
+Đặt `DIGEST_TELEGRAM_OFF=1` khi đã có nơi khác đọc sự kiện này và gửi bản tin. Việc và hẹn vẫn lưu ở gateway như thường. Không phát được sự kiện (mạng, key thiếu quyền `--events`) thì không ai nhận được bản tin, nên job push Kuma `down` với `failed at event` và thoát mã 1; chạy lại thì phát lại đủ. Khi chạy xong, msg của Kuma có thêm `telegram=off`.
+
 ### Gateway tasks lỗi thì sao
 
 Lỗi ở bước liệt kê, tạo hay đánh dấu xong (key chưa có quyền `tasks` → 403, gateway 5xx) KHÔNG chặn bản tin. Liệt kê hoặc tạo lỗi thì bản tin ra theo cách cũ: không mục tồn, không số, không nút, việc mới hiện dạng `- <việc>`, hẹn hiện dạng dòng `Hẹn T5, 17/12/2026 09:00: …`, không ghi gì vào gateway. Log `warn` với `stage: "tasks"`, Kuma vẫn `up` nhưng msg có `tasks_fail=1`.
@@ -188,6 +202,7 @@ App Coolify dùng chung env với `sheet-daily`, nên các biến riêng của j
 | `DIGEST_TELEGRAM_CHAT_ID` | id chat riêng của chủ hộp thư với bot (số, có thể âm) |
 | `OWNER_UID` | uid Zalo của chủ hộp thư; tin có `sender_uid` này là của chủ hộp thư |
 | `DIGEST_KUMA_PUSH_URL` | không bắt buộc; URL push của monitor job này |
+| `DIGEST_TELEGRAM_OFF` | không bắt buộc. `1` ⇒ không gửi tin Telegram nào, chỉ phát `digest.morning` (mục **Chỉ phát sự kiện**). Không đặt hoặc `0` ⇒ gửi như thường; giá trị khác ⇒ job dừng ở stage `env` |
 | `NODE_OPTIONS` | `--dns-result-order=ipv4first --no-network-family-autoselection`, dùng chung cho cả app. Container không có IPv6; thiếu cờ này thì gọi `api.telegram.org` bị quá hạn sau khoảng 1,4 giây. |
 
 Mọi biến là secret của Coolify, không đưa vào git, không in ra log hay chat.
