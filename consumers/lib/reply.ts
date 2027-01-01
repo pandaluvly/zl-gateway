@@ -88,9 +88,25 @@ const reasonPrompt = (name: string): Record<ReplyReason, string> => ({
   asked: `${name} nhờ soạn một tin để gửi vào cuộc chat này.`,
 });
 
+/** Luật riêng khi máy tự soạn; kết quả đọc bằng parseAutoDraft (draftGate.ts). */
+const autoRules = (name: string): string[] => [
+  "",
+  `Trước khi viết, xét xem có nên có nháp không. ${name} chỉ muốn thấy nháp gửi được ngay, không phải sửa. KHÔNG soạn khi:`,
+  "- Họ chỉ xác nhận, cảm ơn, chúc, chào tạm biệt, hoặc câu chuyện đã xong, không hỏi và không nhờ gì.",
+  "- Là quảng cáo, tin gửi hàng loạt, tin tự động.",
+  `- Trả lời đúng thì cần điều chỉ ${name} biết hay quyết: giá, tiền, chuyển khoản, lịch, giờ hẹn, nhận lời hay từ chối, việc đã làm hay chưa, mà các tin dưới đây chưa nói.`,
+  "- Không hiểu họ cần gì, hoặc phải xem ảnh, file mới trả lời được.",
+  `Được soạn khi: họ hỏi điều mà các tin dưới đây đã có câu trả lời; hoặc họ báo một việc, dặn một điều, hẹn sẽ báo lại, mà một câu nhận tin ngắn theo giọng ${name} là đủ.`,
+  `Câu nhận tin chỉ nói đã nhận tin, đồng ý chờ hay cảm ơn. Không nói ${name} đã làm, đang làm hay sẽ làm gì ("để em báo lại", "em xem rồi", "em làm ngay"), không hứa, không hẹn, trừ khi chính ${name} đã nói điều đó trong các tin dưới đây. Họ nhờ ${name} làm một việc mà ${name} chưa nói có làm hay không ⇒ KHÔNG.`,
+  "",
+  "Trả lời đúng một trong hai dạng, không giải thích gì thêm:",
+  "KHÔNG",
+  "NHÁP: <đúng chữ của tin nhắn, không ngoặc kép bao ngoài>",
+];
+
 /**
  * Prompt soạn nháp. Gồm luật nháp, giọng của profile nguyên văn, lý do, ý chủ hộp thư (nếu có) và hai khối tin.
- * Kết quả mong đợi: chỉ chữ của tin nhắn, không gì khác.
+ * Kết quả mong đợi: `asked` ⇒ chỉ chữ của tin nhắn; máy tự soạn ⇒ `KHÔNG` hoặc `NHÁP: <chữ>`.
  */
 export function buildReplyPrompt(input: ReplyInput): string {
   const kind = input.thread.type === "user" ? "chat riêng" : "group";
@@ -100,6 +116,8 @@ export function buildReplyPrompt(input: ReplyInput): string {
   // Giọng chung (null) thì viết đủ chữ, xưng hô lịch sự; giọng riêng thì để chính phần "Giọng" quyết xưng hô và chữ tắt.
   const style = input.replyStyle;
   const custom = style !== null;
+  // Máy tự soạn (không ai nhờ): Claude được quyền nói không cần nháp, và không để chỗ trống.
+  const auto = input.reason !== "asked";
   return [
     `Bạn soạn giúp ${name}${w.alias === null ? "" : ` (${w.alias})`} MỘT tin nhắn Zalo để ${name} tự đọc lại rồi mới gửi. Cuộc chat: ${kind} "${label(input.thread.name, UNNAMED_THREAD).replace(/"/g, "'")}" (giờ Việt Nam).`,
     `${name} là chủ hộp thư này; các tin của chính ${name} được đánh dấu ${w.label}.`,
@@ -111,12 +129,14 @@ export function buildReplyPrompt(input: ReplyInput): string {
     custom
       ? `- Xưng hô theo đúng cách ${name} đã gọi người đó trong các tin ${w.label} trước (khối <tin_cua_chu> và <tin_gan_day>). Chưa có thì theo phần giọng bên dưới.`
       : `- Xưng hô theo đúng cách ${name} đã gọi người đó trong các tin ${w.label} trước (khối <tin_cua_chu> và <tin_gan_day>). Chưa có thì xưng hô lịch sự, có "dạ" và "ạ".`,
-    `- Không bịa giá, ngày giờ, số tài khoản, chiết khấu hay cam kết mà dữ liệu không có. Chỗ ${name} phải tự quyết thì để [...] kèm gợi ý ngắn trong ngoặc, ví dụ [giá?], [ngày nào?].`,
+    auto
+      ? "- Không bịa giá, ngày giờ, số tài khoản, chiết khấu hay cam kết mà dữ liệu không có. Không để chỗ trống [...]."
+      : `- Không bịa giá, ngày giờ, số tài khoản, chiết khấu hay cam kết mà dữ liệu không có. Chỗ ${name} phải tự quyết thì để [...] kèm gợi ý ngắn trong ngoặc, ví dụ [giá?], [ngày nào?].`,
     custom
       ? "- Viết đúng chính tả. Chỉ viết tắt khi phần giọng bên dưới cho phép."
       : "- Viết đúng chính tả, đủ chữ, không viết tắt.",
     "- Không chào hỏi kiểu văn mẫu, không ký tên, không emoji đồ hoạ, không Markdown.",
-    "- Chỉ trả về đúng chữ của tin nhắn: không tiêu đề, không giải thích, không ngoặc kép bao ngoài, không ghi \"Nháp:\".",
+    ...(auto ? autoRules(name) : ["- Chỉ trả về đúng chữ của tin nhắn: không tiêu đề, không giải thích, không ngoặc kép bao ngoài, không ghi \"Nháp:\"."]),
     "",
     `Giọng của ${name}:`,
     style ?? DEFAULT_REPLY_STYLE,

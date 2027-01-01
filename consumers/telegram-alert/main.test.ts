@@ -825,7 +825,7 @@ describe("nháp trả lời (spec 2026-12-17 §5.2)", () => {
   it("drafts a reply for a waiting chat, after the alert message, with the style guide and Chép/Gửi/Bỏ", async () => {
     const w = world([waitingThread(1)], [fromOwner("91", "2026-12-12T20:00:00Z", "Dạ e gửi c nha"), waitingMsg(1)]);
     const prompts: string[] = [];
-    const result = await runTelegramAlert(deps(w, async () => "KHÔNG", NOW, async (p) => { prompts.push(p); return '"Dạ c đợi e xí nha"'; }));
+    const result = await runTelegramAlert(deps(w, async () => "KHÔNG", NOW, async (p) => { prompts.push(p); return 'NHÁP: "Dạ c đợi e xí nha"'; }));
     expect(result).toMatchObject({ ok: true, alerts: 1, sent: true, drafts: 1, draftSkip: 0, draftFail: 0 });
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain(REPLY_STYLE);
@@ -849,7 +849,7 @@ describe("nháp trả lời (spec 2026-12-17 §5.2)", () => {
     const g = thread("g-tag", "Nhóm Tag", ["nang"]);
     const w = world([g], [msg("g-tag", "2026-12-12T23:50:00Z", "Chị Hoa", "xem giúp chị", { raw: mention(OWNER) })]);
     const prompts: string[] = [];
-    const result = await runTelegramAlert(deps(w, async () => "KHÔNG", NOW, async (p) => { prompts.push(p); return "@Chị Hoa dạ e xem r ạ"; }));
+    const result = await runTelegramAlert(deps(w, async () => "KHÔNG", NOW, async (p) => { prompts.push(p); return "NHÁP: @Chị Hoa dạ e xem r ạ"; }));
     expect(result).toMatchObject({ drafts: 1, mentionWait: 1 });
     expect(prompts[0]).toContain("mở đầu bằng @tên");
     expect(w.sent[1]?.text).toContain("Tag tên anh trong group, 3 giờ chưa thấy anh trả lời");
@@ -868,7 +868,7 @@ describe("nháp trả lời (spec 2026-12-17 §5.2)", () => {
     const threads = Array.from({ length: 7 }, (_, i) => waitingThread(i));
     const w = world(threads, threads.map((_, i) => waitingMsg(i)));
     let calls = 0;
-    const result = await runTelegramAlert(deps(w, async () => "KHÔNG", NOW, async () => { calls += 1; return "Dạ ok a"; }));
+    const result = await runTelegramAlert(deps(w, async () => "KHÔNG", NOW, async () => { calls += 1; return "NHÁP: Dạ ok a"; }));
     expect(DRAFT_MAX_PER_RUN).toBe(5);
     expect(result).toMatchObject({ alerts: 7, drafts: 5 });
     expect(calls).toBe(5);
@@ -882,7 +882,7 @@ describe("nháp trả lời (spec 2026-12-17 §5.2)", () => {
     // NOW = 03:07:30Z. 5 giờ trước ⇒ bỏ qua; 7 giờ trước ⇒ vẫn soạn; nháp đã bỏ ⇒ vẫn soạn.
     w.gateway.state.drafts.push(draftOf("91", "2026-12-12T22:07:30.000Z"), draftOf("92", "2026-12-12T20:07:00.000Z"), draftOf("93", "2026-12-13T02:00:00.000Z", "rejected"));
     let calls = 0;
-    const result = await runTelegramAlert(deps(w, async () => "KHÔNG", NOW, async () => { calls += 1; return "Dạ ok a"; }));
+    const result = await runTelegramAlert(deps(w, async () => "KHÔNG", NOW, async () => { calls += 1; return "NHÁP: Dạ ok a"; }));
     expect(result).toMatchObject({ drafts: 2, draftSkip: 1, draftFail: 0 });
     expect(calls).toBe(2);
     expect(w.gateway.state.calls.filter((c) => c.startsWith("/v1/outbox?"))).toEqual([
@@ -892,7 +892,7 @@ describe("nháp trả lời (spec 2026-12-17 §5.2)", () => {
   });
 
   it("Claude failing or answering blank ⇒ no draft, the job stays ok and counts draft_fail", async () => {
-    for (const draft of [async () => null, async () => { throw new Error("spawn"); }, async () => '  ""  ']) {
+    for (const draft of [async () => null, async () => { throw new Error("spawn"); }, async () => '  ""  ', async () => "Dạ ok a", async () => "NHÁP: Dạ ok a\n\nEm soạn vậy vì khách đang hỏi giá."]) {
       const w = world([waitingThread(1)], [waitingMsg(1)]);
       const result = await runTelegramAlert(deps(w, async () => "KHÔNG", NOW, draft));
       expect(result).toMatchObject({ ok: true, sent: true, drafts: 0, draftFail: 1 });
@@ -902,10 +902,29 @@ describe("nháp trả lời (spec 2026-12-17 §5.2)", () => {
     }
   });
 
+  it("nothing to answer ⇒ the alert still goes out, Claude is not asked for a draft", async () => {
+    const w = world([waitingThread(1)], [fromOwner("91", "2026-12-12T20:00:00Z", "Dạ e gửi c nha"), msg("91", "2026-12-12T23:51:00Z", "Khách 1", "Dạ em cảm ơn ạ")]);
+    let calls = 0;
+    const result = await runTelegramAlert(deps(w, async () => "KHÔNG", NOW, async () => { calls += 1; return "NHÁP: Dạ"; }));
+    expect(result).toMatchObject({ ok: true, alerts: 1, sent: true, drafts: 0, draftSkip: 1, draftFail: 0 });
+    expect(calls).toBe(0);
+    expect(w.sent).toHaveLength(1);
+  });
+
+  it("Claude says no draft is needed, or leaves a blank to fill ⇒ skipped, not a failure", async () => {
+    for (const answer of ["KHÔNG", "NHÁP: Dạ giá [giá?] ạ"]) {
+      const w = world([waitingThread(1)], [waitingMsg(1)]);
+      const result = await runTelegramAlert(deps(w, async () => "KHÔNG", NOW, async () => answer));
+      expect(result).toMatchObject({ ok: true, alerts: 1, sent: true, drafts: 0, draftSkip: 1, draftFail: 0 });
+      expect(w.gateway.state.drafts).toEqual([]);
+      expect(w.sent).toHaveLength(1);
+    }
+  });
+
   it("a key without the outbox right (403) ⇒ the alert already went out, the job reports down at the draft step", async () => {
     const w = world([waitingThread(1)], [waitingMsg(1)]);
     w.gateway.state.outboxFail = 403;
-    const result = await runTelegramAlert(deps(w, async () => "KHÔNG", NOW, async () => "Dạ ok a"));
+    const result = await runTelegramAlert(deps(w, async () => "KHÔNG", NOW, async () => "NHÁP: Dạ ok a"));
     expect(result).toMatchObject({ ok: false, sent: true, stage: "draft", drafts: 0 });
     expect(w.sent).toHaveLength(1);
     expect(w.kuma[0]?.searchParams.get("status")).toBe("down");
@@ -974,7 +993,7 @@ describe("sự kiện (spec 2026-12-17 §3)", () => {
     expect(quote.dedupe_key).toBe(`alert.quote:q-1:${quote.msg_ids[0]}`);
 
     const dw = world([thread("91", "Khách Chờ 1", [], "user", "2026-12-12T23:51:00Z")], [msg("91", "2026-12-12T23:51:00Z", "Khách 1", "báo giá sao rồi em")]);
-    await runTelegramAlert(deps(dw, async () => "KHÔNG", NOW, async () => "Dạ c đợi e xí nha"));
+    await runTelegramAlert(deps(dw, async () => "KHÔNG", NOW, async () => "NHÁP: Dạ c đợi e xí nha"));
     const draft = dw.gateway.state.drafts[0]!;
     expect(dw.gateway.state.events.map((e) => e.type)).toEqual(["alert.waiting", "reply.draft"]);
     expect(dw.gateway.state.events[1]).toMatchObject({
