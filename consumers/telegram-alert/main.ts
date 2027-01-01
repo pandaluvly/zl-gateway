@@ -1,6 +1,6 @@
 // Job báo gấp qua Telegram: mỗi 15 phút xét đúng một ô 15 phút (group mang nhãn `scope_tags` của profile + MỌI chat riêng), gửi MỘT tin Telegram
 // riêng cho chủ hộp thư nếu có tin cần xem ngay; không có thì không gửi. Coolify Scheduled Task:
-// `node dist-consumers/consumers/telegram-alert/main.js` lúc `*/15 * * * *` UTC; chỉ báo cho ô bắt đầu trong 07:00–22:59 VN, ngoài giờ chỉ push Kuma.
+// `node dist-consumers/consumers/telegram-alert/main.js` lúc `*/15 * * * *` UTC; chỉ báo cho ô bắt đầu trong giờ báo của profile (mặc định 07:00–22:59 VN), ngoài giờ chỉ push Kuma.
 // Thêm: yêu cầu báo giá (thread nhãn `quote.tag` của profile, chữ khớp QUOTE_RE, Claude xác nhận) ⇒ tạo việc "Báo giá cho …" qua POST /v1/tasks
 // và gửi MỘT tin brief riêng kèm nút Xong/Mai, chỉ khi việc mới tạo (created=true). Chạy SAU tin báo gấp của ô.
 // ALERT_GATEWAY_API_KEY phải có quyền `tasks` (key tạo bằng --tasks); thiếu quyền ⇒ createTasks 403 ⇒ job báo down (Kuma), tin báo gấp vẫn đã gửi.
@@ -19,9 +19,10 @@ import { z } from "zod";
 import { logger } from "../../src/logger.js";
 import { buildTaskKeyboard } from "../lib/callbackData.js";
 import { runClaude, runClaudeWithAttachments, type Attachment } from "../lib/claude.js";
+import { claudeEnv, claudeToken, requireClaude } from "../lib/claudeEnv.js";
 import { draftSummary, fallbackReason, postDraft, threadLabel } from "../lib/draftMessage.js";
 import { createEventSink, type EventSink } from "../lib/events.js";
-import { loadProfile, type Profile } from "../lib/profile.js";
+import { loadProfile, type AlertProfile, type Profile } from "../lib/profile.js";
 import { createGatewayClient, latestMessage, type FetchFn, type GatewayClient, type GatewayMessage, type GatewayThread } from "../lib/gateway.js";
 import { parseAutoDraft, worthDrafting, type AutoDraft } from "../lib/draftGate.js";
 import { askedBeforeAck } from "../lib/waiting.js";
@@ -72,7 +73,7 @@ const httpUrl = z.string().refine((value) => {
 export const envSchema = z.object({
   GATEWAY_URL: httpUrl,
   ALERT_GATEWAY_API_KEY: z.string().regex(/^zg_\S+$/),
-  CLAUDE_CODE_OAUTH_TOKEN: z.string().min(1),
+  ...claudeEnv,
   TELEGRAM_BOT_TOKEN: z.string().regex(/^\d+:[A-Za-z0-9_-]{20,}$/),
   DIGEST_TELEGRAM_CHAT_ID: z.string().regex(/^-?\d+$/),
   OWNER_UID: z.string().regex(/^\d+$/),
@@ -81,7 +82,7 @@ export const envSchema = z.object({
   ALERT_KUMA_PUSH_URL: httpUrl.optional(),
   /** "1" ⇒ không tự soạn nháp (nơi khác lo). Tin báo và sự kiện vẫn như thường. Không đặt hoặc "0" ⇒ tự soạn. */
   ALERT_DRAFTS_OFF: z.enum(["0", "1"]).optional(),
-});
+}).superRefine(requireClaude);
 
 export type JobEnv = z.infer<typeof envSchema>;
 
@@ -163,12 +164,10 @@ async function pushKuma(doFetch: FetchFn, url: string | undefined, status: "up" 
   }
 }
 
-/** Giờ VN của mốc đầu ô nằm trong [ACTIVE_FROM_HOUR, ACTIVE_TO_HOUR). */
-export const ACTIVE_FROM_HOUR = 7;
-export const ACTIVE_TO_HOUR = 23;
-export function isActiveWindow(startMs: number): boolean {
+/** Giờ VN của mốc đầu ô nằm trong `[from_hour, to_hour)` của profile. */
+export function isActiveWindow(startMs: number, { from_hour: from, to_hour: to }: Pick<AlertProfile, "from_hour" | "to_hour">): boolean {
   const hour = Number(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Ho_Chi_Minh", hour: "2-digit", hourCycle: "h23" }).format(new Date(startMs)));
-  return hour >= ACTIVE_FROM_HOUR && hour < ACTIVE_TO_HOUR;
+  return hour >= from && hour < to;
 }
 
 /** Trần số lần soạn nháp (gọi Claude) mỗi lượt. */
@@ -204,7 +203,7 @@ async function emitAlertEvents(
   window: ReturnType<typeof windowOf>,
   profile: Profile,
 ): Promise<void> {
-  const reasons = alertReasons(profile.owner);
+  const reasons = alertReasons(profile.owner, profile.alert.wait_hours);
   for (const alert of alerts) {
     const contact = sources.find((item) => item.threadId === alert.thread.id && item.contactReason !== undefined && alert.reasons.includes(item.contactReason));
     const isContact = (reason: string): boolean => sources.some((item) => item.threadId === alert.thread.id && item.contactReason === reason);
@@ -263,15 +262,17 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
     stage = "profile";
     const profile = deps.profile ?? loadProfile(deps.env);
     const owner = profile.owner;
-    const reasons = alertReasons(owner);
+    const waitHours = profile.alert.wait_hours;
+    const reasons = alertReasons(owner, waitHours);
+    const noClaude = env.JOBS_NO_CLAUDE === "1";
     const scopeTags = profile.scope_tags;
-    const summarize = deps.summarize ?? ((prompt: string) => runClaude(prompt, { oauthToken: env.CLAUDE_CODE_OAUTH_TOKEN }));
+    const summarize = deps.summarize ?? ((prompt: string) => runClaude(prompt, { oauthToken: claudeToken(env) }));
     const summarizeWithFiles = deps.summarizeWithFiles
-      ?? ((prompt: string, attachments: readonly Attachment[]) => runClaudeWithAttachments(prompt, attachments, { oauthToken: env.CLAUDE_CODE_OAUTH_TOKEN }));
+      ?? ((prompt: string, attachments: readonly Attachment[]) => runClaudeWithAttachments(prompt, attachments, { oauthToken: claudeToken(env) }));
     const mediaBudget = new MediaBudget();
     const window = windowOf(now);
-    // Chạy cả đêm để Kuma (interval ngắn) bắt được job hỏng, nhưng chỉ báo cho ô bắt đầu trong 07:00–22:59 giờ VN.
-    if (!isActiveWindow(window.start)) {
+    // Chạy cả đêm để Kuma (interval ngắn) bắt được job hỏng, nhưng chỉ báo cho ô bắt đầu trong giờ báo của profile.
+    if (!isActiveWindow(window.start, profile.alert)) {
       await pushKuma(doFetch, kumaUrl, "up", "quiet hours");
       return { ok: true, alerts: 0, messages: 0, rawMessages: 0, claudeCalls: 0, claudeFailures: 0, sent: false, mentionWait: 0, quoteCandidates: 0, quotes: 0, quoteFail: 0, mediaOk: 0, mediaSkip: 0, ...counts() };
     }
@@ -282,7 +283,7 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
     const threadLists: GatewayThread[][] = [];
     const messageLists = [];
     // Từ đầu ô chờ 3 giờ (sớm hơn đầu ô 15 phút): lý do 4 cần tin tag cũ và mọi tin chủ hộp thư sau nó. Các lý do khác vẫn lọc theo ô 15 phút.
-    const since = new Date(waitWindowOf(window).start).toISOString();
+    const since = new Date(waitWindowOf(window, waitHours).start).toISOString();
     for (const tag of scopeTags) {
       // Lọc lại theo nhãn ở client: key `--all` không tự giới hạn group.
       threadLists.push(await listTaggedThreads(gateway, tag));
@@ -315,7 +316,7 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
     for (const hit of hits) mentionSource(inWindow, hit);
 
     // Lý do 4: tag tên trong group, ô chờ 3 giờ, chủ hộp thư chưa nhắn gì sau đó. Dùng cùng dữ liệu đã tải, không gọi thêm gateway.
-    const mentionWaiting = findMentionWaitingHits(allMessages, byId, env.OWNER_UID, window, reasons);
+    const mentionWaiting = findMentionWaitingHits(allMessages, byId, env.OWNER_UID, window, reasons, waitHours);
     mentionWaitCount = mentionWaiting.length;
     hits.push(...mentionWaiting);
     for (const hit of mentionWaiting) mentionSource(allMessages, hit);
@@ -327,9 +328,9 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
     }
 
     // Lý do 3: tin cuối của chat riêng nằm trong ô chờ 3 giờ.
-    for (const thread of waitingCandidates(threads, window)) {
+    for (const thread of waitingCandidates(threads, window, waitHours)) {
       const last: GatewayMessage | null = await latestMessage(gateway, thread);
-      if (last && (isWaitingForOwner(last, env.OWNER_UID, window) || await askedBeforeAck(gateway, last, env.OWNER_UID))) {
+      if (last && (isWaitingForOwner(last, env.OWNER_UID, window, waitHours) || await askedBeforeAck(gateway, last, env.OWNER_UID))) {
         hits.push({ thread, at: Date.parse(last.ts), reason: reasons.waiting });
         hitSources.push({ threadId: thread.id, type: "alert.waiting", msgId: last.msg_id, at: Date.parse(last.ts) });
       }
@@ -346,9 +347,9 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
       threadMessages.set(candidate.thread.id, fetched);
       contexts.set(candidate.thread.id, pickContext(fetched, candidate, window));
     }
-    // Profile không có `quote` ⇒ tắt xét báo giá.
-    const quoteConfig = profile.quote;
-    const keywordQuotes = quoteConfig === null ? [] : findQuoteCandidates(inWindow, byId, env.OWNER_UID, quoteConfig.tag);
+    // Profile không có `quote`, hoặc không có Claude để xác nhận ⇒ tắt xét báo giá.
+    const quoteConfig = noClaude ? null : profile.quote;
+    const keywordQuotes = quoteConfig === null ? [] : findQuoteCandidates(inWindow, byId, env.OWNER_UID, quoteConfig.tag, quoteConfig.keywords);
     // Thêm thread có file tên kiểu báo giá / hợp đồng / đề nghị thanh toán (spec 2026-12-17 §2).
     const quoteCandidates = quoteConfig === null ? [] : [...keywordQuotes, ...findQuoteFileCandidates(inWindow, byId, env.OWNER_UID, keywordQuotes, quoteConfig.tag)];
     quoteCandidateCount = quoteCandidates.length;
@@ -358,9 +359,10 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
     // Tuần tự: một lần gọi Claude mỗi thread có tin khớp.
     for (const candidate of candidates) {
       const at = Math.min(...candidate.matches.map((message) => Date.parse(message.ts)));
-      const reason = await keywordReason(candidate, contexts.get(candidate.thread.id) ?? [], env.OWNER_UID, summarize, owner);
-      claudeCalls += 1;
-      if (reason === undefined) claudeFailures += 1;
+      // Không có Claude ⇒ báo với lý do cố định, không tính là Claude lỗi.
+      const reason = noClaude ? undefined : await keywordReason(candidate, contexts.get(candidate.thread.id) ?? [], env.OWNER_UID, summarize, owner);
+      if (!noClaude) claudeCalls += 1;
+      if (!noClaude && reason === undefined) claudeFailures += 1;
       if (reason !== null) {
         hits.push({ thread: candidate.thread, at, reason: reason ?? reasons.keywordFallback });
         const first = candidate.matches.find((message) => Date.parse(message.ts) === at) ?? candidate.matches[0];
@@ -444,7 +446,7 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
 
     // Nháp trả lời: sau tin báo (và báo giá). Lỗi gateway/Telegram ở đây ném ra (job down) nhưng các tin trước đã đi.
     // ALERT_DRAFTS_OFF=1: trợ lý ngoài (đọc alert.waiting, alert.mention) lo phần trả lời, job chỉ báo.
-    const draftsOff = env.ALERT_DRAFTS_OFF === "1";
+    const draftsOff = noClaude || env.ALERT_DRAFTS_OFF === "1";
     let draftAttempts = 0;
     for (const alert of draftsOff ? [] : alerts) {
       const reason = draftReasonOf(alert, reasons);
@@ -461,7 +463,7 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
         continue;
       }
       draftAttempts += 1;
-      const answer = await autoDraft({ thread: alert.thread, context, ownerUid: env.OWNER_UID, reason: reason.kind, intent: null, owner, replyStyle: profile.reply_style }, summarize);
+      const answer = await autoDraft({ thread: alert.thread, context, ownerUid: env.OWNER_UID, reason: reason.kind, intent: null, owner, replyStyle: profile.reply_style, waitHours }, summarize);
       if (answer === null) {
         draftFail += 1;
         continue;

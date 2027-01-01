@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import { logger } from "../../src/logger.js";
 import { runClaude, runClaudeWithAttachments, type Attachment } from "../lib/claude.js";
+import { claudeEnv, claudeToken, requireClaude } from "../lib/claudeEnv.js";
 import { isTaskId } from "../lib/callbackData.js";
 import { createGatewayClient, type FetchFn, type GatewayTask, type NewTask } from "../lib/gateway.js";
 import { activeDirectThreads, listDirectThreads, listTaggedThreads, loadDirectMessages } from "../lib/scope.js";
@@ -48,6 +49,9 @@ import {
 } from "./digest.js";
 import { isUpcoming, parseExtraction, taskFingerprint, type ExtractedEvent, type Extraction } from "./extract.js";
 
+/** Kết quả khi chạy không có Claude: không việc, không hẹn; khác với null (Claude lỗi). */
+const NO_EXTRACTION: Extraction = { tasks: [], events: [], done: [] };
+
 const httpUrl = z.string().refine((value) => {
   try {
     return ["http:", "https:"].includes(new URL(value).protocol);
@@ -60,14 +64,14 @@ const httpUrl = z.string().refine((value) => {
 export const envSchema = z.object({
   GATEWAY_URL: httpUrl,
   DIGEST_GATEWAY_API_KEY: z.string().regex(/^zg_\S+$/),
-  CLAUDE_CODE_OAUTH_TOKEN: z.string().min(1),
+  ...claudeEnv,
   TELEGRAM_BOT_TOKEN: z.string().regex(/^\d+:[A-Za-z0-9_-]{20,}$/),
   DIGEST_TELEGRAM_CHAT_ID: z.string().regex(/^-?\d+$/),
   OWNER_UID: z.string().regex(/^\d+$/),
   DIGEST_KUMA_PUSH_URL: httpUrl.optional(),
   /** "1" ⇒ không gửi Telegram, chỉ phát `digest.morning`. Không đặt hoặc "0" ⇒ gửi như thường. */
   DIGEST_TELEGRAM_OFF: z.enum(["0", "1"]).optional(),
-});
+}).superRefine(requireClaude);
 
 export type JobEnv = z.infer<typeof envSchema>;
 
@@ -191,10 +195,11 @@ export async function runTelegramDigest(deps: JobDeps): Promise<JobResult> {
     const profile = deps.profile ?? loadProfile(deps.env);
     const owner = profile.owner;
     const telegramOff = env.DIGEST_TELEGRAM_OFF === "1";
+    const noClaude = env.JOBS_NO_CLAUDE === "1";
     const texts = digestTexts(owner, profile.digest_sections);
-    const summarize = deps.summarize ?? ((prompt: string) => runClaude(prompt, { oauthToken: env.CLAUDE_CODE_OAUTH_TOKEN }));
+    const summarize = deps.summarize ?? ((prompt: string) => runClaude(prompt, { oauthToken: claudeToken(env) }));
     const summarizeWithFiles = deps.summarizeWithFiles
-      ?? ((prompt: string, attachments: readonly Attachment[]) => runClaudeWithAttachments(prompt, attachments, { oauthToken: env.CLAUDE_CODE_OAUTH_TOKEN }));
+      ?? ((prompt: string, attachments: readonly Attachment[]) => runClaudeWithAttachments(prompt, attachments, { oauthToken: claudeToken(env) }));
     const mediaBudget = new MediaBudget();
 
     stage = "gateway";
@@ -249,6 +254,11 @@ export async function runTelegramDigest(deps: JobDeps): Promise<JobResult> {
       for (const entry of activity) {
         const given = (openByThread.get(entry.thread.id) ?? []).slice(0, MAX_OPEN_IN_PROMPT);
         let extraction: Extraction | null = null;
+        // Không có Claude: chỉ đếm tin và ai đang chờ, không gọi, không tính là lỗi.
+        if (noClaude) {
+          pendings.push({ entry, given, extraction: NO_EXTRACTION, upcoming: [] });
+          continue;
+        }
         try {
           // Ảnh/PDF người khác gửi trong 24 giờ (spec 2026-12-17 §2). Không có tệp ⇒ đường cũ y nguyên.
           const selection = selectMedia(entry.messages, env.OWNER_UID);

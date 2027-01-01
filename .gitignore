@@ -9,6 +9,8 @@ coverage/
 .pnpm-store/
 .worktrees/
 dist-consumers/
+# Profile của chủ hộp thư do ./setup.sh jobs tạo
+/profile/
 
 # Luật agent cục bộ (không đưa lên repo public)
 AGENTS.md

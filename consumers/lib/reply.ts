@@ -37,6 +37,8 @@ export type ReplyContext = Readonly<{
 }>;
 
 export type ReplyInput = Readonly<{
+  /** Mốc chờ ghi trong prompt (`alert.wait_hours` của profile); không đưa ⇒ 3. */
+  waitHours?: number;
   thread: Pick<GatewayThread, "type" | "name">;
   context: ReplyContext;
   ownerUid: string;
@@ -82,9 +84,9 @@ export function replyLine(message: GatewayMessage, ownerUid: string, owner: Owne
   return `${formatVnDateTime(new Date(message.ts))} ${sender}: ${clampChars(text || NO_TEXT, REPLY_LINE_LIMIT)}`;
 }
 
-const reasonPrompt = (name: string): Record<ReplyReason, string> => ({
-  waiting: `Người này nhắn riêng cho ${name}, đã hơn 3 giờ chưa thấy ${name} trả lời. Viết tin trả lời đúng (các) tin cuối của họ.`,
-  mention: `Có người tag tên ${name} trong group này, đã 3 giờ chưa thấy ${name} trả lời. Viết tin trả lời đúng tin tag tên ${name}, mở đầu bằng @tên người đó.`,
+const reasonPrompt = (name: string, waitHours: number): Record<ReplyReason, string> => ({
+  waiting: `Người này nhắn riêng cho ${name}, đã hơn ${waitHours} giờ chưa thấy ${name} trả lời. Viết tin trả lời đúng (các) tin cuối của họ.`,
+  mention: `Có người tag tên ${name} trong group này, đã ${waitHours} giờ chưa thấy ${name} trả lời. Viết tin trả lời đúng tin tag tên ${name}, mở đầu bằng @tên người đó.`,
   asked: `${name} nhờ soạn một tin để gửi vào cuộc chat này.`,
 });
 
@@ -121,7 +123,7 @@ export function buildReplyPrompt(input: ReplyInput): string {
   return [
     `Bạn soạn giúp ${name}${w.alias === null ? "" : ` (${w.alias})`} MỘT tin nhắn Zalo để ${name} tự đọc lại rồi mới gửi. Cuộc chat: ${kind} "${label(input.thread.name, UNNAMED_THREAD).replace(/"/g, "'")}" (giờ Việt Nam).`,
     `${name} là chủ hộp thư này; các tin của chính ${name} được đánh dấu ${w.label}.`,
-    `Lý do cần trả lời: ${reasonPrompt(name)[input.reason]}`,
+    `Lý do cần trả lời: ${reasonPrompt(name, input.waitHours ?? 3)[input.reason]}`,
     ...(intent === "" ? [] : [`${name} đã nói ý muốn trả lời trong khối <y_chu>: tin nhắn phải nói đúng ý đó, không thêm ý khác.`]),
     "",
     "Luật cho tin nhắn:",

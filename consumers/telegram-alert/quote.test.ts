@@ -12,6 +12,14 @@ const msg = (threadId: string, sender: string, text: string | null, over: Partia
   ({ msg_id: String(seq++), thread_id: threadId, sender_uid: `uid-${sender}`, sender_name: sender, ts: "2026-12-14T02:50:00Z", type: "webchat", text, recalled_at: null, mentioned: false, hasRaw: false, ...over });
 const THREADS = new Map([thread("s1", "Khách Một", ["nang"]), thread("s2", "Nắng Nội Bộ", ["nang", "bep"], "user"), thread("o1", "Bếp", ["bep"])].map((t) => [t.id, t]));
 
+describe("quote keywords of the profile", () => {
+  it("replace the built-in list, ignore case and Unicode form, and are not regular expressions", () => {
+    expect(hasQuoteKeyword("Cho chị hỏi HỌC PHÍ".normalize("NFD"), ["học phí"])).toBe(true);
+    expect(hasQuoteKeyword("báo giá giúp chị", ["học phí"])).toBe(false);
+    expect(hasQuoteKeyword("bao nhiêu", ["bao.*"])).toBe(false);
+  });
+});
+
 describe("QUOTE_RE", () => {
   it.each([
     "Cho em xin báo giá sân khấu",

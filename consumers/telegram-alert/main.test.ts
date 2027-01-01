@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GatewayMessage, GatewayThread } from "../lib/gateway.js";
+import type { Profile } from "../lib/profile.js";
 import { createFakeGateway } from "../testing/fakeGateway.js";
 import { draftKeyboard, formatDraftMessage } from "../lib/draftMessage.js";
 import type { GatewayDraft } from "../lib/gateway.js";
 import { DRAFT_MAX_PER_RUN, EnvError, isActiveWindow, main, parseEnv, runTelegramAlert, type JobDeps } from "./main.js";
-import { FALLBACK_REASON, KEYWORD_FALLBACK_REASON, MENTION_WAITING_REASON, TEST_PROFILE_ENV, TEST_REPLY_STYLE as REPLY_STYLE, WAITING_REASON } from "../testing/profile.js";
+import { FALLBACK_REASON, KEYWORD_FALLBACK_REASON, MENTION_WAITING_REASON, TEST_PROFILE, TEST_PROFILE_ENV, TEST_REPLY_STYLE as REPLY_STYLE, WAITING_REASON } from "../testing/profile.js";
 
 const GW = "http://gw.test";
 const KEY = "zg_alert_test_key";
@@ -491,10 +492,10 @@ describe("telegram-alert job", () => {
 
 describe("quiet hours", () => {
   it("07:00 – 22:59 VN là giờ báo; ngoài giờ chỉ push Kuma up, không gọi gateway", async () => {
-    expect(isActiveWindow(Date.parse("2026-12-13T00:00:00Z"))).toBe(true); // 07:00 VN
-    expect(isActiveWindow(Date.parse("2026-12-13T15:45:00Z"))).toBe(true); // 22:45 VN
-    expect(isActiveWindow(Date.parse("2026-12-13T16:00:00Z"))).toBe(false); // 23:00 VN
-    expect(isActiveWindow(Date.parse("2026-12-12T23:45:00Z"))).toBe(false); // 06:45 VN
+    expect(isActiveWindow(Date.parse("2026-12-13T00:00:00Z"), TEST_PROFILE.alert)).toBe(true); // 07:00 VN
+    expect(isActiveWindow(Date.parse("2026-12-13T15:45:00Z"), TEST_PROFILE.alert)).toBe(true); // 22:45 VN
+    expect(isActiveWindow(Date.parse("2026-12-13T16:00:00Z"), TEST_PROFILE.alert)).toBe(false); // 23:00 VN
+    expect(isActiveWindow(Date.parse("2026-12-12T23:45:00Z"), TEST_PROFILE.alert)).toBe(false); // 06:45 VN
     const w = world(THREADS, MESSAGES);
     const result = await runTelegramAlert({ ...deps(w), now: () => new Date("2026-12-13T18:07:00Z") });
     expect(result).toMatchObject({ ok: true, sent: false, alerts: 0 });
@@ -1053,5 +1054,52 @@ describe("profile (spec 2026-12-17 §4)", () => {
       expect(w.gateway.state.calls).toHaveLength(0);
       expect(await main(deps(world(THREADS, MESSAGES, { env: { JOBS_PROFILE: value } as Partial<typeof ENV> })))).toBe(1);
     }
+  });
+});
+
+describe("alert settings of the profile", () => {
+  const withAlert = (alert: Partial<Profile["alert"]>): Profile => ({ ...TEST_PROFILE, alert: { ...TEST_PROFILE.alert, ...alert } });
+
+  it("reminds after wait_hours and says that number, for a direct chat and for a tag in a group", async () => {
+    // Lượt 10:07 VN, chờ 1 giờ: ô chờ là [08:45, 09:00) VN.
+    const w = world(
+      [thread("u1", "Khách Một", [], "user", "2026-12-13T01:50:00Z"), thread("g1", "Nắng Ekip", ["nang"])],
+      [msg("u1", "2026-12-13T01:50:00Z", "Khách Một", "mai giao được chưa em?"), msg("g1", "2026-12-13T01:51:00Z", "Lan", "@Mèo Minh xem giúp")],
+    );
+    const prompts: string[] = [];
+    const result = await runTelegramAlert({ ...deps(w, undefined, new Date("2026-12-13T03:07:00Z"), async (prompt) => { prompts.push(prompt); return null; }), profile: withAlert({ wait_hours: 1 }) });
+    expect(result.ok).toBe(true);
+    expect(w.sent[0]?.text).toContain("chờ anh trả lời hơn 1 giờ");
+    expect(w.sent[0]?.text).toContain("trong group, 1 giờ chưa thấy anh trả lời");
+    expect(prompts.join()).toContain("đã hơn 1 giờ chưa thấy Minh trả lời");
+  });
+
+  it("stays quiet outside from_hour and to_hour", async () => {
+    const w = world([thread("u1", "Khách Một", [], "user", "2026-12-13T02:50:00Z")], [msg("u1", "2026-12-13T02:50:00Z", "Khách Một", "gấp em ơi")]);
+    await runTelegramAlert({ ...deps(w, async () => "BÁO: gấp", new Date("2026-12-13T03:07:00Z")), profile: withAlert({ from_hour: 12 }) });
+    expect(w.sent).toEqual([]);
+    expect(w.kuma[0]?.searchParams.get("msg")).toBe("quiet hours");
+  });
+});
+
+describe("without Claude (JOBS_NO_CLAUDE=1)", () => {
+  const env = { ...ENV, CLAUDE_CODE_OAUTH_TOKEN: undefined, JOBS_NO_CLAUDE: "1" };
+
+  it("has to be chosen: a missing token alone still stops the job", () => {
+    expect(() => parseEnv({ ...env, JOBS_NO_CLAUDE: undefined })).toThrow(/CLAUDE_CODE_OAUTH_TOKEN/);
+    expect(() => parseEnv(env)).not.toThrow();
+  });
+
+  it("still reports keywords and waiting chats, without drafts, quotes or Claude failures", async () => {
+    const w = world(
+      [thread("g1", "Nắng Khách", ["nang"]), thread("u1", "Khách Chờ", [], "user", "2026-12-12T23:50:00Z")],
+      [msg("g1", "2026-12-13T02:50:00Z", "Lan", "báo giá gấp giúp chị"), msg("u1", "2026-12-12T23:50:00Z", "Khách Chờ", "mấy giờ giao vậy em?")],
+    );
+    const ask = vi.fn(async () => "KHÔNG");
+    const result = await runTelegramAlert({ env: { ...w.env, ...env }, fetch: w.fetchMock, summarize: ask, now: () => new Date("2026-12-13T03:07:00Z"), profile: TEST_PROFILE });
+    expect(result).toMatchObject({ ok: true, alerts: 2, claudeCalls: 0, claudeFailures: 0, quotes: 0, drafts: 0 });
+    expect(ask).not.toHaveBeenCalled();
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]?.text).toContain("có từ khoá gấp, anh mở Zalo xem");
   });
 });

@@ -6,9 +6,11 @@ Gateway chạy đủ khi đứng một mình. Ai có trợ lý riêng (Hermes, b
 1. **Gateway lo Zalo:** lưu và tìm tin, gửi tin, phân quyền, phát hiện việc cần chú ý, phát sự kiện. Không biết gì về nghiệp vụ riêng của chủ hộp thư ngoài profile.
 2. **Trợ lý lo phần cần hiểu việc của chủ:** soạn trả lời theo lịch sử, tính giá, mail, lịch, CRM. Trợ lý chỉ đi qua API và sự kiện, không đọc database.
 3. **Mỗi loại tin chỉ một bên nhắn cho chủ hộp thư.** Hai bên cùng làm được thì tắt một bên.
-4. **Công tắc mặc định là bật.** Cài gateway mà không đặt gì thêm là đủ dùng. Tắt tự soạn nháp thì tin báo và sự kiện báo vẫn có; bỏ hẳn Scheduled Task của một job thì sự kiện của job đó cũng không còn.
+4. **Công tắc mặc định là bật.** Cài gateway và các job (`./setup.sh jobs`, hoặc Scheduled Task trên Coolify) mà không đặt gì thêm là đủ dùng. Tắt tự soạn nháp thì tin báo và sự kiện báo vẫn có; bỏ hẳn một job thì sự kiện của job đó cũng không còn.
 
 ## Bảng chia việc
+
+Cột cuối ghi cho Coolify. Cài bằng Docker Compose thì bỏ một job bằng `JOBS_OFF=<tên job>` trong `.env.jobs`.
 
 | Việc | Chỉ có gateway | Có trợ lý riêng | Cách tắt ở gateway |
 |---|---|---|---|

@@ -11,7 +11,8 @@ import { neutralizeTags } from "../lib/promptSafe.js";
 
 export const SLOT_MS = 15 * 60 * 1000;
 const HOUR_MS = 60 * 60 * 1000;
-export const WAIT_MS = 3 * HOUR_MS;
+/** Mốc chờ mặc định; profile đổi được bằng `alert.wait_hours`. */
+export const WAIT_HOURS = 3;
 export const CONTEXT_MS = 2 * HOUR_MS;
 export const CONTEXT_LIMIT = 20;
 export const MATCH_LIMIT = 20;
@@ -19,12 +20,12 @@ export const PROMPT_TEXT_LIMIT = 500;
 export const REASON_LIMIT = 120;
 
 /** Câu lý do cố định, theo cách gọi chủ hộp thư của profile. */
-export function alertReasons(owner: OwnerProfile) {
+export function alertReasons(owner: OwnerProfile, waitHours: number = WAIT_HOURS) {
   const call = ownerWords(owner).call;
   return {
     mention: `nhắc tên ${call} trong group`,
-    waiting: `chờ ${call} trả lời hơn 3 giờ`,
-    mentionWaiting: `tag tên ${call} trong group, 3 giờ chưa thấy ${call} trả lời`,
+    waiting: `chờ ${call} trả lời hơn ${waitHours} giờ`,
+    mentionWaiting: `tag tên ${call} trong group, ${waitHours} giờ chưa thấy ${call} trả lời`,
     keywordFallback: `có từ khoá gấp, ${call} mở Zalo xem`,
   } as const;
 }
@@ -47,8 +48,11 @@ export function windowOf(now: Date): Window {
 
 const inRange = (ts: number, from: number, to: number): boolean => ts >= from && ts < to;
 
-/** Ô cho lý do 3: `[mốc − 3h15m, mốc − 3h)`. */
-export const waitWindowOf = (window: Window): Window => ({ start: window.end - WAIT_MS - SLOT_MS, end: window.end - WAIT_MS });
+/** Ô cho lý do 3, 4: `[mốc − giờ chờ − 15 phút, mốc − giờ chờ)`; mặc định chờ 3 giờ. */
+export const waitWindowOf = (window: Window, waitHours: number = WAIT_HOURS): Window => {
+  const end = window.end - waitHours * HOUR_MS;
+  return { start: end - SLOT_MS, end };
+};
 
 // ── Lý do 1: nhắc tên chủ hộp thư ────────────────────────────────────────────────────────────────────────────
 
@@ -225,8 +229,8 @@ export function parseUrgency(result: string | null): Urgency | null {
 // ── Lý do 3: chờ trả lời quá 3 giờ ────────────────────────────────────────────────────────────────────
 
 /** Thread chat riêng có tin cuối (last_message_at = ts lớn nhất đã lưu) rơi vào ô `[mốc − 3h15m, mốc − 3h)`. */
-export function waitingCandidates(threads: readonly GatewayThread[], window: Window): GatewayThread[] {
-  const wait = waitWindowOf(window);
+export function waitingCandidates(threads: readonly GatewayThread[], window: Window, waitHours: number = WAIT_HOURS): GatewayThread[] {
+  const wait = waitWindowOf(window, waitHours);
   return threads.filter((thread) => {
     if (thread.type !== "user" || !thread.last_message_at) return false;
     return inRange(Date.parse(thread.last_message_at), wait.start, wait.end);
@@ -237,9 +241,9 @@ export function waitingCandidates(threads: readonly GatewayThread[], window: Win
  * Tin cuối của chat riêng nằm trong ô chờ và không phải của chủ hộp thư ⇒ chủ hộp thư chưa trả lời (tin cuối thì không có tin chủ hộp thư sau nó).
  * Tin chỉ để xác nhận (ok, dạ, cảm ơn, sticker, emoji…) không đòi trả lời nên không tính.
  */
-export function isWaitingForOwner(last: GatewayMessage | null, ownerUid: string, window: Window): boolean {
+export function isWaitingForOwner(last: GatewayMessage | null, ownerUid: string, window: Window, waitHours: number = WAIT_HOURS): boolean {
   if (last === null || last.sender_uid === ownerUid || isAckOnly(last)) return false;
-  const wait = waitWindowOf(window);
+  const wait = waitWindowOf(window, waitHours);
   return inRange(Date.parse(last.ts), wait.start, wait.end);
 }
 
@@ -250,8 +254,8 @@ export function isWaitingForOwner(last: GatewayMessage | null, ownerUid: string,
  * không có tin nào của chủ hộp thư sau tin đó. `messages` phải gồm cả tin sau ô chờ (từ đầu ô chờ tới nay).
  * Mỗi group một hit (tin tag sớm nhất còn chưa được trả lời), cùng ô với lý do 3 nên mỗi tin chỉ được nhắc đúng một lần.
  */
-export function findMentionWaitingHits(messages: readonly AlertMessage[], threads: ReadonlyMap<string, GatewayThread>, ownerUid: string, window: Window, reasons: AlertReasons): Hit[] {
-  const wait = waitWindowOf(window);
+export function findMentionWaitingHits(messages: readonly AlertMessage[], threads: ReadonlyMap<string, GatewayThread>, ownerUid: string, window: Window, reasons: AlertReasons, waitHours: number = WAIT_HOURS): Hit[] {
+  const wait = waitWindowOf(window, waitHours);
   const lastOwnerAt = new Map<string, number>();
   for (const message of messages) {
     if (message.sender_uid !== ownerUid) continue;

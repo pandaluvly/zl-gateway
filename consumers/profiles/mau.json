@@ -8,6 +8,7 @@
   "scope_tags": [],
   "digest_sections": [],
   "weekly_sections": [],
+  "alert": { "from_hour": 7, "to_hour": 23, "wait_hours": 3 },
   "quote": null,
   "reply_style": null,
   "sheet_daily": null

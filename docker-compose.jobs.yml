@@ -1,0 +1,28 @@
+# Các job Telegram: báo tin gấp, bản tin sáng, chốt tối, tổng kết tuần, bot hỏi đáp. Chạy ./setup.sh jobs để bật, đừng sửa tay COMPOSE_FILE.
+# Container này không có SESSION_ENC_KEY và mật khẩu database, chỉ đọc gateway bằng key riêng ghi trong .env.jobs.
+services:
+  jobs:
+    build:
+      context: .
+      dockerfile: consumers/Dockerfile
+    image: zl-gateway-jobs:local
+    restart: unless-stopped
+    init: true
+    security_opt: ["no-new-privileges:true"]
+    command: ["node", "dist-consumers/consumers/scheduler/main.js"]
+    # Key đọc gateway, uid và tên Zalo của bạn, token Claude, giờ chạy.
+    env_file: .env.jobs
+    environment:
+      GATEWAY_URL: http://gateway:8790
+      JOBS_PROFILE: chu
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:?chạy ./setup.sh jobs trước}
+      DIGEST_TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:?chạy ./setup.sh jobs trước}
+      CONFIRM_CHANNEL: ${CONFIRM_CHANNEL:-}
+      CONFIRM_TELEGRAM_RECEIVE: ${CONFIRM_TELEGRAM_RECEIVE:-}
+      # Chỉ đưa cờ "có bot riêng", không đưa token.
+      CONFIRM_OWN_BOT: ${CONFIRM_TELEGRAM_BOT_TOKEN:+1}
+    volumes:
+      - ./profile:/app/dist-consumers/consumers/profiles:ro
+    depends_on:
+      gateway:
+        condition: service_healthy

@@ -276,8 +276,9 @@ export type MessagePage = { data: Message[]; next_cursor: string | null; last_cu
 export type Health = { listener: string; last_message_at: string | null; db: "ok" | "down" };
 
 export type ThreadsParams = { tag?: string; type?: "group" | "user"; q?: string; limit?: number; cursor?: string };
-export type ThreadMessagesParams = { since?: Time; until?: Time; limit?: number; cursor?: string; include?: "raw" };
-export type MessagesParams = { tag?: string; sender?: string; since?: Time; limit?: number; cursor?: string; include?: "raw" };
+/** `order` mặc định `asc`: cũ trước. Muốn tin mới nhất thì `order: "desc"`. */
+export type ThreadMessagesParams = { since?: Time; until?: Time; limit?: number; cursor?: string; include?: "raw"; order?: "asc" | "desc" };
+export type MessagesParams = { tag?: string; sender?: string; since?: Time; limit?: number; cursor?: string; include?: "raw"; order?: "asc" | "desc" };
 export type SearchParams = { q: string; tag?: string; thread?: string; sender?: string; from?: Time; to?: Time; limit?: number; include?: "raw" };
 export type PeopleParams = { q?: string; limit?: number; cursor?: string };
 

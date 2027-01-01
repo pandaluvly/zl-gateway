@@ -57,6 +57,7 @@ const text = { type: "string", minLength: 1, maxLength: 200 } as const;
 const time = { type: "string", format: "date-time" } as const;
 const cursor = { type: "string", minLength: 1, maxLength: 600 } as const;
 const include = { type: "string", enum: ["raw"] } as const;
+const order = { type: "string", enum: ["asc", "desc"], default: "asc" } as const;
 const limit = (maximum: number, fallback: number) => ({ type: "integer", minimum: 1, maximum, default: fallback }) as const;
 const querystring = (properties: object, required: string[] = []) =>
   ({ querystring: { type: "object", additionalProperties: false, properties, required } });
@@ -86,10 +87,12 @@ const THREAD_COLUMNS = `t.id, t.type, t.name,
   ARRAY(SELECT tt.tag FROM thread_tags tt WHERE tt.thread_id = t.id ORDER BY tt.tag) AS tags,
   t.member_count, t.last_message_at`;
 
-type MessageQuery = { tag?: string; sender?: string; since?: string; until?: string; limit: number; cursor?: string; include?: "raw" };
+type MessageQuery = { tag?: string; sender?: string; since?: string; until?: string; limit: number; cursor?: string; include?: "raw"; order?: "asc" | "desc" };
 
 async function messagePage(pool: Pool, key: ApiKey, query: MessageQuery, threadId?: string) {
   const after = parseCursor(query.cursor, MESSAGE_CURSOR_ID);
+  // Hai chuỗi cố định, không ghép chữ của request vào SQL.
+  const [direction, beyond] = query.order === "desc" ? ["DESC", "<"] : ["ASC", ">"];
   const params: unknown[] = [];
   const where = [inScope(key.scope, "m.thread_id", params)];
   if (threadId !== undefined) where.push(`m.thread_id = $${params.push(threadId)}`);
@@ -97,10 +100,10 @@ async function messagePage(pool: Pool, key: ApiKey, query: MessageQuery, threadI
   if (query.sender) where.push(`m.sender_uid = $${params.push(query.sender)}`);
   if (query.since) where.push(`m.ts >= $${params.push(query.since)}::timestamptz`);
   if (query.until) where.push(`m.ts < $${params.push(query.until)}::timestamptz`);
-  if (after) where.push(`(m.ts, m.id) > ($${params.push(after.ts)}::timestamptz, $${params.push(after.id)}::bigint)`);
+  if (after) where.push(`(m.ts, m.id) ${beyond} ($${params.push(after.ts)}::timestamptz, $${params.push(after.id)}::bigint)`);
   const result = await pool.query<MessageRow & { cursor_ts: string; cursor_id: string }>(
     `SELECT ${messageColumns(key.scope.all && query.include === "raw")}, ${cursorTimestampSql("m.ts")} AS cursor_ts, m.id::text AS cursor_id
-     FROM messages m WHERE ${where.join(" AND ")} ORDER BY m.ts, m.id LIMIT $${params.push(query.limit + 1)}`,
+     FROM messages m WHERE ${where.join(" AND ")} ORDER BY m.ts ${direction}, m.id ${direction} LIMIT $${params.push(query.limit + 1)}`,
     params,
   );
   return toPage(result.rows.map(withMessageExtras), query.limit, query.cursor ?? null);
@@ -178,7 +181,7 @@ export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => 
 
   v1.get<{ Params: { id: string }; Querystring: MessageQuery }>(
     "/threads/:id/messages",
-    { schema: querystring({ since: time, until: time, limit: limit(500, 100), cursor, include }) },
+    { schema: querystring({ since: time, until: time, limit: limit(500, 100), cursor, include, order }) },
     async (request) => {
       const key = keyOf(request);
       const thread = await visibleThread(pool, key, request.params.id);
@@ -190,7 +193,7 @@ export const v1Routes = ({ pool, encryptionKey, resolveHost, zaloClient = () => 
 
   v1.get<{ Querystring: MessageQuery }>(
     "/messages",
-    { schema: querystring({ tag: text, sender: { type: "string", pattern: "^\\d{1,30}$" }, since: time, limit: limit(500, 100), cursor, include }) },
+    { schema: querystring({ tag: text, sender: { type: "string", pattern: "^\\d{1,30}$" }, since: time, limit: limit(500, 100), cursor, include, order }) },
     async (request) => {
       const page = await messagePage(pool, keyOf(request), request.query);
       request.rowsReturned = page.data.length;

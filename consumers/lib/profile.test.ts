@@ -15,6 +15,7 @@ const HOA: Profile = {
   digest_sections: [{ tag: "tiem-hoa", title: "Tiệm hoa", types: ["group", "user"] }],
   weekly_sections: [{ title: "Tiệm hoa", tags: ["tiem-hoa"] }],
   quote: null,
+  alert: { from_hour: 7, to_hour: 23, wait_hours: 3 },
   reply_style: null,
   sheet_daily: null,
 };
@@ -56,7 +57,7 @@ describe("loadProfile", () => {
     const minimal = { ...rest, sheet_daily: undefined, owner: { name: owner.name, call: owner.call, self: owner.self }, quote: { tag: "tiem-hoa", company: "Tiệm Hoa", business: "chủ tiệm hoa" } };
     const parsed = loadProfile({ JOBS_PROFILE: JSON.stringify(minimal) });
     expect(parsed.owner.alias).toBeNull();
-    expect(parsed.quote).toEqual({ tag: "tiem-hoa", company: "Tiệm Hoa", business: "chủ tiệm hoa", brief_note: null });
+    expect(parsed.quote).toEqual({ tag: "tiem-hoa", company: "Tiệm Hoa", business: "chủ tiệm hoa", brief_note: null, keywords: null });
     expect(parsed.sheet_daily).toBeNull();
     const withSheet = loadProfile({ JOBS_PROFILE: JSON.stringify({ ...HOA, sheet_daily: { tags: ["tiem-hoa"], tab: "Zalo mỗi ngày" } }) });
     expect(withSheet.sheet_daily).toEqual({ tags: ["tiem-hoa"], tab: "Zalo mỗi ngày", summary: null });
@@ -98,6 +99,25 @@ describe("loadProfile", () => {
       expect((caught as Error).message).toMatch(message);
       expect((caught as Error).message).not.toContain("BÍ-MẬT");
     }
+  });
+});
+
+describe("alert and quote.keywords", () => {
+  const old: Record<string, unknown> = { ...HOA };
+  delete old.alert;
+  const quote = { tag: "tiem-hoa", company: "Tiệm", business: "chủ tiệm" };
+
+  it("keeps the old behaviour for a profile written before these fields existed", () => {
+    expect(parseProfile({ ...old, quote }, "x")).toMatchObject({ alert: { from_hour: 7, to_hour: 23, wait_hours: 3 }, quote: { keywords: null } });
+    expect(parseProfile({ ...old, alert: { wait_hours: 1 } }, "x").alert).toEqual({ from_hour: 7, to_hour: 23, wait_hours: 1 });
+  });
+
+  it.each([{ from_hour: 22, to_hour: 6 }, { wait_hours: 0 }, { wait_hours: 1.5 }, { to_hour: 25 }, { gio: 1 }])("rejects %o", (alert) => {
+    expect(() => parseProfile({ ...old, alert }, "x")).toThrow(/alert/);
+  });
+
+  it("rejects an empty keyword list", () => {
+    expect(() => parseProfile({ ...old, quote: { ...quote, keywords: [] } }, "x")).toThrow(/quote\.keywords/);
   });
 });
 

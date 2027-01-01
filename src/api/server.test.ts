@@ -215,6 +215,26 @@ describe.skipIf(!testDatabaseUrl)("API v1", () => {
     expect(thread.data.map((message) => message.msg_id)).toEqual(["p-1", "p-4", "p-7"]);
   });
 
+  it("reads newest first with order=desc, pages back to the oldest and stays in scope", async () => {
+    // Dữ liệu của test ngay trên: 250 tin, cứ 5 tin chung một mốc.
+    const list = async (url: string) => (await get(url)).json<Page>();
+    const seen: string[] = [];
+    let cursor = "";
+    for (let pages = 0; pages < 100; pages += 1) {
+      const page = await list(`/v1/messages?since=2027-01-01T00:00:00Z&order=desc&limit=7${cursor ? `&cursor=${cursor}` : ""}`);
+      seen.push(...page.data.map((message) => message.msg_id));
+      if (!page.next_cursor) break;
+      cursor = page.next_cursor;
+    }
+    const all = (await list("/v1/messages?since=2027-01-01T00:00:00Z&limit=500")).data.map((message) => message.msg_id);
+    expect(seen).toEqual([...all].reverse());
+    expect(seen[0]).toBe("p-new");
+
+    const thread = await list("/v1/threads/g-noibo/messages?order=desc&limit=2&until=2027-01-01T00:00:02Z&since=2027-01-01T00:00:00Z");
+    expect(thread.data.map((message) => message.msg_id)).toEqual(["p-7", "p-4"]);
+    expect((await get("/v1/messages?order=moi")).statusCode).toBe(400);
+  });
+
   it("shows only people present in scope, with aliases and without global activity times", async () => {
     const uids = async (url: string, key?: string) => (await get(url, key)).json<{ data: { uid: string }[] }>().data.map((person) => person.uid);
     expect(await uids("/v1/people")).toEqual(["lurker", "partner"]);

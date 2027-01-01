@@ -12,7 +12,7 @@ Những thứ sau là dữ liệu cá nhân hay khoá của chủ cũ. **Không*
 Chỉ chuyển **code** (repo git). Người mới tự tạo mọi thứ còn lại.
 
 ## Cách nhanh
-Chỉ cần gateway trên một máy có Docker thì làm theo mục **Cài nhanh** trong [README](../README.md), không cần Telegram. Phần dưới dành cho người cài trên Coolify, hoặc muốn chạy cả các job bản tin, báo gấp.
+Trên một máy có Docker thì làm theo mục **Cài nhanh** trong [README](../README.md). Chỉ cần gateway thì không cần Telegram; muốn cả báo gấp, bản tin, bot thì chạy thêm `./setup.sh jobs`. Phần dưới dành cho người cài trên Coolify, hoặc cần job `sheet-daily`.
 
 ## 1. Chuẩn bị
 - Một máy chạy 24/7: VPS hoặc máy luôn bật. Laptop hay gập máy thì listener mất kết nối, có thể sót tin trong lúc ngủ.
@@ -56,6 +56,7 @@ Chép `consumers/profiles/mau.json` thành `consumers/profiles/<tên>.json` rồ
 - `scope_tags`: các nhãn group cần theo dõi;
 - `digest_sections`, `weekly_sections`: mục trong bản tin sáng và tổng kết tuần;
 - `quote`: nhãn, tên công ty và một câu giới thiệu công ty để xét khách hỏi giá (các trường ghi ở mục **Profile chủ hộp thư** của `consumers/README.md`); để `null` nếu không cần;
+- `alert`: giờ bắt đầu và ngừng báo (`from_hour`, `to_hour`), số giờ chưa trả lời thì nhắc (`wait_hours`); bỏ trống thì 7, 23, 3;
 - `reply_style`: giọng nhắn của chủ mới; để `null` thì nháp dùng giọng lịch sự mặc định;
 - `sheet_daily`: nhãn, tên tab và câu dặn tóm tắt nếu muốn job `sheet-daily` ghi báo cáo hằng ngày vào Google Sheet; để `null` nếu không cần.
 

@@ -109,7 +109,9 @@ paths:
     get:
       tags: [messages]
       operationId: listThreadMessages
-      summary: Tin của một thread, tăng dần theo (ts, id)
+      summary: Tin của một thread, mặc định tăng dần theo (ts, id)
+      description: |
+        Mặc định cũ trước: chỉ gửi `limit` thì nhận các tin CŨ NHẤT. Muốn tin mới nhất thì thêm `order=desc`.
       parameters:
         - $ref: "#/components/parameters/ThreadId"
         - name: since
@@ -123,6 +125,7 @@ paths:
         - $ref: "#/components/parameters/Limit500"
         - $ref: "#/components/parameters/Cursor"
         - $ref: "#/components/parameters/Include"
+        - $ref: "#/components/parameters/Order"
       responses:
         "200":
           description: Một trang tin.
@@ -141,7 +144,8 @@ paths:
       operationId: listMessages
       summary: Luồng tin theo thời gian qua mọi thread trong phạm vi
       description: |
-        Tăng dần theo (ts, id). Đọc tiếp từ chỗ dừng bằng `last_cursor` của lần đọc trước:
+        Mặc định tăng dần theo (ts, id): chỉ gửi `limit` thì nhận các tin CŨ NHẤT. Muốn tin mới nhất thì thêm `order=desc`.
+        Đọc tiếp từ chỗ dừng bằng `last_cursor` của lần đọc trước:
         `last_cursor` là cursor của tin cuối trang (hoặc cursor đã gửi nếu trang rỗng), nên vẫn dùng được khi `next_cursor` là null.
         Route này không nhận `until`.
       parameters:
@@ -160,6 +164,7 @@ paths:
         - $ref: "#/components/parameters/Limit500"
         - $ref: "#/components/parameters/Cursor"
         - $ref: "#/components/parameters/Include"
+        - $ref: "#/components/parameters/Order"
       responses:
         "200":
           description: Một trang tin.
@@ -1859,6 +1864,13 @@ components:
       required: true
       description: Id số của thao tác; sai dạng thì 404.
       schema: { type: string, pattern: "^\\d{1,18}$" }
+    Order:
+      name: order
+      in: query
+      description: |
+        `asc` (mặc định): cũ trước, hợp để đọc nối tiếp. `desc`: mới trước, `next_cursor` đi dần về tin cũ.
+        Cursor không nhớ chiều, nên trang sau gửi lại đúng `order` của trang trước.
+      schema: { type: string, enum: [asc, desc], default: asc }
     Include:
       name: include
       in: query
