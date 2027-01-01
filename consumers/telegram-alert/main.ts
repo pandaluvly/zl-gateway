@@ -23,7 +23,8 @@ import { draftSummary, fallbackReason, postDraft, threadLabel } from "../lib/dra
 import { createEventSink, type EventSink } from "../lib/events.js";
 import { loadProfile, type Profile } from "../lib/profile.js";
 import { createGatewayClient, latestMessage, type FetchFn, type GatewayClient, type GatewayMessage, type GatewayThread } from "../lib/gateway.js";
-import { draftReply, loadReplyContext, type ReplyReason } from "../lib/reply.js";
+import { parseAutoDraft, worthDrafting, type AutoDraft } from "../lib/draftGate.js";
+import { buildReplyPrompt, loadReplyContext, type ReplyInput, type ReplyReason } from "../lib/reply.js";
 import { activeDirectThreads, inJobScope, listDirectThreads, listTaggedThreads, loadDirectMessagesWithRaw } from "../lib/scope.js";
 import { attachmentNote, loadMedia, MediaBudget, selectMedia, type LoadedMedia } from "../lib/mediaAttach.js";
 import { sendTelegram } from "../lib/telegram.js";
@@ -450,12 +451,21 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
         continue;
       }
       const context = await loadReplyContext(gateway, alert.thread.id, env.OWNER_UID, now);
+      if (!worthDrafting(context, env.OWNER_UID)) {
+        draftSkip += 1;
+        continue;
+      }
       draftAttempts += 1;
-      const text = await draftReply({ thread: alert.thread, context, ownerUid: env.OWNER_UID, reason: reason.kind, intent: null, owner, replyStyle: profile.reply_style }, summarize);
-      if (text === null) {
+      const answer = await autoDraft({ thread: alert.thread, context, ownerUid: env.OWNER_UID, reason: reason.kind, intent: null, owner, replyStyle: profile.reply_style }, summarize);
+      if (answer === null) {
         draftFail += 1;
         continue;
       }
+      if (answer.kind === "none") {
+        draftSkip += 1;
+        continue;
+      }
+      const text = answer.text;
       stage = "telegram";
       const draft = await postDraft(gateway, { botToken: env.TELEGRAM_BOT_TOKEN, chatId: env.DIGEST_TELEGRAM_CHAT_ID, fetch: doFetch }, alert.thread, text, reason.text, fallbackReason(owner));
       draftCount += 1;
@@ -522,6 +532,15 @@ async function keywordReason(
   const verdict = parseUrgency(result);
   if (verdict === null) return undefined;
   return verdict.alert ? verdict.reason : null;
+}
+
+/** Claude lỗi hay ném lỗi ⇒ null, không log gì. */
+async function autoDraft(input: ReplyInput, ask: (prompt: string) => Promise<string | null>): Promise<AutoDraft> {
+  try {
+    return parseAutoDraft(await ask(buildReplyPrompt(input)));
+  } catch {
+    return null;
+  }
 }
 
 /**
