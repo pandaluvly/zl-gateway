@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isPoliteAck, parseAutoDraft, unansweredTail, worthDrafting } from "./draftGate.js";
+import { parseAutoDraft, unansweredTail, worthDrafting } from "./draftGate.js";
 import type { GatewayMessage } from "./gateway.js";
 
 const OWNER = "1111";
@@ -9,11 +9,6 @@ const msg = (sender: string, text: string | null, over: Partial<GatewayMessage> 
 });
 const call = (action: string) => msg("khach", "sendBubbleMessage", { type: "chat.recommended", attachment: { action } });
 const ctx = (...recent: GatewayMessage[]) => ({ recent, ownerSamples: [] });
-
-describe("isPoliteAck", () => {
-  it.each(["Dạ em cảm ơn ạ", "dạaa", "uki", "Okkk nha", "ừ", "dạ vâng ạ 🙏", "Dạ em cảm ơn anh nhiều lắm ạ", "Thank you anh nha", "cám ơn e", "Dạ vâng".normalize("NFD")])("%j là xác nhận", (text) => expect(isPoliteAck(text)).toBe(true));
-  it.each(["ok?", "dạ anh cho em hỏi", "ok mai gửi nhé", "dạ 500k ạ", "anh ơi", "em", "cảm", "", "dạ chưa ạ", "ok còn cái kia"])("%j để Claude xét", (text) => expect(isPoliteAck(text)).toBe(false));
-});
 
 describe("worthDrafting", () => {
   it("bỏ khi chỉ có cảm ơn, sticker, thẻ sinh nhật, gọi nhỡ, ảnh không chữ, tin thu hồi, thoại chưa nghe được", () => {

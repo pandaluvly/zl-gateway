@@ -902,8 +902,29 @@ describe("nháp trả lời (spec 2026-12-17 §5.2)", () => {
     }
   });
 
+  it("ALERT_DRAFTS_OFF=1 ⇒ alert and event still go out, Claude is not asked, no draft", async () => {
+    const w = world([waitingThread(1)], [waitingMsg(1)]);
+    let calls = 0;
+    const base = deps(w, async () => "KHÔNG", NOW, async () => { calls += 1; return "NHÁP: Dạ"; });
+    const result = await runTelegramAlert({ ...base, env: { ...w.env, ALERT_DRAFTS_OFF: "1" } });
+    expect(result).toMatchObject({ ok: true, alerts: 1, sent: true, drafts: 0, draftSkip: 0, draftFail: 0 });
+    expect(calls).toBe(0);
+    expect(w.sent).toHaveLength(1);
+    expect(w.gateway.state.events.map((e) => e.type)).toEqual(["alert.waiting"]);
+    expect(w.kuma[0]?.searchParams.get("msg")).toContain("auto_draft=off");
+    expect((await runTelegramAlert({ ...base, env: { ...w.env, ALERT_DRAFTS_OFF: "yes" } })).stage).toBe("env");
+  });
+
+  it("a thank-you is not waiting, unless a question before it is still open", async () => {
+    const thanks = () => msg("91", "2026-12-12T23:51:00Z", "Khách 1", "Dạ em cảm ơn ạ");
+    const settled = world([waitingThread(1)], [msg("91", "2026-12-12T19:00:00Z", "Khách 1", "mai giao được không"), fromOwner("91", "2026-12-12T20:00:00Z", "được nha"), thanks()]);
+    expect(await runTelegramAlert(deps(settled))).toMatchObject({ ok: true, alerts: 0, sent: false });
+    const open = world([waitingThread(1)], [fromOwner("91", "2026-12-12T19:00:00Z", "chào em"), msg("91", "2026-12-12T20:00:00Z", "Khách 1", "mai giao được không"), thanks()]);
+    expect(await runTelegramAlert(deps(open))).toMatchObject({ ok: true, alerts: 1, sent: true });
+  });
+
   it("nothing to answer ⇒ the alert still goes out, Claude is not asked for a draft", async () => {
-    const w = world([waitingThread(1)], [fromOwner("91", "2026-12-12T20:00:00Z", "Dạ e gửi c nha"), msg("91", "2026-12-12T23:51:00Z", "Khách 1", "Dạ em cảm ơn ạ")]);
+    const w = world([waitingThread(1)], [fromOwner("91", "2026-12-12T20:00:00Z", "Dạ e gửi c nha"), msg("91", "2026-12-12T23:51:00Z", "Khách 1", null, { type: "chat.photo" })]);
     let calls = 0;
     const result = await runTelegramAlert(deps(w, async () => "KHÔNG", NOW, async () => { calls += 1; return "NHÁP: Dạ"; }));
     expect(result).toMatchObject({ ok: true, alerts: 1, sent: true, drafts: 0, draftSkip: 1, draftFail: 0 });

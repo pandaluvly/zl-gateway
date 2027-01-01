@@ -348,7 +348,7 @@ Bot soạn sẵn tin trả lời Zalo theo giọng của chủ hộp thư, gửi
 
 ### Khi nào có nháp
 
-- **Báo gấp** (`telegram-alert`): thread có lý do `chờ anh trả lời hơn 3 giờ` (chat riêng) hoặc `tag tên anh trong group, 3 giờ chưa thấy anh trả lời`. Mỗi thread một nháp, tối đa 5 lần soạn mỗi lượt. Thread đã có nháp `draft` tạo trong 6 giờ qua thì bỏ qua (`GET /v1/outbox?status=draft&thread_id=…`). Tin nháp đi sau tin báo và tin báo giá.
+- **Báo gấp** (`telegram-alert`): thread có lý do `chờ anh trả lời hơn 3 giờ` (chat riêng) hoặc `tag tên anh trong group, 3 giờ chưa thấy anh trả lời`. Mỗi thread một nháp, tối đa 5 lần soạn mỗi lượt. Thread đã có nháp `draft` tạo trong 6 giờ qua thì bỏ qua (`GET /v1/outbox?status=draft&thread_id=…`). Tin nháp đi sau tin báo và tin báo giá. Chỉ soạn khi có điều để trả lời, Claude được nói không cần nháp (spec [01/01/2027](../docs/specs/2027-01-01-loc-nhap-tu-soan.md)). Đặt `ALERT_DRAFTS_OFF=1` để tắt hẳn khi đã có trợ lý riêng lo phần trả lời ([chia việc](../docs/gateway-va-tro-ly.md)).
 - **Chủ hộp thư nhờ** (`telegram-bot`): `/tl <tên chat hoặc người> [| ý anh muốn nói]`, ví dụ `/tl chị Hoa | hẹn thứ 6 gửi báo giá`. Tên 2–60 ký tự, ý tối đa 300 ký tự. `/tl` tốn Claude nên dùng chung suất “một lệnh tốn Claude mỗi lượt” với câu hỏi, `/viec`, `/nguoi`, và offset được xác nhận trước khi gọi Claude.
 
 ### `/tl` tìm cuộc chat thế nào
@@ -405,7 +405,7 @@ Lý do: `Chờ anh trả lời hơn 3 giờ`, `Tag tên anh trong group, 3 giờ
 
 ### Log và Kuma
 
-Chỉ số đếm. Bot: `drafts=` (nháp đã đăng), `draft_edits=` (nháp sửa bằng reply). Báo gấp: `drafts=`, `draft_skip=` (đã có nháp trong 6 giờ), `draft_fail=` (Claude lỗi hoặc rỗng). Không ghi nháp, ý chủ hộp thư, nội dung tin, tên chat hay tên người.
+Chỉ số đếm. Bot: `drafts=` (nháp đã đăng), `draft_edits=` (nháp sửa bằng reply). Báo gấp: `drafts=`, `draft_skip=` (đã có nháp trong 6 giờ, hoặc không cần nháp), `draft_fail=` (Claude lỗi hoặc rỗng). Không ghi nháp, ý chủ hộp thư, nội dung tin, tên chat hay tên người.
 
 ## telegram-weekly
 
@@ -486,7 +486,9 @@ Job không lưu trạng thái. Mỗi lần chạy xét đúng một ô 15 phút:
 
 Gọi nhỡ và tin thoại (`consumers/lib/contact.ts`) phát sự kiện `alert.waiting`, không soạn nháp lúc báo ngay; quá 3 giờ chưa trả lời thì vẫn được nhắc lần nữa theo lý do “Chờ trả lời”, có nháp như mọi tin khác. Cuộc gọi trong đêm (23:00–06:59) không báo ngay, xem ở bản tin sáng.
 
-**Tin chỉ để xác nhận** (`consumers/lib/ack.ts`, `isAckOnly`, dùng chung với `telegram-evening`): sticker và GIF (`type` là `chat.sticker`, `chat.gif`); cuộc gọi đã nói chuyện; tin chỉ có emoji; hoặc chữ (bỏ khoảng trắng, dấu câu, emoji ở hai đầu, chữ thường) ≤ 25 ký tự và khớp trọn một trong `ok, oke, okie, okay, okela, uh, uk, ừ, ừm, dạ, vâng, vâng ạ, dạ vâng, dạ ok, ok ạ, ok a, ok anh, ok em, ok e, thanks, thank you, tks, cảm ơn…, cám ơn…, camon…`. Tin thoại, ảnh, video, file, tin thu hồi và tin không có chữ vẫn tính là chờ trả lời.
+**Còn câu hỏi bỏ ngỏ thì vẫn báo** (`consumers/lib/waiting.ts`): tin cuối chỉ là xác nhận, nhưng trong 72 giờ trước đó người kia đã hỏi hay nhờ mà chủ hộp thư chưa nhắn lại và hai bên chưa nói chuyện điện thoại, thì chat đó vẫn tính là chờ.
+
+**Tin chỉ để xác nhận** (`consumers/lib/ack.ts`, `isAckOnly`, dùng chung với `telegram-evening`): sticker, GIF và thẻ Zalo tự gửi như báo sinh nhật (`type` là `chat.sticker`, `chat.gif`, `chat.ecard`); chữ chỉ gồm từ xác nhận và từ đệm, không có dấu hỏi (“Dạ em cảm ơn ạ”, “dạaa”); cuộc gọi đã nói chuyện; tin chỉ có emoji; hoặc chữ (bỏ khoảng trắng, dấu câu, emoji ở hai đầu, chữ thường) ≤ 25 ký tự và khớp trọn một trong `ok, oke, okie, okay, okela, uh, uk, ừ, ừm, dạ, vâng, vâng ạ, dạ vâng, dạ ok, ok ạ, ok a, ok anh, ok em, ok e, thanks, thank you, tks, cảm ơn…, cám ơn…, camon…`. Tin thoại, ảnh, video, file, tin thu hồi và tin không có chữ vẫn tính là chờ trả lời.
 
 Để có tin tag tên cũ tới 3 giờ, job đọc `/v1/messages` từ đầu ô chờ (`mốc − 3h15m`) thay vì từ đầu ô 15 phút; các lý do 1, 2 và báo giá vẫn chỉ xét tin trong ô 15 phút. Không thêm lời gọi gateway nào.
 
@@ -550,6 +552,7 @@ App Coolify dùng chung env với `sheet-daily` và `telegram-digest`, nên bi�
 | `OWNER_UID` | dùng chung: uid Zalo của chủ hộp thư |
 | `OWNER_MENTION_NAMES` | tên hiển thị Zalo của chủ hộp thư, cách nhau bằng dấu phẩy |
 | `ALERT_KUMA_PUSH_URL` | không bắt buộc; URL push của monitor riêng job này |
+| `ALERT_DRAFTS_OFF` | không bắt buộc. `1` ⇒ không tự soạn nháp; tin báo và sự kiện vẫn như thường, msg của Kuma có thêm `auto_draft=off`. Không đặt hoặc `0` ⇒ tự soạn; giá trị khác ⇒ job dừng ở stage `env` |
 | `NODE_OPTIONS` | dùng chung, như ở `telegram-digest` (cờ IPv4 cho `api.telegram.org`) |
 
 Mọi biến là secret của Coolify, không đưa vào git, không in ra log hay chat.
