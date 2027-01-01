@@ -95,7 +95,8 @@ async function describeFailure(response: Response, botToken: string): Promise<st
 type ApiCall = Readonly<{
   botToken: string;
   method: string;
-  payload: Record<string, unknown>;
+  /** FormData khi gửi kèm file, còn lại là JSON. */
+  payload: Record<string, unknown> | FormData;
   fetch?: FetchFn;
   timeoutMs: number;
   /** ` (part 2/3)` khi gửi nhiều đoạn. */
@@ -110,8 +111,8 @@ async function callApi(call: ApiCall): Promise<unknown> {
   try {
     response = await doFetch(`https://api.telegram.org/bot${call.botToken}/${call.method}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(call.payload),
+      // FormData: fetch tự đặt content-type kèm boundary.
+      ...(call.payload instanceof FormData ? { body: call.payload } : { headers: { "content-type": "application/json" }, body: JSON.stringify(call.payload) }),
       signal: AbortSignal.timeout(call.timeoutMs),
     });
   } catch (error) {
@@ -150,6 +151,15 @@ export async function sendTelegram(options: TelegramOptions): Promise<number> {
     });
   }
   return chunks.length;
+}
+
+/** Gửi một file chữ nhỏ kèm chú thích (≤ 1024 ký tự). */
+export async function sendDocument(options: Readonly<{ botToken: string; chatId: string; filename: string; mediaType: string; content: string; caption: string; fetch?: FetchFn; timeoutMs?: number }>): Promise<void> {
+  const form = new FormData();
+  form.set("chat_id", options.chatId);
+  form.set("caption", options.caption);
+  form.set("document", new Blob([options.content], { type: options.mediaType }), options.filename);
+  await callApi({ botToken: options.botToken, method: "sendDocument", payload: form, ...(options.fetch ? { fetch: options.fetch } : {}), timeoutMs: options.timeoutMs ?? TIMEOUT_MS });
 }
 
 export type EditOptions = Readonly<{

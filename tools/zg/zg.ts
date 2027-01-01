@@ -280,11 +280,11 @@ async function cmdTasks(client: ZaloGatewayClient, flags: Flags, io: Io): Promis
 }
 
 const EVENT_LABELS: Record<EventType, string> = {
-  "alert.urgent": "Gấp", "alert.quote": "Hỏi giá", "alert.mention": "Tag tên anh", "alert.waiting": "Chờ trả lời",
+  "alert.urgent": "Gấp", "alert.quote": "Hỏi giá", "alert.mention": "Tag tên anh", "alert.waiting": "Chờ trả lời", "alert.appointment": "Hẹn mới",
   "reply.draft": "Nháp trả lời", "digest.morning": "Bản tin sáng", "digest.evening": "Chốt cuối ngày", "digest.weekly": "Tổng kết tuần",
 };
 const EVENT_ALIASES: Record<string, EventType[]> = {
-  gap: ["alert.urgent"], "hoi-gia": ["alert.quote"], tag: ["alert.mention"], cho: ["alert.waiting"], nhap: ["reply.draft"],
+  gap: ["alert.urgent"], "hoi-gia": ["alert.quote"], tag: ["alert.mention"], cho: ["alert.waiting"], hen: ["alert.appointment"], nhap: ["reply.draft"],
   "ban-tin": ["digest.morning", "digest.evening", "digest.weekly"],
 };
 const EVENT_PAGE = 200;

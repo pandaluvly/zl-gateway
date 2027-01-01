@@ -47,7 +47,7 @@ import {
   type ThreadActivity,
   type ThreadDigest,
 } from "./digest.js";
-import { isUpcoming, parseExtraction, taskFingerprint, type ExtractedEvent, type Extraction } from "./extract.js";
+import { isKnownEvent, isUpcoming, parseExtraction, taskFingerprint, type ExtractedEvent, type Extraction } from "./extract.js";
 
 /** Kết quả khi chạy không có Claude: không việc, không hẹn; khác với null (Claude lỗi). */
 const NO_EXTRACTION: Extraction = { tasks: [], events: [], done: [] };
@@ -388,9 +388,14 @@ export async function runTelegramDigest(deps: JobDeps): Promise<JobResult> {
     if (tasksOk) {
       const eventPayload: NewTask[] = [];
       const eventOwner: { event: ExtractedEvent; pending: Pending }[] = [];
+      // Hẹn telegram-alert đã báo trong ngày: bỏ. Không đọc được danh sách thì thà báo thừa.
+      const known = bySection.some(({ pendings }) => pendings.some((pending) => pending.upcoming.length > 0))
+        ? await gateway.listTasks({ kind: "event" }).catch((error: unknown) => { warnTasks("list_events", error); return []; })
+        : [];
       for (const { pendings } of bySection) {
         for (const pending of pendings) {
           for (const event of pending.upcoming) {
+            if (isKnownEvent(known, pending.entry.thread.id, event, true)) continue;
             eventPayload.push({
               thread_id: pending.entry.thread.id,
               kind: "event",

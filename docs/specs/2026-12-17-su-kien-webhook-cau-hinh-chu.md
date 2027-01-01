@@ -37,6 +37,7 @@ job (báo gấp, bản tin, nháp…) ──► POST /v1/events ──► bảng
 |---|---|---|
 | `alert.urgent` | telegram-alert | tin có từ khoá gấp |
 | `alert.quote` | telegram-alert | Claude xác nhận khách hỏi giá |
+| `alert.appointment` | telegram-alert | vừa chốt một hẹn có giờ (thêm 02/01/2027) |
 | `alert.mention` | telegram-alert | tag tên chủ hộp thư trong group, quá 3 giờ chưa trả lời |
 | `alert.waiting` | telegram-alert | chat riêng chờ trả lời quá 3 giờ |
 | `reply.draft` | telegram-alert, telegram-bot | có nháp mới trong outbox (`draft_id`) |

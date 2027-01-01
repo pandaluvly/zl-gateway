@@ -29,6 +29,7 @@ import { z } from "zod";
 import { logger } from "../../src/logger.js";
 import { parseCallbackData, type CallbackAction } from "../lib/callbackData.js";
 import { CalendarError, createCalendarEvent } from "../lib/calendar.js";
+import { buildIcs } from "../lib/ics.js";
 import { runClaude } from "../lib/claude.js";
 import { fallbackReason } from "../lib/draftMessage.js";
 import { createGatewayClient, GatewayError, PEOPLE_PAGE, type FetchFn, type GatewayClient, type GatewayMessage, type GatewayTask, type GatewayThread } from "../lib/gateway.js";
@@ -36,7 +37,7 @@ import { createEventSink, NO_EVENTS, type EventSink } from "../lib/events.js";
 import { loadProfile, ownerWords, type OwnerProfile, type Profile } from "../lib/profile.js";
 import { loadScopedThreads } from "../lib/scope.js";
 import { CALENDAR_SCOPE, getAccessToken, GoogleAuthError, wifIdentity, wifSubject } from "../lib/google.js";
-import { answerCallbackQuery, editMessageText, getUpdates, sendTelegram, TelegramError, type InlineKeyboard, type TelegramCallback, type TelegramUpdate } from "../lib/telegram.js";
+import { answerCallbackQuery, editMessageText, getUpdates, sendDocument, sendTelegram, TelegramError, type InlineKeyboard, type TelegramCallback, type TelegramUpdate } from "../lib/telegram.js";
 import { addDaysIso, isoDayVN } from "../lib/vnTime.js";
 import { buildEventKeyboard } from "../telegram-digest/digest.js";
 import { type AddTask, buildAddTaskPrompt, buildNewTask, buildTaskKeyboard, formatManualEventProposal, formatTaskAdded, parseAddTask, rawAddTask } from "./addTask.js";
@@ -60,7 +61,7 @@ export const envSchema = z.object({
   /** Chat riêng của chủ hộp thư với bot: id người dùng, số dương (nhóm có id âm nên không bao giờ khớp from.id). */
   DIGEST_TELEGRAM_CHAT_ID: z.string().regex(/^\d{1,15}$/),
   BOT_KUMA_PUSH_URL: httpUrl.optional(),
-  // Tạo lịch: cả 4 biến phải có thì nút "Tạo lịch" mới chạy; thiếu một biến thì nút trả lời "chưa bật" như cũ.
+  // Tạo lịch: đủ cả 4 biến thì nút "Tạo lịch" ghi thẳng vào Google Calendar; thiếu thì bot gửi file .ics.
   // Khoá, audience, GOOGLE_WIF_ISSUER và GOOGLE_WIF_KID dùng chung với sheet-daily; subject mặc định `telegram-bot`, đổi bằng GOOGLE_WIF_SUBJECT_BOT.
   // Giá trị sai dạng lộ ra lúc bấm nút (lỗi Calendar), không làm hỏng job.
   GOOGLE_WIF_PRIVATE_KEY: z.string().min(1).optional(),
@@ -114,12 +115,13 @@ export const CLAUDE_TIMEOUT_MS = 60_000;
 
 /** Chữ trả lời nút, theo cách xưng hô của profile. */
 export function buttonAnswers(owner: OwnerProfile) {
-  const { self, call } = ownerWords(owner);
+  const { Call, call } = ownerWords(owner);
   return {
     done: "Đã xong",
     snooze: "Hẹn mai",
     dismiss: "Đã bỏ",
-    create: `Chưa bật tạo lịch, đợt sau ${self} nối Google Calendar.`,
+    fileSent: "Đã gửi file lịch",
+    fileCaption: `${Call} bấm vào file để thêm hẹn vào app lịch trên máy.`,
     created: "Đã tạo lịch",
     past: "Hẹn này đã qua",
     noTime: "Hẹn này không có giờ, chưa tạo lịch được",
@@ -219,9 +221,9 @@ type Applied = Readonly<{ reply: string; edit?: string }>;
 export const MAX_EDIT_CHARS = 4000;
 
 /** "Tạo lịch T5, 18/12/2026 09:00 – 10:00: khảo sát · Tên thread?" ⇒ "Đã tạo lịch: T5, 18/12/2026 09:00 – 10:00: khảo sát · Tên thread". */
-function createdText(oldText: string | null): string | undefined {
+function createdText(oldText: string | null, prefix = "Đã tạo lịch"): string | undefined {
   const line = oldText?.replace(/\s+/g, " ").trim().replace(/^Tạo lịch\s+/, "").replace(/\?$/, "").trim();
-  return line ? `Đã tạo lịch: ${[...line].slice(0, MAX_EDIT_CHARS).join("")}` : undefined;
+  return line ? `${prefix}: ${[...line].slice(0, MAX_EDIT_CHARS).join("")}` : undefined;
 }
 
 async function calendarToken(ctx: Context, calendar: CalendarConfig): Promise<string> {
@@ -244,12 +246,11 @@ async function calendarToken(ctx: Context, calendar: CalendarConfig): Promise<st
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
 /**
- * Nút "Tạo lịch". Thiếu cấu hình ⇒ "chưa bật". Việc không còn `open` ⇒ "đã đóng". Hẹn đã qua ⇒ bỏ hẹn.
+ * Nút "Tạo lịch". Chưa nối Google Calendar ⇒ gửi file .ics để mở bằng app lịch nào cũng được. Việc không còn `open` ⇒ "đã đóng". Hẹn đã qua ⇒ bỏ hẹn.
  * Calendar lỗi ⇒ trả lời "chưa tạo được", KHÔNG PATCH, ném lỗi để lượt chạy báo down.
  */
 async function createCalendar(ctx: Context, callback: TelegramCallback, id: string): Promise<Applied> {
   const calendar = ctx.calendar;
-  if (!calendar) return { reply: ctx.answers.create };
   const task = (await ctx.gateway.listTasks({ status: "open", kind: "event" })).find((item) => item.id === id);
   if (!task) return { reply: ctx.answers.closed };
   const start = task.event_start ? Date.parse(task.event_start) : Number.NaN;
@@ -260,6 +261,26 @@ async function createCalendar(ctx: Context, callback: TelegramCallback, id: stri
   }
   const parsedEnd = task.event_end ? Date.parse(task.event_end) : Number.NaN;
   const end = Number.isNaN(parsedEnd) || parsedEnd <= start ? start + ONE_HOUR_MS : parsedEnd;
+  // Chỉ tên cuộc chat, không chép nguyên văn tin (NĐ 13).
+  const description = task.source === "manual" ? `${ownerWords(ctx.owner).Call} tự thêm` : task.thread_name ? `Từ Zalo: ${task.thread_name}` : "Từ Zalo";
+  if (!calendar) {
+    await sendDocument({
+      botToken: ctx.env.TELEGRAM_BOT_TOKEN,
+      chatId: String(ctx.ownerId),
+      filename: "lich-hen.ics",
+      mediaType: "text/calendar",
+      content: buildIcs({ taskId: id, title: task.text, description, start: new Date(start), end: new Date(end), now: ctx.now() }),
+      caption: ctx.answers.fileCaption,
+      fetch: ctx.doFetch,
+      timeoutMs: CALL_TIMEOUT_MS,
+    }).catch(async (error: unknown) => {
+      await answer(ctx, callback, ctx.answers.calendarFailed).catch(() => undefined);
+      throw error;
+    });
+    await ctx.gateway.updateTask(id, { status: "done", done_by: "panda" });
+    const edit = createdText(callback.messageText, "Đã gửi file lịch");
+    return { reply: ctx.answers.fileSent, ...(edit ? { edit } : {}) };
+  }
   let eventId: string;
   try {
     eventId = await createCalendarEvent({
@@ -267,8 +288,7 @@ async function createCalendar(ctx: Context, callback: TelegramCallback, id: stri
       calendarId: calendar.calendarId,
       taskId: id,
       summary: task.text,
-      // Chỉ tên cuộc chat, không chép nguyên văn tin (NĐ 13).
-      description: task.source === "manual" ? `${ownerWords(ctx.owner).Call} tự thêm` : task.thread_name ? `Từ Zalo: ${task.thread_name}` : "Từ Zalo",
+      description,
       start: new Date(start),
       end: new Date(end),
       fetch: ctx.doFetch,

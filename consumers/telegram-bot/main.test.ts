@@ -100,6 +100,8 @@ function botWorld(options: {
   editStatus?: number;
   /** Id sự kiện đã có sẵn ở Calendar (⇒ 409). */
   calendarHas?: string[];
+  /** Mã sendDocument trả (mặc định 200). */
+  documentStatus?: number;
 } = {}) {
   const clock = { ms: options.startMs ?? START };
   const startMs = clock.ms;
@@ -122,6 +124,8 @@ function botWorld(options: {
   const google: { url: string; body: Record<string, unknown>; authorization?: string }[] = [];
   const calendarIds = new Set(options.calendarHas ?? []);
   const edits: Record<string, unknown>[] = [];
+  /** File bot gửi (sendDocument, multipart). */
+  const documents: { chat_id: string; caption: string; name: string; content: string }[] = [];
 
   const fetchMock = (async (input: URL | RequestInfo, init?: RequestInit) => {
     const url = new URL(String(input));
@@ -147,6 +151,13 @@ function botWorld(options: {
     if (url.hostname !== "api.telegram.org") throw new Error(`unexpected fetch ${url.hostname}`);
     const method = url.pathname.split("/").at(-1) ?? "";
     telegramCalls.push(method);
+    if (method === "sendDocument") {
+      if (options.documentStatus) return new Response(JSON.stringify({ ok: false }), { status: options.documentStatus });
+      const form = init?.body as FormData;
+      const file = form.get("document") as File;
+      documents.push({ chat_id: String(form.get("chat_id")), caption: String(form.get("caption")), name: file.name, content: await file.text() });
+      return new Response(JSON.stringify({ ok: true, result: {} }));
+    }
     const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
     if (method === "getUpdates") {
       const fail = (kind: "network" | "timeout"): never => {
@@ -202,7 +213,7 @@ function botWorld(options: {
 
   const env = { ...ENV, ...(options.calendar ? CAL_ENV : {}), ...options.env } as Record<string, string | undefined>;
   const deps: JobDeps = { env, fetch: fetchMock, now: () => new Date(clock.ms) };
-  return { gateway, polls, answers, sent, order, kuma, telegramCalls, clock, startMs, deps, pending, google, edits, calendarIds, markupEdits };
+  return { gateway, polls, answers, sent, order, kuma, telegramCalls, clock, startMs, deps, pending, google, edits, documents, calendarIds, markupEdits };
 }
 
 const kumaMsg = (w: World) => w.kuma[0]?.searchParams.get("msg");
@@ -279,16 +290,6 @@ describe("telegram-bot: buttons", () => {
     await runTelegramBot(w.deps);
     expect(gatewayWrites(w)).toEqual([{ id: "11", body: { status: "dismissed" }, status: 200 }]);
     expect(w.answers.map((a) => a.text)).toEqual(["Đã bỏ"]);
-  });
-
-  it("create ⇒ only answers that calendar is not on yet, changes nothing", async () => {
-    const w = botWorld({ updates: [press(1, "e:11:create")] });
-    const result = await runTelegramBot(w.deps);
-    expect(result).toMatchObject({ ok: true, handled: 1 });
-    expect(w.answers.map((a) => a.text)).toEqual(["Chưa bật tạo lịch, đợt sau em nối Google Calendar."]);
-    expect(gatewayWrites(w)).toEqual([]);
-    expect(w.gateway.state.calls).toEqual([]);
-    expect(w.gateway.state.tasks.find((t) => t.id === "11")).toMatchObject({ status: "open", calendar_event_id: null });
   });
 
   it("a second press on a done task changes nothing more; a press on a missing task answers 'Việc này không còn'", async () => {
@@ -407,11 +408,11 @@ describe("telegram-bot: failures", () => {
   it("a gateway error on one button tells Minh, does not block the queue, and the run ends down with exit 1", async () => {
     const w = botWorld({ updates: [press(1, "t:10:done"), press(2, "e:11:create"), press(3, "t:12:done")], gatewayFail: 500 });
     const result = await runTelegramBot(w.deps);
-    expect(result).toMatchObject({ ok: false, stage: "gateway", updates: 3, handled: 1, errors: 2 });
-    expect(w.answers.map((a) => a.text)).toEqual([ANSWER.failed, ANSWER.create, ANSWER.failed]);
+    expect(result).toMatchObject({ ok: false, stage: "gateway", updates: 3, handled: 0, errors: 3 });
+    expect(w.answers.map((a) => a.text)).toEqual([ANSWER.failed, ANSWER.failed, ANSWER.failed]);
     expect(w.pending).toEqual([]); // vẫn đi tiếp và xác nhận offset
     expect(w.kuma[0]?.searchParams.get("status")).toBe("down");
-    expect(kumaMsg(w)).toBe("failed at gateway: GatewayError (updates=3 handled=1 ignored=0 invalid=0 gone=0 err=2 conflict=0 questions=0 answered=0 ask_fail=0 tasks_added=0 profiles=0 drafts=0 draft_edits=0 event_ok=0 event_fail=0 event_off=0)");
+    expect(kumaMsg(w)).toBe("failed at gateway: GatewayError (updates=3 handled=0 ignored=0 invalid=0 gone=0 err=3 conflict=0 questions=0 answered=0 ask_fail=0 tasks_added=0 profiles=0 drafts=0 draft_edits=0 event_ok=0 event_fail=0 event_off=0)");
     expect(logs.join("\n")).toContain("HTTP 500");
     expect(await main(botWorld({ updates: [press(1, "t:10:done")], gatewayFail: 500 }).deps)).toBe(1);
   });
@@ -588,17 +589,26 @@ const event = (id: string, over: Partial<FakeTask> = {}): FakeTask =>
 const calendarPosts = (w: World) => w.google.filter((call) => call.url.startsWith("https://www.googleapis.com/calendar/"));
 
 describe("telegram-bot: Tạo lịch", () => {
-  it("without all four Calendar variables it answers 'chưa bật' as before and touches nothing", async () => {
+  it("without all four Calendar variables it sends an .ics file, marks the event done and never calls Google", async () => {
     for (const missing of ["GOOGLE_WIF_PRIVATE_KEY", "GOOGLE_WIF_AUDIENCE", "CALENDAR_SA_EMAIL", "CALENDAR_ID"] as const) {
       const w = botWorld({ calendar: true, env: { [missing]: undefined }, tasks: [event("20")], updates: [press(1, "e:20:create", { text: PROPOSAL })] });
       const result = await runTelegramBot(w.deps);
       expect(result).toMatchObject({ ok: true, handled: 1 });
-      expect(w.answers.map((a) => a.text)).toEqual([ANSWER.create]);
+      expect(w.answers.map((a) => a.text)).toEqual(["Đã gửi file lịch"]);
       expect(w.google).toEqual([]);
-      expect(w.edits).toEqual([]);
-      expect(w.gateway.state.calls).toEqual([]);
+      expect(w.documents).toHaveLength(1);
+      expect(w.documents[0]).toMatchObject({ chat_id: String(OWNER), name: "lich-hen.ics", caption: "Anh bấm vào file để thêm hẹn vào app lịch trên máy." });
+      expect(w.documents[0]?.content).toContain("DTSTART:20261218T020000Z\r\nDTEND:20261218T030000Z\r\nSUMMARY:khảo sát mặt bằng\r\nDESCRIPTION:Từ Zalo: Nhóm");
+      expect(gatewayWrites(w)).toEqual([{ id: "20", body: { status: "done", done_by: "panda" }, status: 200 }]);
+      expect(w.edits[0]?.text).toMatch(/^Đã gửi file lịch: /);
     }
-    expect(ANSWER.create).toBe("Chưa bật tạo lịch, đợt sau em nối Google Calendar.");
+  });
+
+  it("the .ics file cannot be sent ⇒ says so, the event stays open and can be pressed again", async () => {
+    const w = botWorld({ documentStatus: 500, tasks: [event("20")], updates: [press(1, "e:20:create", { text: PROPOSAL })] });
+    expect((await runTelegramBot(w.deps)).ok).toBe(false);
+    expect(w.answers.map((a) => a.text)).toEqual([ANSWER.calendarFailed]);
+    expect(gatewayWrites(w)).toEqual([]);
   });
 
   it("creates the event, marks the task done with the calendar id, answers and edits the proposal (no buttons)", async () => {

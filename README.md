@@ -32,6 +32,7 @@ docker compose up -d --build --wait   # chạy thêm các job
 ```
 
 - **Claude:** dùng để tóm tắt, soạn nháp và trả lời câu hỏi, chạy bằng gói Claude của bạn. Không có thì bỏ qua: vẫn báo tag tên, gọi nhỡ, người chờ và từ khoá gấp, còn bản tin chỉ có số tin và ai đang chờ.
+- **Hẹn:** khi hai bên chốt giờ trong chat, bot nhắn kèm nút [Tạo lịch]. Bấm thì nhận một file lịch, mở bằng Apple Calendar hay Google Calendar đều được. Việc này cần Claude.
 - **Nhóm:** chat riêng được theo dõi hết, nhóm thì phải gắn nhãn `theo-doi`. Chạy `docker compose exec gateway node dist/cli.js tag:rule:add --tag theo-doi --regex 'một phần tên nhóm'`, rồi `docker compose exec gateway node dist/cli.js tag:apply-rules`.
 - **Giờ báo, số giờ chờ, cách gọi:** sửa `profile/chu.json`, lần chạy sau nhận ngay ([các trường](consumers/README.md#profile-chủ-hộp-thư-spec-2026-12-17-4)). Giờ gửi bản tin và tắt bớt job nằm trong `.env.jobs`, sửa xong chạy `docker compose up -d`.
 - **Nút xác nhận việc nặng:** một bot Telegram chỉ một nơi đọc được. Dùng `CONFIRM_CHANNEL=telegram` cùng các job thì tạo thêm một bot và ghi `CONFIRM_TELEGRAM_BOT_TOKEN` vào `.env`. Không có bot thứ hai thì bot hỏi đáp sẽ không chạy.
