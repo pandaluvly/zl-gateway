@@ -644,8 +644,51 @@ describe("sự kiện và profile (spec 2026-12-17 §3, §4)", () => {
     expect(w.gateway.state.events[0]).toMatchObject({
       type: "digest.morning", source: "telegram-digest", severity: "info", thread_id: null, msg_ids: [], draft_id: null,
       title: "Bản tin sáng · CN, 13/12/2026", summary: digestText, dedupe_key: "digest.morning:2026-12-13",
-      data: { threads: 4, messages: 7, tasks_new: 3, auto_done: 1, backlog: 4 },
+      data: {
+        threads: 4, messages: 7, tasks_new: 3, auto_done: 1, backlog: 4, telegram: true,
+        items: ["12", "10", "16", "11", "1002", "1000", "1001"].map((id, index) => ({ n: index + 1, id })),
+        events: [{ id: "1003", text: "Tạo lịch T5, 17/12/2026 09:00 – 10:00: Khảo sát mặt bằng · Nắng Ekip Alpha?" }],
+      },
     });
+  });
+
+  it("DIGEST_TELEGRAM_OFF=1: nothing goes to Telegram, the event carries the same digest and proposals, Kuma up with telegram=off", async () => {
+    const normal = world();
+    await runTelegramDigest(deps(normal, fakeClaude(DEFAULT_REPLIES)));
+    const w = world({ env: { DIGEST_TELEGRAM_OFF: "1" } as Partial<typeof ENV> });
+    const result = await runTelegramDigest(deps(w, fakeClaude(DEFAULT_REPLIES)));
+    expect(result).toMatchObject({ ok: true, tasksNew: 3, autoDone: 1, backlog: 4, events: 1 });
+    expect(w.sent).toEqual([]);
+    const [before, after] = [normal.gateway.state.events[0]!, w.gateway.state.events[0]!];
+    expect(after.summary).toBe(before.summary);
+    expect(after.data).toEqual({ ...(before.data as object), telegram: false });
+    expect(w.gateway.state.tasks.filter((t) => t.kind === "event")).toHaveLength(1);
+    expect(w.kuma).toHaveLength(1);
+    expect(w.kuma[0]?.searchParams.get("status")).toBe("up");
+    expect(w.kuma[0]?.searchParams.get("msg")).toContain("events=1 media_ok=0 media_skip=0 telegram=off event_ok=1");
+  });
+
+  it("DIGEST_TELEGRAM_OFF=1 and the event cannot be emitted: Kuma down; a rerun still carries the open proposal", async () => {
+    for (const fail of [{ eventsFail: 403 }, { eventsThrow: true }]) {
+      const w = world({ env: { DIGEST_TELEGRAM_OFF: "1" } as Partial<typeof ENV> });
+      Object.assign(w.gateway.state, fail);
+      expect(await runTelegramDigest(deps(w, fakeClaude(DEFAULT_REPLIES)))).toMatchObject({ ok: false, stage: "event" });
+      expect(w.kuma.map((url) => [url.searchParams.get("status"), url.searchParams.get("msg")])).toEqual([["down", "failed at event: EventNotEmittedError"]]);
+      expect(w.sent).toEqual([]);
+      Object.assign(w.gateway.state, { eventsFail: null, eventsThrow: false });
+      expect(await runTelegramDigest(deps(w, fakeClaude(DEFAULT_REPLIES)))).toMatchObject({ ok: true, events: 1 });
+      expect((w.gateway.state.events.at(-1)?.data as { events: unknown[] }).events).toHaveLength(1);
+      expect(w.kuma[1]?.searchParams.get("status")).toBe("up");
+    }
+  });
+
+  it("DIGEST_TELEGRAM_OFF: 0 or empty sends as usual, anything else is an env error", async () => {
+    for (const value of ["0", ""]) {
+      const w = world({ env: { DIGEST_TELEGRAM_OFF: value } as Partial<typeof ENV> });
+      await runTelegramDigest(deps(w, fakeClaude(DEFAULT_REPLIES)));
+      expect(w.sent).toHaveLength(2);
+    }
+    expect(() => parseEnv({ ...ENV, DIGEST_TELEGRAM_OFF: "yes" })).toThrow(/DIGEST_TELEGRAM_OFF/);
   });
 
   it("403 ⇒ event_off, network error ⇒ event_fail; the digest still goes out and the job stays up", async () => {

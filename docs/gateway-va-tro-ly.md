@@ -17,7 +17,8 @@ Gateway chạy đủ khi đứng một mình. Ai có trợ lý riêng (Hermes, b
 | Soạn nháp trả lời | `telegram-alert` tự soạn câu ngắn; `/tl` của `telegram-bot` | trợ lý, khi chủ nhờ | `ALERT_DRAFTS_OFF=1` |
 | Khách hỏi giá | gateway phát hiện, tạo việc | trợ lý tính giá, làm file | `quote: null` trong profile |
 | Hỏi đáp, nút bấm trên Telegram | `telegram-bot` | trợ lý | bỏ Scheduled Task `telegram-bot` (một bot Telegram chỉ một nơi đọc được) |
-| Bản tin sáng, chốt tối, tổng kết tuần | gateway | gateway, hoặc trợ lý gộp với nguồn khác | bỏ Scheduled Task của job đó |
+| Bản tin sáng | gateway | trợ lý gộp với nguồn khác, dựng lại từ `digest.morning` | `DIGEST_TELEGRAM_OFF=1` (job vẫn chạy và phát sự kiện) |
+| Chốt tối, tổng kết tuần | gateway | gateway, hoặc trợ lý gộp với nguồn khác | bỏ Scheduled Task của job đó |
 | Mail, lịch, CRM, báo giá, file | không có | trợ lý | |
 
 Trợ lý nối vào theo [tài liệu sự kiện](tich-hop-su-kien.md). Khi tắt tự soạn nháp, trợ lý dựa vào `alert.waiting` và `alert.mention` để biết ai đang chờ.
