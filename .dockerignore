@@ -5,7 +5,8 @@ docs
 dist
 coverage
 qr.png
-docker-compose.yml
+docker-compose*.yml
+profile
 setup.sh
 *.log
 .serena

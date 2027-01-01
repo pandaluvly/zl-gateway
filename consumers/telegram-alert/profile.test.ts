@@ -10,7 +10,7 @@ import { buildQuotePrompt, findQuoteCandidates, formatQuoteBrief } from "./quote
 import { FALLBACK_REASON, MENTION_REASON, QUOTE_TAG, TEST_REPLY_STYLE as REPLY_STYLE } from "../testing/profile.js";
 
 const HOA: OwnerProfile = { name: "Hoa", call: "chị", self: "em", alias: null };
-const QUOTE: QuoteProfile = { tag: "tiem-hoa", company: "Tiệm Hoa Mai", business: "chủ Tiệm Hoa Mai (hoa cưới, hoa sự kiện)", brief_note: null };
+const QUOTE: QuoteProfile = { tag: "tiem-hoa", company: "Tiệm Hoa Mai", business: "chủ Tiệm Hoa Mai (hoa cưới, hoa sự kiện)", brief_note: null, keywords: null };
 const OWNER = "2222";
 
 const group: GatewayThread = { id: "g1", type: "group", name: "Khách cưới", tags: ["tiem-hoa"], member_count: 3, last_message_at: null };

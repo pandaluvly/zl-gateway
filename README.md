@@ -17,10 +17,26 @@ docker compose run --rm login    # 2. quét mã QR hiện trên màn hình bằn
 docker compose up -d --wait      # 3. chạy, đợi tới khi sẵn sàng
 docker compose exec gateway node dist/cli.js key:create --name thu --all   # 4. tạo key, chỉ hiện một lần
 read -rs ZG_KEY                  # 5. dán key rồi Enter (không hiện ra, không vào lịch sử lệnh), sau đó đọc tin
-curl -H "Authorization: Bearer $ZG_KEY" http://127.0.0.1:8790/v1/messages
+curl -H "Authorization: Bearer $ZG_KEY" "http://127.0.0.1:8790/v1/messages?order=desc&limit=20"
 ```
 
 Gateway chỉ có tin từ lúc bắt đầu chạy, nên hãy nhờ ai đó nhắn một câu trước bước 5. Đừng mở chat.zalo.me khi gateway đang chạy: Zalo chỉ cho một phiên web, hai bên sẽ đá nhau.
+
+### Thêm báo tin gấp, bản tin và bot Telegram
+
+Gateway chỉ lưu tin. Muốn được nhắn trên Telegram khi có người tag tên, gọi nhỡ hay chờ trả lời quá lâu, kèm bản tin sáng, chốt cuối ngày và bot hỏi đáp, thì chạy thêm sau khi gateway đã đăng nhập Zalo:
+
+```sh
+./setup.sh jobs                       # hỏi bot Telegram, tên, cách gọi, token Claude; tự tạo key
+docker compose up -d --build --wait   # chạy thêm các job
+```
+
+- **Claude:** dùng để tóm tắt, soạn nháp và trả lời câu hỏi, chạy bằng gói Claude của bạn. Không có thì bỏ qua: vẫn báo tag tên, gọi nhỡ, người chờ và từ khoá gấp, còn bản tin chỉ có số tin và ai đang chờ.
+- **Nhóm:** chat riêng được theo dõi hết, nhóm thì phải gắn nhãn `theo-doi`. Chạy `docker compose exec gateway node dist/cli.js tag:rule:add --tag theo-doi --regex 'một phần tên nhóm'`, rồi `docker compose exec gateway node dist/cli.js tag:apply-rules`.
+- **Giờ báo, số giờ chờ, cách gọi:** sửa `profile/chu.json`, lần chạy sau nhận ngay ([các trường](consumers/README.md#profile-chủ-hộp-thư-spec-2026-12-17-4)). Giờ gửi bản tin và tắt bớt job nằm trong `.env.jobs`, sửa xong chạy `docker compose up -d`.
+- **Nút xác nhận việc nặng:** một bot Telegram chỉ một nơi đọc được. Dùng `CONFIRM_CHANNEL=telegram` cùng các job thì tạo thêm một bot và ghi `CONFIRM_TELEGRAM_BOT_TOKEN` vào `.env`. Không có bot thứ hai thì bot hỏi đáp sẽ không chạy.
+
+### Việc hay cần
 
 | Muốn | Làm |
 |---|---|
@@ -30,7 +46,7 @@ Gateway chỉ có tin từ lúc bắt đầu chạy, nên hãy nhờ ai đó nh�
 | Cho phép việc nặng, có bạn đồng ý từng việc | đặt `SEND_MODE=approve` và `CONFIRM_CHANNEL=telegram` (hoặc `cli`, hoặc `webhook` để hỏi ở kênh bạn chọn) trong `.env`, chạy `docker compose up -d`, tạo key có `--manage`; xem [cách xác nhận](docs/tich-hop-su-kien.md#việc-nặng-chủ-tài-khoản-phải-đồng-ý) |
 | Cập nhật bản mới | `git pull && docker compose up -d --build` |
 | Thêm Telegram sau này | ghi `TELEGRAM_BOT_TOKEN` và `TELEGRAM_CHAT_ID` vào `.env`, chạy `docker compose up -d` |
-| Sao lưu | `docker compose exec -T db pg_dump -U zalo_gateway zalo_gateway > sao-luu.sql`; file này chứa toàn bộ tin, cất như mật khẩu. Giữ kèm một bản `.env` |
+| Sao lưu | `docker compose exec -T db pg_dump -U zalo_gateway zalo_gateway > sao-luu.sql`; file này chứa toàn bộ tin, cất như mật khẩu. Giữ kèm một bản `.env`, `.env.jobs` và thư mục `profile` |
 | Đổi cổng | thêm `API_PORT=<cổng>` vào `.env`, chạy `docker compose up -d` |
 
 Dữ liệu nằm trong volume của Docker. `docker compose down` giữ nguyên dữ liệu, còn `docker compose down -v` xoá hết tin đã lưu. Tin nằm trên đĩa ở dạng đọc được, nên hãy bật mã hoá ổ đĩa của máy.
@@ -101,7 +117,9 @@ Chi tiết từng route, tham số và mã lỗi ở [`openapi.yaml`](openapi.ya
 | `POST /v1/events` | `--events` | job phát sự kiện |
 | `GET /v1/events`, `GET /v1/events/{id}` | `--events-read` | đọc sự kiện |
 
-Đọc tin mới theo kiểu nối tiếp: lưu `last_cursor` của lần đọc trước rồi gửi lại qua `cursor`. Còn `next_cursor` là `null` khi đã hết trang.
+**Tin xếp cũ trước.** `/v1/messages` và `/v1/threads/{id}/messages` mặc định trả từ tin cũ nhất, nên chỉ gửi `limit=20` thì nhận 20 tin cũ nhất. Muốn 20 tin mới nhất thì thêm `order=desc`, khi đó `cursor` đi dần về tin cũ.
+
+Đọc tin mới theo kiểu nối tiếp (để `order` mặc định): lưu `last_cursor` của lần đọc trước rồi gửi lại qua `cursor`. Còn `next_cursor` là `null` khi đã hết trang.
 
 Webhook được ký bằng header `X-ZG-Signature: sha256=<HMAC của thân request>`. Hàng đợi nằm trong bộ nhớ, nên tiến trình khởi động lại thì tin đang chờ gửi bị mất. Bên nhận đọc bù qua `GET /v1/messages`.
 

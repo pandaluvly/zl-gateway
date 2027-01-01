@@ -691,6 +691,18 @@ describe("sự kiện và profile (spec 2026-12-17 §3, §4)", () => {
     expect(() => parseEnv({ ...ENV, DIGEST_TELEGRAM_OFF: "yes" })).toThrow(/DIGEST_TELEGRAM_OFF/);
   });
 
+  it("JOBS_NO_CLAUDE=1: counts messages and marks who is waiting, never asks Claude, is not a failure", async () => {
+    const w = world({ env: { CLAUDE_CODE_OAUTH_TOKEN: undefined, JOBS_NO_CLAUDE: "1" } as unknown as Partial<typeof ENV> });
+    const prompts: string[] = [];
+    const result = await runTelegramDigest(deps(w, fakeClaude(DEFAULT_REPLIES, prompts)));
+    expect(result).toMatchObject({ ok: true, summaryFailures: 0, tasksNew: 0, events: 0 });
+    expect(prompts).toEqual([]);
+    const text = w.sent.map((item) => item.text).join("\n");
+    expect(text).toContain("Nắng Ekip Alpha");
+    expect(text).not.toContain("chưa rút được việc");
+    expect(() => parseEnv({ ...ENV, CLAUDE_CODE_OAUTH_TOKEN: undefined })).toThrow(/CLAUDE_CODE_OAUTH_TOKEN/);
+  });
+
   it("403 ⇒ event_off, network error ⇒ event_fail; the digest still goes out and the job stays up", async () => {
     const off = world();
     off.gateway.state.eventsFail = 403;

@@ -4,6 +4,15 @@ Các job ở đây chạy trong app Coolify riêng `zalo-gateway-jobs` (cùng re
 
 **Phạm vi thread (spec 2026-12-17 §1).** `telegram-alert`, `telegram-digest`, `telegram-evening`, `telegram-weekly` và `telegram-bot` xét MỌI chat riêng (`type=user`), có nhãn hay không; group vẫn chỉ xét group mang nhãn của từng job như trước. Key của các job này chuyển sang `--all`, nên code KHÔNG dựa vào phạm vi key: mọi danh sách thread lọc lại theo nhãn và loại ở `consumers/lib/scope.ts`, tin của thread ngoài phạm vi bị bỏ trước mọi bước khác (có test với gateway trả “rộng”, bỏ qua `tag`/`type`). Chat riêng lấy bằng `GET /v1/threads?type=user` (không nhãn), chỉ giữ chat có `last_message_at` trong khoảng job cần, rồi đọc tin từng chat qua `GET /v1/threads/{id}/messages` (`since`, `until`). Chat có nhãn vẫn đi đường cũ, không bị đọc hai lần. Tin báo không ghi nhãn.
 
+## Chạy bằng Docker Compose
+
+`scheduler` (`consumers/scheduler`, spec 2027-01-02) chạy `telegram-alert`, `telegram-bot`, `telegram-digest`, `telegram-evening`, `telegram-weekly` đúng giờ trong một container, dùng cho bản cài nhanh (`./setup.sh jobs`). Trên Coolify không dùng nó, lịch là Scheduled Task ghi ở từng mục.
+
+- Giờ chạy: `JOBS_DIGEST_AT`, `JOBS_EVENING_AT`, `JOBS_WEEKLY_AT` (`HH:MM` giờ VN, mặc định `07:00`, `21:00`, `07:15` thứ hai). `JOBS_OFF`: các job không chạy, cách nhau dấu phẩy.
+- Máy tắt đúng giờ thì lượt đó bị bỏ, không chạy bù. Một job đang chạy thì không chạy thêm bản thứ hai.
+- Job hỏng liền mấy lượt (bản tin: 1, báo gấp: 3, bot: 15) thì nhắn Telegram một lần cho tới khi chạy lại được.
+- `JOBS_NO_CLAUDE=1`: `telegram-alert` và `telegram-digest` chạy không có Claude. Thiếu `CLAUDE_CODE_OAUTH_TOKEN` mà không đặt biến này thì job dừng ở bước `env`.
+
 ## Profile chủ hộp thư (spec 2026-12-17 §4)
 
 Tên chủ hộp thư, cách bot gọi chủ và tự xưng, nhãn group được đọc, các phần của bản tin sáng và tổng kết tuần, xét báo giá, giọng soạn nháp và báo cáo Sheet nằm ở profile, không gắn cứng trong code. `consumers/lib/profile.ts` đọc biến `JOBS_PROFILE` (dùng chung cho mọi job trong thư mục này):
@@ -21,7 +30,8 @@ Profile sai (JSON hỏng, thiếu trường, trường lạ, tên không có fil
 | `owner.alias` | Cách gọi đầy đủ ghi trong ngoặc ở prompt soạn nháp (ví dụ `anh Minh`); `null` ⇒ bỏ |
 | `scope_tags` | Nhãn group các job được đọc; chat riêng thì đọc mọi chat |
 | `digest_sections`, `weekly_sections` | Các phần theo nhãn của bản tin sáng và tổng kết tuần |
-| `quote` | `{tag, company, business, brief_note}` cho xét báo giá; `null` ⇒ tắt |
+| `quote` | `{tag, company, business, brief_note, keywords}` cho xét báo giá; `null` ⇒ tắt. `keywords`: danh sách từ khoá hỏi giá thay cho danh sách có sẵn, `null` ⇒ danh sách có sẵn |
+| `alert` | `{from_hour, to_hour, wait_hours}` của `telegram-alert`: chỉ báo trong `[from_hour, to_hour)` giờ VN, nhắc khi chưa trả lời sau `wait_hours` giờ (1 tới 24). Bỏ trống ⇒ 7, 23, 3. Các chỗ ghi "3 giờ" bên dưới là theo mặc định này |
 | `reply_style` | Giọng soạn nháp; `null` ⇒ giọng chung (lịch sự, ngắn, không viết tắt, không hứa giá/ngày/số tài khoản) |
 | `sheet_daily` | `{tags, tab, summary}` cho job `sheet-daily`: nhãn group đưa vào báo cáo, tên tab duy nhất được ghi, câu dặn Claude cách tóm tắt (`null` ⇒ câu mặc định); bỏ trống hoặc `null` ⇒ tắt |
 

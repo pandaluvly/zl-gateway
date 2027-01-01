@@ -18,8 +18,13 @@ export const QUOTE_ITEMS_LIMIT = 8;
 /** Danh sách của spec, không phân biệt hoa thường, giữ nguyên dấu. */
 export const QUOTE_RE = /báo giá|bảng giá|giá thuê|thuê|bao nhiêu tiền|giá bao nhiêu|chi phí|ngân sách|budget|combo|trọn gói|quote|xin giá|gửi giá/iu;
 
-export function hasQuoteKeyword(text: string | null): boolean {
-  return text !== null && QUOTE_RE.test(text.normalize("NFC"));
+/** `keywords` của profile thay cho QUOTE_RE; null ⇒ QUOTE_RE. So chuỗi con, không coi từ khoá là regex. */
+export function hasQuoteKeyword(text: string | null, keywords: readonly string[] | null = null): boolean {
+  if (text === null) return false;
+  const value = text.normalize("NFC");
+  if (keywords === null) return QUOTE_RE.test(value);
+  const lower = value.toLocaleLowerCase("vi");
+  return keywords.some((word) => lower.includes(word.normalize("NFC").toLocaleLowerCase("vi")));
 }
 
 /** Tên file gợi ý báo giá / hợp đồng / đề nghị thanh toán (spec 2026-12-17 §2), so trên chữ đã bỏ dấu, gạch dưới, gạch nối. */
@@ -36,11 +41,11 @@ export function isQuoteFileName(name: string | null): boolean {
 /** Cùng dạng với ứng viên từ khoá gấp: một thread + các tin khớp (cũ → mới). */
 export type QuoteCandidate = KeywordCandidate;
 
-/** Tin trong ô, thread có nhãn báo giá (`quote.tag`), người gửi khác chủ hộp thư, chưa thu hồi, chữ khớp QUOTE_RE; gom theo thread. */
-export function findQuoteCandidates(messages: readonly AlertMessage[], threads: ReadonlyMap<string, GatewayThread>, ownerUid: string, tag: string): QuoteCandidate[] {
+/** Tin trong ô, thread có nhãn báo giá (`quote.tag`), người gửi khác chủ hộp thư, chưa thu hồi, chữ khớp từ khoá hỏi giá; gom theo thread. */
+export function findQuoteCandidates(messages: readonly AlertMessage[], threads: ReadonlyMap<string, GatewayThread>, ownerUid: string, tag: string, keywords: readonly string[] | null = null): QuoteCandidate[] {
   const byThread = new Map<string, AlertMessage[]>();
   for (const message of messages) {
-    if (message.sender_uid === ownerUid || message.recalled_at || !hasQuoteKeyword(message.text)) continue;
+    if (message.sender_uid === ownerUid || message.recalled_at || !hasQuoteKeyword(message.text, keywords)) continue;
     if (!threads.get(message.thread_id)?.tags.includes(tag)) continue;
     const list = byThread.get(message.thread_id) ?? [];
     list.push(message);

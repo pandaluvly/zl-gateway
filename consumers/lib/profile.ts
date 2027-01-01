@@ -31,7 +31,20 @@ const quoteSchema = z.strictObject({
   business: z.string().trim().min(1).max(400).regex(/^[^\n\r]+$/u),
   /** Dòng cuối tin brief báo giá; null ⇒ không có dòng này. */
   brief_note: z.string().trim().min(1).max(300).regex(/^[^\n\r]+$/u).nullable().default(null),
+  /** Từ khoá hỏi giá, thay cho danh sách có sẵn (QUOTE_RE); null ⇒ danh sách có sẵn. Không phân biệt hoa thường, giữ dấu. */
+  keywords: z.array(z.string().trim().min(2).max(40).regex(/^[^\n\r]+$/u)).min(1).max(50).nullable().default(null),
 });
+
+const ALERT_DEFAULTS = { from_hour: 7, to_hour: 23, wait_hours: 3 } as const;
+
+const alertSchema = z.strictObject({
+  /** Chỉ báo từ giờ này (giờ VN)… */
+  from_hour: z.number().int().min(0).max(23).default(ALERT_DEFAULTS.from_hour),
+  /** …tới trước giờ này (24 = hết ngày). */
+  to_hour: z.number().int().min(1).max(24).default(ALERT_DEFAULTS.to_hour),
+  /** Bao nhiêu giờ chưa trả lời thì nhắc. */
+  wait_hours: z.number().int().min(1).max(24).default(ALERT_DEFAULTS.wait_hours),
+}).refine((value) => value.from_hour < value.to_hour, { path: ["to_hour"] });
 
 const sheetDailySchema = z.strictObject({
   /** Nhãn group đưa vào báo cáo (mỗi group một dòng). */
@@ -50,6 +63,8 @@ export const profileSchema = z.strictObject({
   weekly_sections: z.array(z.strictObject({ title, tags: z.array(tag).min(1).max(20) })).max(10),
   /** null ⇒ tắt xét báo giá. */
   quote: quoteSchema.nullable(),
+  /** Giờ báo và mốc chờ của telegram-alert; bỏ trống ⇒ 07:00 tới 23:00, chờ 3 giờ. */
+  alert: alertSchema.default(ALERT_DEFAULTS),
   /** Giọng soạn nháp; null ⇒ giọng chung mặc định (DEFAULT_REPLY_STYLE). */
   reply_style: z.string().trim().min(1).max(8000).nullable(),
   /** Báo cáo hằng ngày vào Google Sheet (job sheet-daily); null hoặc bỏ trống ⇒ tắt. */
@@ -58,6 +73,7 @@ export const profileSchema = z.strictObject({
 
 export type Profile = z.infer<typeof profileSchema>;
 export type OwnerProfile = Profile["owner"];
+export type AlertProfile = Profile["alert"];
 export type QuoteProfile = NonNullable<Profile["quote"]>;
 export type DigestSectionProfile = Profile["digest_sections"][number];
 export type WeeklySectionProfile = Profile["weekly_sections"][number];
