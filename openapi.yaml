@@ -2175,7 +2175,7 @@ components:
         events:
           type: array
           minItems: 1
-          maxItems: 9
+          maxItems: 10
           uniqueItems: true
           description: Loại nhận. Mặc định `["message.created"]`.
           items: { $ref: "#/components/schemas/WebhookEventType" }
