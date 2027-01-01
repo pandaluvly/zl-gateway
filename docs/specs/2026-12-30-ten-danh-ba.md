@@ -16,7 +16,7 @@
 6. Tên chủ tài khoản lưu là chuyện riêng ("Chú Ba chủ nhà"). Chỉ key phạm vi tất cả đọc và tìm được. Key khác chỉ thấy tên Zalo, và tìm theo tên lưu thì không ra.
 7. Bản cũ từng ghi tên lưu vào `display_name`: migration 0021 chuyển sang `contact_name`.
 8. Tên của chat riêng (`threads.name`) vẫn là tên lưu, như trước. Key hẹp được cấp một chat riêng thì thấy tên đó; đừng gắn nhãn chat riêng cho app ngoài nếu ngại, và nhớ luật thành viên cũng tự gắn nhãn cho chat riêng.
-9. Zalo từ chối một lô thì hỏi thử tối đa hai người trong lô, từng người một. Có người trả lời: chỉ lô đó hỏng, đi tiếp lô khác, lần sau hỏi những người đó theo lô 5 rồi từng người. Không ai trả lời, hay trả lời rỗng: dừng, giờ sau chạy tiếp. Ai hỏi riêng vẫn bị từ chối thì xếp sau cùng. Ba lượt liền không được gì thì báo chủ tài khoản một lần. Chưa nối Zalo thì không hỏi.
+9. Zalo từ chối một lô thì hỏi thử tối đa hai người trong lô, từng người một. Có người trả lời: chỉ lô đó hỏng, đi tiếp lô khác, lần sau hỏi những người đó theo lô 5 rồi từng người. Không ai trả lời, hay trả lời rỗng: dừng, giờ sau chạy tiếp. Ai hỏi riêng vẫn bị từ chối thì xếp sau cùng. Những lần từ chối này chỉ ghi log. Ba lượt liền không lấy được danh sách bạn bè (hay database hỏng) thì mới báo chủ tài khoản, một lần. Chưa nối Zalo thì không hỏi.
 10. Log chỉ có số người và mã lỗi, không có tên.
 
 ## Đo thật ngày 30/12/2026

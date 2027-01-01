@@ -22,7 +22,7 @@ const FRIENDS_COUNT = 20_000;
 const MAX_LOST = 10;
 const REFRESH_DAYS = 7;
 const NOT_READY_RETRY_MS = 60_000;
-/** Chừng này lượt liền không được gì thì báo chủ tài khoản, một lần. */
+/** Chừng này lượt liền không lấy được danh sách bạn bè (hay database hỏng) thì báo chủ tài khoản, một lần. Người ngoài bạn bè bị từ chối thì chỉ ghi log: chỉ thiếu tên, giờ sau hỏi lại. */
 const STUCK_PASSES = 3;
 
 const text = (value: unknown): string | null => typeof value === "string" && value.trim() !== "" ? value : null;
@@ -67,8 +67,6 @@ export class ProfileSync {
   private readonly refused = new Set<string>();
   private stuck = 0;
   private friendsAt = -Infinity;
-  /** Lượt gần nhất có ai mới bị từ chối: chỉ còn những người đã biết là bị từ chối thì không phải danh bạ kẹt. */
-  private newlyRefused = false;
 
   constructor(private readonly pool: Pool, private readonly queue: Pick<ZaloRateLimit, "getProfiles" | "read">,
     private readonly ready: () => boolean = () => true, private readonly onStuck: () => void = () => undefined) {}
@@ -80,8 +78,8 @@ export class ProfileSync {
     if (!this.ready()) return this.again(NOT_READY_RETRY_MS);
     void this.friends().then(async (ok) => {
       if (!ok) return true;
-      const { asked, failed } = await this.pass();
-      return failed && asked === 0 && this.newlyRefused;
+      await this.pass();
+      return false;
     }).catch( (error: unknown) => {
       logger.warn("profile sync could not use the database", { code: errorCode(error) ?? null });
       return true;
@@ -139,7 +137,6 @@ export class ProfileSync {
   /** Một lượt. Zalo từ chối một lô thì hỏi thử vài người trong lô: có người trả lời thì chỉ lô đó hỏng, đi tiếp; không ai trả lời thì dừng, chờ lượt sau. */
   async pass(): Promise<{ asked: number; failed: boolean }> {
     const lots = await due(this.pool, this.sizes, this.refused);
-    this.newlyRefused = false;
     let asked = 0, named = 0, calls = 0, refusals = 0, inARow = 0, failed = false;
     let why: { name: string | null; code: string | null } = { name: null, code: null };
 
@@ -182,7 +179,6 @@ export class ProfileSync {
       // Một người không có hồ sơ là chuyện thường; cả lô không có ai thì đừng coi là đã hỏi.
       if (await ask(batch, batch.length > 1)) { inARow = 0; continue; }
       if (this.stopped) break;
-      if (batch.some((uid) => !this.refused.has(uid))) this.newlyRefused = true;
       if (batch.length === 1) {
         this.refused.add(batch[0]!);
         inARow += 1;

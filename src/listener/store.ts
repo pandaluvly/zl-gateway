@@ -106,6 +106,10 @@ export class MessageStore {
       this.queueInfo(item.threadId, item.type);
       if (item.type === "user") await this.applyMembershipRules(item.threadId);
     }
+    // Lệnh thu hồi có thể được lưu trước tin (tin nằm trong đệm lúc database hỏng). Chạy cả khi tin trùng, phòng lần trước hỏng giữa chừng.
+    await this.pool.query(
+      `UPDATE messages SET recalled_at=now() WHERE msg_id=$1 AND recalled_at IS NULL AND EXISTS (
+         SELECT 1 FROM events WHERE thread_id=$2 AND type='undo' AND payload->'content'->>'globalMsgId'=$1)`, [item.msgId, item.threadId]);
     // Tin trùng (Zalo gửi lại) không chèn thêm dòng nên không báo lần nữa.
     if (saved.rows.length > 0) this.onMessageSaved?.(item.msgId);
   }
@@ -138,6 +142,8 @@ export class MessageStore {
       "INSERT INTO events (thread_id,type,actor_uid,payload,ts) VALUES ($1,'undo',$2,$3,$4)",
       [undo.threadId || null, data.uidFrom ?? null, data, at(data.ts)],
     );
+    // Tin được lưu đúng lúc đang ghi lệnh này: lần đánh dấu ở trên chưa thấy tin, `saveMessage` chưa thấy lệnh.
+    if (msgId) await this.pool.query("UPDATE messages SET recalled_at=now() WHERE msg_id=$1 AND recalled_at IS NULL", [msgId]);
   }
   /**
    * Cảm xúc thả vào tin: mỗi người một cảm xúc mỗi tin (thả mới thì thay), icon rỗng là bỏ cảm xúc.

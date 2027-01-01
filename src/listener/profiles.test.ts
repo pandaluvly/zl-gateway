@@ -161,19 +161,7 @@ describe.skipIf(!testDatabaseUrl)("profile sync", () => {
     expect(await synced()).toEqual({ n: 0 });
   });
 
-  it("sees a full block behind single people as stuck, but not people already known to be refused", async () => {
-    await chats("v", 3);
-    const fake = api(async () => { throw new Error("no"); });
-    const running = sync(fake);
-    const state = running as unknown as { sizes: Map<string, number>; newlyRefused: boolean };
-    for (const uid of ["v1", "v2", "v3"]) state.sizes.set(uid, 1);
-    await expect(running.pass()).resolves.toEqual({ asked: 0, failed: true });
-    expect(state.newlyRefused).toBe(true);
-    await expect(running.pass()).resolves.toEqual({ asked: 0, failed: true });
-    expect(state.newlyRefused).toBe(false);
-  });
-
-  it("waits while Zalo is not connected, and tells the owner once after three passes with nothing", async () => {
+  it("waits while Zalo is not connected, and does not bother the owner when only people outside the friend list are refused", async () => {
     await chats("h", 100);
     const fake = api(async () => { throw new Error("down"); });
     let ready = false;
@@ -186,11 +174,10 @@ describe.skipIf(!testDatabaseUrl)("profile sync", () => {
       expect(fake.getProfiles).not.toHaveBeenCalled();
       ready = true;
       for (const [index, wait] of [60_000, 3_600_000, 3_600_000, 3_600_000].entries()) {
-        expect(stuck).toHaveBeenCalledTimes(index >= 3 ? 1 : 0);
         await vi.advanceTimersByTimeAsync(wait);
         await vi.waitFor(() => { expect(fake.getProfiles).toHaveBeenCalledTimes(3 * (index + 1)); expect(again).toHaveBeenCalledTimes(index + 2); });
       }
-      expect(stuck).toHaveBeenCalledTimes(1);
+      expect(stuck).not.toHaveBeenCalled();
       expect(fake.read).toHaveBeenCalledTimes(1);
     } finally {
       running.stop();
