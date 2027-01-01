@@ -24,6 +24,7 @@ import { createEventSink, type EventSink } from "../lib/events.js";
 import { loadProfile, type Profile } from "../lib/profile.js";
 import { createGatewayClient, latestMessage, type FetchFn, type GatewayClient, type GatewayMessage, type GatewayThread } from "../lib/gateway.js";
 import { parseAutoDraft, worthDrafting, type AutoDraft } from "../lib/draftGate.js";
+import { askedBeforeAck } from "../lib/waiting.js";
 import { buildReplyPrompt, loadReplyContext, type ReplyInput, type ReplyReason } from "../lib/reply.js";
 import { activeDirectThreads, inJobScope, listDirectThreads, listTaggedThreads, loadDirectMessagesWithRaw } from "../lib/scope.js";
 import { attachmentNote, loadMedia, MediaBudget, selectMedia, type LoadedMedia } from "../lib/mediaAttach.js";
@@ -78,6 +79,8 @@ export const envSchema = z.object({
   /** Tên hiển thị Zalo của chủ hộp thư, cách nhau bằng dấu phẩy: nhận ra "@<tên>" trong tin khi không đọc được raw. */
   OWNER_MENTION_NAMES: z.string().transform((value) => value.split(",").map((name) => name.trim()).filter((name) => name.length >= 2)).pipe(z.array(z.string().max(60)).min(1)),
   ALERT_KUMA_PUSH_URL: httpUrl.optional(),
+  /** "1" ⇒ không tự soạn nháp (nơi khác lo). Tin báo và sự kiện vẫn như thường. Không đặt hoặc "0" ⇒ tự soạn. */
+  ALERT_DRAFTS_OFF: z.enum(["0", "1"]).optional(),
 });
 
 export type JobEnv = z.infer<typeof envSchema>;
@@ -326,7 +329,7 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
     // Lý do 3: tin cuối của chat riêng nằm trong ô chờ 3 giờ.
     for (const thread of waitingCandidates(threads, window)) {
       const last: GatewayMessage | null = await latestMessage(gateway, thread);
-      if (isWaitingForOwner(last, env.OWNER_UID, window) && last) {
+      if (last && (isWaitingForOwner(last, env.OWNER_UID, window) || await askedBeforeAck(gateway, last, env.OWNER_UID))) {
         hits.push({ thread, at: Date.parse(last.ts), reason: reasons.waiting });
         hitSources.push({ threadId: thread.id, type: "alert.waiting", msgId: last.msg_id, at: Date.parse(last.ts) });
       }
@@ -440,8 +443,10 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
     logger.info("telegram-alert quotes", { candidates: quoteCandidateCount, created: quoteCount, failed: quoteFail, mediaOk, mediaSkip, mediaFallback });
 
     // Nháp trả lời: sau tin báo (và báo giá). Lỗi gateway/Telegram ở đây ném ra (job down) nhưng các tin trước đã đi.
+    // ALERT_DRAFTS_OFF=1: trợ lý ngoài (đọc alert.waiting, alert.mention) lo phần trả lời, job chỉ báo.
+    const draftsOff = env.ALERT_DRAFTS_OFF === "1";
     let draftAttempts = 0;
-    for (const alert of alerts) {
+    for (const alert of draftsOff ? [] : alerts) {
       const reason = draftReasonOf(alert, reasons);
       if (reason === null) continue;
       if (draftAttempts >= DRAFT_MAX_PER_RUN) break;
@@ -486,7 +491,7 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
       doFetch,
       kumaUrl,
       "up",
-      `alerts=${alertCount} msgs=${messageCount} raw=${rawMessages} claude=${claudeCalls} claude_fail=${claudeFailures} quote=${quoteCandidateCount} quote_new=${quoteCount} quote_fail=${quoteFail} mention_wait=${mentionWaitCount} dm_reads=${directReads} media_ok=${mediaOk} media_skip=${mediaSkip} drafts=${draftCount} draft_skip=${draftSkip} draft_fail=${draftFail} ${events.summary()}`,
+      `alerts=${alertCount} msgs=${messageCount} raw=${rawMessages} claude=${claudeCalls} claude_fail=${claudeFailures} quote=${quoteCandidateCount} quote_new=${quoteCount} quote_fail=${quoteFail} mention_wait=${mentionWaitCount} dm_reads=${directReads} media_ok=${mediaOk} media_skip=${mediaSkip} drafts=${draftCount} draft_skip=${draftSkip} draft_fail=${draftFail} ${events.summary()}${draftsOff ? " auto_draft=off" : ""}`,
     );
     return { ok: true, alerts: alertCount, messages: messageCount, rawMessages, claudeCalls, claudeFailures, sent, mentionWait: mentionWaitCount, quoteCandidates: quoteCandidateCount, quotes: quoteCount, quoteFail, mediaOk, mediaSkip, ...counts() };
 

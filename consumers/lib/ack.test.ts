@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isAckOnly } from "./ack.js";
+import { isAckOnly, isPoliteAck } from "./ack.js";
 
 const msg = (text: string | null, type: string | null = "webchat", recalled_at: string | null = null) => ({ type, text, recalled_at });
 
@@ -63,5 +63,18 @@ describe("isAckOnly", () => {
 
   it("dấu câu một mình không phải xác nhận", () => {
     expect(isAckOnly(msg("!!!"))).toBe(false);
+  });
+});
+
+describe("isPoliteAck", () => {
+  it.each(["Dạ em cảm ơn ạ", "dạaa", "uki", "Okkk nha", "ừ", "dạ vâng ạ 🙏", "Dạ em cảm ơn anh nhiều lắm ạ", "Thank you anh nha", "cám ơn e", "Dạ vâng".normalize("NFD")])("%j là xác nhận", (text) => expect(isPoliteAck(text)).toBe(true));
+  it.each(["ok?", "dạ anh cho em hỏi", "ok mai gửi nhé", "dạ 500k ạ", "anh ơi", "em", "cảm", "", "dạ chưa ạ", "ok còn cái kia"])("%j để Claude xét", (text) => expect(isPoliteAck(text)).toBe(false));
+});
+
+describe("isAckOnly, phần thêm 01/01/2027", () => {
+  it("lời cảm ơn kiểu lịch sự và thẻ sinh nhật của Zalo là xác nhận", () => {
+    expect(isAckOnly(msg("Dạ em cảm ơn anh nhiều lắm ạ"))).toBe(true);
+    expect(isAckOnly(msg("dạaa"))).toBe(true);
+    expect(isAckOnly(msg("Hôm nay là sinh nhật của bạn ấy", "chat.ecard"))).toBe(true);
   });
 });

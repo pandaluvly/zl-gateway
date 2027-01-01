@@ -2,6 +2,8 @@
 
 Gateway lưu tin Zalo của một tài khoản cá nhân vào Postgres, rồi cho các ứng dụng được cấp key tra cứu qua API. Kèm theo là các job chạy định kỳ: bản tin sáng, báo tin gấp, bot hỏi đáp trên Telegram, báo cáo lên Google Sheets. Phạm vi và quyết định v1 nằm trong [spec v1](docs/specs/2026-12-07-zl-gateway-v1.md). Cài cho tài khoản của bạn: [docs/cai-dat-cho-nguoi-moi.md](docs/cai-dat-cho-nguoi-moi.md).
 
+Đã có trợ lý riêng (Hermes, bot khác)? Xem [chia việc giữa gateway và trợ lý](docs/gateway-va-tro-ly.md) để hai bên không nhắn trùng.
+
 > **Đọc trước khi dùng.** Gateway nghe Zalo qua [zca-js](https://github.com/RFS-ADRENO/zca-js), một thư viện không chính thức. Zalo không hỗ trợ cách này và có thể khoá tài khoản. Tin nhắn là dữ liệu cá nhân của bạn và của người nhắn cho bạn: tự lo chỗ lưu, quyền đọc và thời gian giữ. Gửi tin mặc định tắt (`SEND_MODE=off`).
 
 ## Cài nhanh

@@ -16,6 +16,7 @@ import { listDirectThreads } from "../lib/scope.js";
 import { sendTelegram } from "../lib/telegram.js";
 import { isoDayVN } from "../lib/vnTime.js";
 import { buildKeyboard, formatDateHeader, manualSourceName, partitionDigest } from "../telegram-digest/digest.js";
+import { askedBeforeAck } from "../lib/waiting.js";
 import { buildEvening, classifyTasks, isWaitingChat, recentPrivateThreads, sortWaiting, type WaitingChat } from "./evening.js";
 
 const httpUrl = z.string().refine((value) => {
@@ -121,7 +122,7 @@ export async function runTelegramEvening(deps: JobDeps): Promise<JobResult> {
     const waiting: WaitingChat[] = [];
     for (const thread of recentPrivateThreads([await listDirectThreads(gateway)], now)) {
       const last = await latestMessage(gateway, thread);
-      if (last !== null && isWaitingChat(last, env.OWNER_UID)) waiting.push({ thread, at: Date.parse(last.ts) });
+      if (last !== null && (isWaitingChat(last, env.OWNER_UID) || await askedBeforeAck(gateway, last, env.OWNER_UID))) waiting.push({ thread, at: Date.parse(last.ts) });
     }
     waitingCount = waiting.length;
     logger.info("telegram-evening data loaded", { tasksToday, tasksOverdue, noDue, waiting: waitingCount });
