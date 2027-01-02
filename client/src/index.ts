@@ -83,7 +83,7 @@ export type ThreadFilter = { tags?: string[]; thread_ids?: string[] };
 
 /** Loại sự kiện chung (danh sách đóng, khớp `EVENT_TYPES` của gateway). */
 export const EVENT_TYPES = [
-  "alert.urgent", "alert.quote", "alert.mention", "alert.waiting",
+  "alert.urgent", "alert.quote", "alert.mention", "alert.waiting", "alert.appointment",
   "reply.draft",
   "digest.morning", "digest.evening", "digest.weekly",
 ] as const;

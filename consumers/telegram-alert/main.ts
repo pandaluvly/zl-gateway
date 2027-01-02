@@ -10,6 +10,7 @@
 // "tag tên … chưa trả lời" (MENTION_WAITING_REASON) được soạn một nháp (Claude, giọng chủ hộp thư) rồi gửi một tin nháp riêng kèm nút Chép/Gửi/Bỏ.
 // Tối đa DRAFT_MAX_PER_RUN lần soạn mỗi lượt; bỏ qua thread đã có nháp `draft` tạo trong 6 giờ. Claude lỗi ⇒ không nháp, job vẫn ok.
 // Key cần quyền `outbox` (--outbox). Không gửi gì lên Zalo: nháp chỉ nằm ở bảng outbox của gateway.
+// Hẹn vừa chốt (spec 2027-01-02-hen-trong-ngay): tin kèm nút Tạo lịch/Bỏ, sự kiện `alert.appointment`; tắt bằng ALERT_EVENTS_OFF=1.
 // Sự kiện (spec 2026-12-17 §3): sau mỗi tin Telegram đã gửi, phát alert.urgent / alert.mention / alert.waiting (mỗi thread, mỗi loại),
 // alert.quote (brief báo giá), reply.draft (tin nháp). Lỗi phát không làm hỏng job: Kuma đếm event_ok / event_fail / event_off.
 // Chủ hộp thư, nhãn group, cấu hình báo giá, giọng nháp: profile (JOBS_PROFILE, consumers/lib/profile.ts); sai ⇒ job dừng ở stage profile.
@@ -23,14 +24,14 @@ import { claudeEnv, claudeToken, requireClaude } from "../lib/claudeEnv.js";
 import { draftSummary, fallbackReason, postDraft, threadLabel } from "../lib/draftMessage.js";
 import { createEventSink, type EventSink } from "../lib/events.js";
 import { loadProfile, type AlertProfile, type Profile } from "../lib/profile.js";
-import { createGatewayClient, latestMessage, type FetchFn, type GatewayClient, type GatewayMessage, type GatewayThread } from "../lib/gateway.js";
+import { createGatewayClient, latestMessage, type FetchFn, type GatewayClient, type GatewayMessage, type GatewayTask, type GatewayThread } from "../lib/gateway.js";
 import { parseAutoDraft, worthDrafting, type AutoDraft } from "../lib/draftGate.js";
 import { askedBeforeAck } from "../lib/waiting.js";
 import { buildReplyPrompt, loadReplyContext, type ReplyInput, type ReplyReason } from "../lib/reply.js";
 import { activeDirectThreads, inJobScope, listDirectThreads, listTaggedThreads, loadDirectMessagesWithRaw } from "../lib/scope.js";
 import { attachmentNote, loadMedia, MediaBudget, selectMedia, type LoadedMedia } from "../lib/mediaAttach.js";
 import { sendTelegram } from "../lib/telegram.js";
-import { isoDayVN } from "../lib/vnTime.js";
+import { isoDayVN, toVnIso } from "../lib/vnTime.js";
 import { preferIpv4 } from "../lib/zaloMedia.js";
 import { formatTimeVN, mergeThreads } from "../lib/format.js";
 import {
@@ -59,6 +60,9 @@ import {
   type Hit,
   type KeywordCandidate,
 } from "./alert.js";
+import { APPOINTMENT_MAX_PER_RUN, buildAppointmentPrompt, findAppointmentCandidates, mentionsClockTime, sameDayNote } from "./appointment.js";
+import { buildEventKeyboard, formatEventProposal } from "../telegram-digest/digest.js";
+import { isKnownEvent, isUpcoming, parseEvents, taskFingerprint } from "../telegram-digest/extract.js";
 import { buildQuotePrompt, findQuoteCandidates, findQuoteFileCandidates, formatQuoteBrief, parseQuote, quoteFingerprint, quoteTaskText, type Quote, type QuoteCandidate } from "./quote.js";
 
 const httpUrl = z.string().refine((value) => {
@@ -82,6 +86,8 @@ export const envSchema = z.object({
   ALERT_KUMA_PUSH_URL: httpUrl.optional(),
   /** "1" ⇒ không tự soạn nháp (nơi khác lo). Tin báo và sự kiện vẫn như thường. Không đặt hoặc "0" ⇒ tự soạn. */
   ALERT_DRAFTS_OFF: z.enum(["0", "1"]).optional(),
+  /** "1" ⇒ không nhặt hẹn trong ngày (bản tin sáng vẫn nhặt). Không đặt hoặc "0" ⇒ nhặt. */
+  ALERT_EVENTS_OFF: z.enum(["0", "1"]).optional(),
 }).superRefine(requireClaude);
 
 export type JobEnv = z.infer<typeof envSchema>;
@@ -146,6 +152,10 @@ export type JobResult = Readonly<{
   draftSkip: number;
   /** Lần soạn nháp mà Claude lỗi hoặc ra rỗng (không tạo nháp). */
   draftFail: number;
+  /** Hẹn mới đã báo kèm nút Tạo lịch. */
+  appointments: number;
+  /** Lần Claude lỗi hoặc trả JSON hỏng khi xét hẹn (bản tin sáng nhặt lại). */
+  appointmentFail: number;
   stage?: string;
 }>;
 
@@ -256,7 +266,9 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
   let draftCount = 0;
   let draftSkip = 0;
   let draftFail = 0;
-  const counts = () => ({ drafts: draftCount, draftSkip, draftFail });
+  let appointmentCount = 0;
+  let appointmentFail = 0;
+  const counts = () => ({ drafts: draftCount, draftSkip, draftFail, appointments: appointmentCount, appointmentFail });
   try {
     const env = parseEnv(deps.env);
     stage = "profile";
@@ -444,6 +456,52 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
     }
     logger.info("telegram-alert quotes", { candidates: quoteCandidateCount, created: quoteCount, failed: quoteFail, mediaOk, mediaSkip, mediaFallback });
 
+    // Hẹn vừa chốt: hỏi Claude, tạo việc `event`, gửi tin kèm nút Tạo lịch/Bỏ. Nơi nào đọc bot thì nơi đó xử lý nút.
+    const appointmentsOff = noClaude || env.ALERT_EVENTS_OFF === "1";
+    let asked = 0;
+    let known: GatewayTask[] | null = null;
+    for (const { thread, ackOnly } of appointmentsOff ? [] : findAppointmentCandidates(inWindow, byId)) {
+      if (asked >= APPOINTMENT_MAX_PER_RUN) break;
+      const recent = await recentOf(thread.id);
+      if (ackOnly && !mentionsClockTime(recent)) continue;
+      asked += 1;
+      stage = "appointment";
+      const found = parseEvents(await summarize(buildAppointmentPrompt(thread, recent, env.OWNER_UID, owner, now)).catch(() => null));
+      if (found === null) {
+        appointmentFail += 1;
+        continue;
+      }
+      for (const event of found) {
+        if (!isUpcoming(event, now)) continue;
+        stage = "tasks";
+        known ??= await gateway.listTasks({ kind: "event" });
+        if (isKnownEvent(known, thread.id, event)) continue;
+        const text = formatEventProposal(event, thread, sameDayNote(known, thread.id, event.start));
+        const [created] = await gateway.createTasks([{
+          thread_id: thread.id,
+          kind: "event",
+          text: event.title,
+          fingerprint: taskFingerprint(thread.id, "event", event.title, event.start),
+          event_start: toVnIso(event.start),
+          event_end: toVnIso(event.end),
+        }]);
+        if (created?.created !== true) continue;
+        stage = "telegram";
+        await sendTelegram({ botToken: env.TELEGRAM_BOT_TOKEN, chatId: env.DIGEST_TELEGRAM_CHAT_ID, text, replyMarkup: buildEventKeyboard(created.id), fetch: doFetch });
+        appointmentCount += 1;
+        await events.emit({
+          type: "alert.appointment",
+          severity: "info",
+          title: `Hẹn mới · ${threadName(thread)}`,
+          summary: text,
+          thread_id: thread.id,
+          data: { task_id: created.id, start: toVnIso(event.start), end: toVnIso(event.end) },
+          dedupe_key: `alert.appointment:${created.id}`,
+        });
+      }
+    }
+    if (asked > 0) logger.info("telegram-alert appointments", { asked, created: appointmentCount, failed: appointmentFail });
+
     // Nháp trả lời: sau tin báo (và báo giá). Lỗi gateway/Telegram ở đây ném ra (job down) nhưng các tin trước đã đi.
     // ALERT_DRAFTS_OFF=1: trợ lý ngoài (đọc alert.waiting, alert.mention) lo phần trả lời, job chỉ báo.
     const draftsOff = noClaude || env.ALERT_DRAFTS_OFF === "1";
@@ -493,21 +551,25 @@ export async function runTelegramAlert(deps: JobDeps): Promise<JobResult> {
       doFetch,
       kumaUrl,
       "up",
-      `alerts=${alertCount} msgs=${messageCount} raw=${rawMessages} claude=${claudeCalls} claude_fail=${claudeFailures} quote=${quoteCandidateCount} quote_new=${quoteCount} quote_fail=${quoteFail} mention_wait=${mentionWaitCount} dm_reads=${directReads} media_ok=${mediaOk} media_skip=${mediaSkip} drafts=${draftCount} draft_skip=${draftSkip} draft_fail=${draftFail} ${events.summary()}${draftsOff ? " auto_draft=off" : ""}`,
+      `alerts=${alertCount} msgs=${messageCount} raw=${rawMessages} claude=${claudeCalls} claude_fail=${claudeFailures} quote=${quoteCandidateCount} quote_new=${quoteCount} quote_fail=${quoteFail} mention_wait=${mentionWaitCount} dm_reads=${directReads} media_ok=${mediaOk} media_skip=${mediaSkip} drafts=${draftCount} draft_skip=${draftSkip} draft_fail=${draftFail} appt=${appointmentCount} appt_fail=${appointmentFail} ${events.summary()}${draftsOff ? " auto_draft=off" : ""}`,
     );
     return { ok: true, alerts: alertCount, messages: messageCount, rawMessages, claudeCalls, claudeFailures, sent, mentionWait: mentionWaitCount, quoteCandidates: quoteCandidateCount, quotes: quoteCount, quoteFail, mediaOk, mediaSkip, ...counts() };
 
     /** Ngữ cảnh 2 giờ của thread: dùng lại danh sách đã tải ở lý do 2, chưa có thì tải một lần. */
     async function contextFor(candidate: QuoteCandidate): Promise<GatewayMessage[]> {
-      let fetched = threadMessages.get(candidate.thread.id);
-      if (fetched === undefined) {
-        // Lỗi gateway ở đây được ghi là "gateway", không phải "quote" (stage quote chỉ cho bước hỏi Claude).
-        stage = "gateway";
-        fetched = await gateway.listThreadMessages(candidate.thread.id, contextSince);
-        threadMessages.set(candidate.thread.id, fetched);
-        stage = "quote";
-      }
+      const fetched = await recentOf(candidate.thread.id);
+      stage = "quote";
       return pickContext(fetched, candidate, window);
+    }
+
+    /** Tin 2 giờ của thread, mỗi lượt tải một lần. Lỗi gateway ở đây được ghi là "gateway", không phải bước đang hỏi Claude. */
+    async function recentOf(threadId: string): Promise<GatewayMessage[]> {
+      const cached = threadMessages.get(threadId);
+      if (cached !== undefined) return cached;
+      stage = "gateway";
+      const fetched = await gateway.listThreadMessages(threadId, contextSince);
+      threadMessages.set(threadId, fetched);
+      return fetched;
     }
   } catch (error) {
     // Thông báo lỗi của các lib không chứa nội dung tin hay secret; vẫn chỉ log tên + thông báo.

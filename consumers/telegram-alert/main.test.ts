@@ -129,7 +129,7 @@ describe("telegram-alert job", () => {
       if (prompt.includes('"Bếp Nhóm Beta"')) return "BÁO: khách cần báo giá trước trưa";
       return "KHÔNG";
     }));
-    expect(result).toEqual({ ok: true, alerts: 4, messages: 5, rawMessages: 3, claudeCalls: 2, claudeFailures: 0, sent: true, mentionWait: 0, quoteCandidates: 0, quotes: 0, quoteFail: 0, mediaOk: 0, mediaSkip: 0, drafts: 0, draftSkip: 0, draftFail: 2 });
+    expect(result).toEqual({ ok: true, alerts: 4, messages: 5, rawMessages: 3, claudeCalls: 2, claudeFailures: 0, sent: true, mentionWait: 0, quoteCandidates: 0, quotes: 0, quoteFail: 0, mediaOk: 0, mediaSkip: 0, drafts: 0, draftSkip: 0, draftFail: 2, appointments: 0, appointmentFail: 0 });
 
     expect(w.sent).toHaveLength(1);
     const body = w.sent[0]!;
@@ -150,7 +150,7 @@ describe("telegram-alert job", () => {
 
     expect(w.kuma).toHaveLength(1);
     expect(w.kuma[0]?.searchParams.get("status")).toBe("up");
-    expect(w.kuma[0]?.searchParams.get("msg")).toBe("alerts=4 msgs=5 raw=3 claude=2 claude_fail=0 quote=0 quote_new=0 quote_fail=0 mention_wait=0 dm_reads=0 media_ok=0 media_skip=0 drafts=0 draft_skip=0 draft_fail=2 event_ok=4 event_fail=0 event_off=0");
+    expect(w.kuma[0]?.searchParams.get("msg")).toBe("alerts=4 msgs=5 raw=3 claude=2 claude_fail=0 quote=0 quote_new=0 quote_fail=0 mention_wait=0 dm_reads=0 media_ok=0 media_skip=0 drafts=0 draft_skip=0 draft_fail=2 appt=0 appt_fail=0 event_ok=4 event_fail=0 event_off=0");
     expect(w.kuma[0]?.pathname).toBe("/api/push/pushTOKEN123");
   });
 
@@ -227,7 +227,7 @@ describe("telegram-alert job", () => {
     expect(result).toMatchObject({ ok: true, alerts: 0, claudeCalls: 1, claudeFailures: 0, sent: false, quoteCandidates: 0, quotes: 0, quoteFail: 0, mediaOk: 0, mediaSkip: 0, drafts: 0, draftSkip: 0, draftFail: 0 });
     expect(w.sent).toEqual([]);
     expect(w.kuma[0]?.searchParams.get("status")).toBe("up");
-    expect(w.kuma[0]?.searchParams.get("msg")).toBe("alerts=0 msgs=1 raw=0 claude=1 claude_fail=0 quote=0 quote_new=0 quote_fail=0 mention_wait=0 dm_reads=0 media_ok=0 media_skip=0 drafts=0 draft_skip=0 draft_fail=0 event_ok=0 event_fail=0 event_off=0");
+    expect(w.kuma[0]?.searchParams.get("msg")).toBe("alerts=0 msgs=1 raw=0 claude=1 claude_fail=0 quote=0 quote_new=0 quote_fail=0 mention_wait=0 dm_reads=0 media_ok=0 media_skip=0 drafts=0 draft_skip=0 draft_fail=0 appt=0 appt_fail=0 event_ok=0 event_fail=0 event_off=0");
   });
 
   const failures: [string, () => Promise<string | null>][] = [
@@ -243,7 +243,7 @@ describe("telegram-alert job", () => {
     expect(result).toMatchObject({ ok: true, alerts: 1, claudeCalls: 1, claudeFailures: 1, sent: true, quoteCandidates: 0, quotes: 0, quoteFail: 0, mediaOk: 0, mediaSkip: 0, drafts: 0, draftSkip: 0, draftFail: 0 });
     expect(w.sent[0]?.text).toBe(`Zalo · cần anh xem ngay (09:45 – 10:00)\n• Bếp Nhóm Beta (group) · 09:52 · ${KEYWORD_FALLBACK_REASON}`);
     expect(w.kuma[0]?.searchParams.get("status")).toBe("up");
-    expect(w.kuma[0]?.searchParams.get("msg")).toBe("alerts=1 msgs=1 raw=0 claude=1 claude_fail=1 quote=0 quote_new=0 quote_fail=0 mention_wait=0 dm_reads=0 media_ok=0 media_skip=0 drafts=0 draft_skip=0 draft_fail=0 event_ok=1 event_fail=0 event_off=0");
+    expect(w.kuma[0]?.searchParams.get("msg")).toBe("alerts=1 msgs=1 raw=0 claude=1 claude_fail=1 quote=0 quote_new=0 quote_fail=0 mention_wait=0 dm_reads=0 media_ok=0 media_skip=0 drafts=0 draft_skip=0 draft_fail=0 appt=0 appt_fail=0 event_ok=1 event_fail=0 event_off=0");
   });
 
   it("merges the mention and keyword reasons of one thread into a single line", async () => {
@@ -348,7 +348,7 @@ describe("telegram-alert job", () => {
       expect(result).toMatchObject({ ok: true, alerts: 1, messages: 0, sent: true, mentionWait: 1 });
       expect(w.sent[0]?.text).toBe(`Zalo · cần anh xem ngay (09:45 – 10:00)\n• Nhóm Tag (group) · 06:50 · ${MENTION_WAITING_REASON}`);
       expect(w.sent[0]?.text).not.toContain("BÍ-MẬT-TAG");
-      expect(w.kuma[0]?.searchParams.get("msg")).toBe("alerts=1 msgs=0 raw=0 claude=0 claude_fail=0 quote=0 quote_new=0 quote_fail=0 mention_wait=1 dm_reads=0 media_ok=0 media_skip=0 drafts=0 draft_skip=0 draft_fail=1 event_ok=1 event_fail=0 event_off=0");
+      expect(w.kuma[0]?.searchParams.get("msg")).toBe("alerts=1 msgs=0 raw=0 claude=0 claude_fail=0 quote=0 quote_new=0 quote_fail=0 mention_wait=1 dm_reads=0 media_ok=0 media_skip=0 drafts=0 draft_skip=0 draft_fail=1 appt=0 appt_fail=0 event_ok=1 event_fail=0 event_off=0");
       expect(logs.join("\n")).toContain("\"mentionWait\":1");
       expect(logs.join("\n")).not.toContain("BÍ-MẬT-TAG");
     });
@@ -406,11 +406,11 @@ describe("telegram-alert job", () => {
   it("sends nothing and still pushes Kuma up when there is nothing to report", async () => {
     const w = world(THREADS, [msg("g-mention", "2026-12-13T02:50:00Z", "Chị Hoa", "xin chào mọi người", { raw: mention("9999") })]);
     const result = await runTelegramAlert(deps(w, async () => "BÁO: x"));
-    expect(result).toEqual({ ok: true, alerts: 0, messages: 1, rawMessages: 1, claudeCalls: 0, claudeFailures: 0, sent: false, mentionWait: 0, quoteCandidates: 0, quotes: 0, quoteFail: 0, mediaOk: 0, mediaSkip: 0, drafts: 0, draftSkip: 0, draftFail: 0 });
+    expect(result).toEqual({ ok: true, alerts: 0, messages: 1, rawMessages: 1, claudeCalls: 0, claudeFailures: 0, sent: false, mentionWait: 0, quoteCandidates: 0, quotes: 0, quoteFail: 0, mediaOk: 0, mediaSkip: 0, drafts: 0, draftSkip: 0, draftFail: 0, appointments: 0, appointmentFail: 0 });
     expect(w.sent).toEqual([]);
     expect(w.kuma).toHaveLength(1);
     expect(w.kuma[0]?.searchParams.get("status")).toBe("up");
-    expect(w.kuma[0]?.searchParams.get("msg")).toBe("alerts=0 msgs=1 raw=1 claude=0 claude_fail=0 quote=0 quote_new=0 quote_fail=0 mention_wait=0 dm_reads=0 media_ok=0 media_skip=0 drafts=0 draft_skip=0 draft_fail=0 event_ok=0 event_fail=0 event_off=0");
+    expect(w.kuma[0]?.searchParams.get("msg")).toBe("alerts=0 msgs=1 raw=1 claude=0 claude_fail=0 quote=0 quote_new=0 quote_fail=0 mention_wait=0 dm_reads=0 media_ok=0 media_skip=0 drafts=0 draft_skip=0 draft_fail=0 appt=0 appt_fail=0 event_ok=0 event_fail=0 event_off=0");
   });
 
   it("reads raw with include=raw, and a key without raw access just never gets the mention reason", async () => {
@@ -524,7 +524,7 @@ describe("quote requests (nhãn nang)", () => {
     const w = world(QTHREADS, QMSGS);
     const prompts: string[] = [];
     const result = await runTelegramAlert(deps(w, async (prompt) => { prompts.push(prompt); return QUOTE_JSON; }));
-    expect(result).toEqual({ ok: true, alerts: 0, messages: 3, rawMessages: 0, claudeCalls: 0, claudeFailures: 0, sent: false, mentionWait: 0, quoteCandidates: 1, quotes: 1, quoteFail: 0, mediaOk: 0, mediaSkip: 0, drafts: 0, draftSkip: 0, draftFail: 0 });
+    expect(result).toEqual({ ok: true, alerts: 0, messages: 3, rawMessages: 0, claudeCalls: 0, claudeFailures: 0, sent: false, mentionWait: 0, quoteCandidates: 1, quotes: 1, quoteFail: 0, mediaOk: 0, mediaSkip: 0, drafts: 0, draftSkip: 0, draftFail: 0, appointments: 0, appointmentFail: 0 });
     expect(prompts).toHaveLength(1);
     expect(prompts[0]).toContain('"Khách Quote Một"');
     expect(prompts[0]).not.toContain("Bếp Quote");
@@ -546,7 +546,7 @@ describe("quote requests (nhãn nang)", () => {
     expect(w.sent[0]).not.toHaveProperty("parse_mode");
     const id = w.gateway.state.tasks[0]!.id;
     expect(w.sent[0]?.reply_markup?.inline_keyboard).toEqual([[{ text: "Xong", callback_data: `t:${id}:done` }, { text: "Mai", callback_data: `t:${id}:snooze` }]]);
-    expect(w.kuma[0]?.searchParams.get("msg")).toBe("alerts=0 msgs=3 raw=0 claude=0 claude_fail=0 quote=1 quote_new=1 quote_fail=0 mention_wait=0 dm_reads=0 media_ok=0 media_skip=0 drafts=0 draft_skip=0 draft_fail=0 event_ok=1 event_fail=0 event_off=0");
+    expect(w.kuma[0]?.searchParams.get("msg")).toBe("alerts=0 msgs=3 raw=0 claude=0 claude_fail=0 quote=1 quote_new=1 quote_fail=0 mention_wait=0 dm_reads=0 media_ok=0 media_skip=0 drafts=0 draft_skip=0 draft_fail=0 appt=0 appt_fail=0 event_ok=1 event_fail=0 event_off=0");
   });
 
   it("sends no brief when the task already exists (created=false)", async () => {
@@ -1022,7 +1022,7 @@ describe("sự kiện (spec 2026-12-17 §3)", () => {
       type: "reply.draft", severity: "info", thread_id: "91", draft_id: draft.id, dedupe_key: `draft:${draft.id}`, data: { reason: "waiting" },
       title: "Nháp trả lời · Khách Chờ 1", summary: "Nháp trả lời · Khách Chờ 1\nChờ anh trả lời hơn 3 giờ\n\nDạ c đợi e xí nha",
     });
-    expect(dw.kuma[0]?.searchParams.get("msg")).toContain("drafts=1 draft_skip=0 draft_fail=0 event_ok=2 event_fail=0 event_off=0");
+    expect(dw.kuma[0]?.searchParams.get("msg")).toContain("drafts=1 draft_skip=0 draft_fail=0 appt=0 appt_fail=0 event_ok=2 event_fail=0 event_off=0");
   });
 });
 
@@ -1101,5 +1101,69 @@ describe("without Claude (JOBS_NO_CLAUDE=1)", () => {
     expect(ask).not.toHaveBeenCalled();
     expect(w.sent).toHaveLength(1);
     expect(w.sent[0]?.text).toContain("có từ khoá gấp, anh mở Zalo xem");
+  });
+});
+
+describe("appointments agreed during the day", () => {
+  // Lượt 10:07 VN, ô 09:45 – 10:00.
+  const AT = new Date("2026-12-13T03:07:00Z");
+  const u1 = thread("u1", "Chị Hoa", [], "user", "2026-12-13T02:50:00Z");
+  const g1 = thread("g1", "Nhóm Lạ", []);
+  const isAppointment = (prompt: string): boolean => prompt.includes("Tìm hẹn ĐÃ CHỐT");
+  const found = (start: string, title = "Gặp chị Hoa ở quán"): string => JSON.stringify({ events: [{ title, start, end: null }] });
+  const agreed = [msg("u1", "2026-12-13T02:30:00Z", "Chị Hoa", "3h chiều nay gặp ở quán nha"), fromOwner("u1", "2026-12-13T02:50:00Z", "ok c")];
+  const run = async (w: ReturnType<typeof world>, reply: string | null, profileEnv: Record<string, string> = {}) => {
+    const prompts: string[] = [];
+    const base = deps(w, async (prompt) => { if (!isAppointment(prompt)) return "KHÔNG"; prompts.push(prompt); return reply; }, AT);
+    return { prompts, result: await runTelegramAlert({ ...base, env: { ...w.env, ...profileEnv } }) };
+  };
+
+  it("an 'ok' after a proposed time ⇒ one event task, one message with Tạo lịch/Bỏ, one alert.appointment", async () => {
+    const w = world([u1], agreed);
+    const { prompts, result } = await run(w, found("2026-12-13T15:00"));
+    expect(result).toMatchObject({ ok: true, appointments: 1, appointmentFail: 0 });
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain("3h chiều nay gặp ở quán nha");
+    const [task] = w.gateway.state.tasks;
+    expect(task).toMatchObject({ kind: "event", thread_id: "u1", text: "Gặp chị Hoa ở quán" });
+    expect(Date.parse(task!.event_start!)).toBe(Date.parse("2026-12-13T15:00:00+07:00"));
+    expect(w.sent).toHaveLength(1);
+    expect(w.sent[0]?.text).toBe("Tạo lịch CN, 13/12/2026 15:00 – 16:00: Gặp chị Hoa ở quán · Chị Hoa?");
+    expect(w.sent[0]?.reply_markup?.inline_keyboard[0]?.map((button) => button.callback_data)).toEqual([`e:${task!.id}:create`, `e:${task!.id}:dismiss`]);
+    expect(w.gateway.state.events).toMatchObject([{ type: "alert.appointment", thread_id: "u1", data: { task_id: task!.id, start: "2026-12-13T15:00:00+07:00" } }]);
+  });
+
+  it("the same start in the same chat is not reported again, even under another title or after Bỏ", async () => {
+    const w = world([u1], agreed);
+    await run(w, found("2026-12-13T15:00"));
+    w.gateway.state.tasks[0]!.status = "dismissed";
+    expect((await run(w, found("2026-12-13T15:00", "Hẹn chị Hoa"))).result.appointments).toBe(0);
+    expect(w.sent).toHaveLength(1);
+  });
+
+  it("a new time on the same day mentions the earlier one", async () => {
+    const w = world([u1], agreed);
+    await run(w, found("2026-12-13T15:00"));
+    await run(w, found("2026-12-13T16:30"));
+    expect(w.sent[1]?.text).toBe("Tạo lịch CN, 13/12/2026 16:30 – 17:30: Gặp chị Hoa ở quán · Chị Hoa (cùng ngày đã có hẹn 15:00)?");
+  });
+
+  it("does not ask Claude for an 'ok' with no time before it, for a chat out of scope, or when switched off", async () => {
+    const noTime = world([u1], [msg("u1", "2026-12-13T02:50:00Z", "Chị Hoa", "ok em")]);
+    expect((await run(noTime, null)).prompts).toEqual([]);
+    const outOfScope = world([g1], [msg("g1", "2026-12-13T02:50:00Z", "Lan", "15h họp nha")]);
+    expect((await run(outOfScope, null)).prompts).toEqual([]);
+    const off = world([u1], agreed);
+    expect((await run(off, found("2026-12-13T15:00"), { ALERT_EVENTS_OFF: "1" })).prompts).toEqual([]);
+    expect(off.sent).toEqual([]);
+  });
+
+  it("a past time, an empty list or a broken answer sends nothing and keeps the job up", async () => {
+    for (const [reply, fail] of [[found("2026-12-13T08:00"), 0], ['{"events":[]}', 0], ["xin lỗi", 1], [null, 1]] as const) {
+      const w = world([u1], agreed);
+      expect((await run(w, reply)).result).toMatchObject({ ok: true, appointments: 0, appointmentFail: fail });
+      expect(w.sent).toEqual([]);
+      expect(w.gateway.state.tasks).toEqual([]);
+    }
   });
 });

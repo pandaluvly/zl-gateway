@@ -13,7 +13,7 @@ import { inScope, type ThreadScope } from "./scope.js";
  * `message.created` không nằm ở đây: gateway tự phát khi có tin, chỉ để đăng ký webhook, không ghi vào api_events.
  */
 export const EVENT_TYPES = [
-  "alert.urgent", "alert.quote", "alert.mention", "alert.waiting",
+  "alert.urgent", "alert.quote", "alert.mention", "alert.waiting", "alert.appointment",
   "reply.draft",
   "digest.morning", "digest.evening", "digest.weekly",
 ] as const;

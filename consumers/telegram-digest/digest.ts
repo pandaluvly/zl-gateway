@@ -365,8 +365,8 @@ const hhmm = (date: Date): string => formatTimeVN(date);
  * "Tạo lịch T5, 18/12/2026 09:00 – 10:00: khảo sát · Tên thread?". Hẹn qua đêm (kết thúc khác ngày VN)
  * ghi cả ngày kết thúc: "T5, 18/12/2026 22:00 – T6, 19/12/2026 01:00".
  */
-export function formatEventProposal(event: Readonly<{ title: string; start: Date; end: Date }>, thread: GatewayThread): string {
-  return `Tạo lịch ${formatEventWhen(event)}: ${event.title} · ${threadName(thread)}?`;
+export function formatEventProposal(event: Readonly<{ title: string; start: Date; end: Date }>, thread: GatewayThread, note = ""): string {
+  return `Tạo lịch ${formatEventWhen(event)}: ${event.title} · ${threadName(thread)}${note}?`;
 }
 
 /** "T5, 18/12/2026 09:00 – 10:00" (qua đêm: ghi cả ngày kết thúc). Dùng chung cho đề xuất lịch của digest và của việc tự thêm. */

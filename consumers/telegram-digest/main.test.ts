@@ -289,6 +289,14 @@ describe("telegram-digest job", () => {
     expect(w.gateway.state.tasks.find((t) => t.text === "hẹn 1")).toMatchObject({ event_start: "2026-12-21T09:00:00+07:00", event_end: "2026-12-21T10:30:00+07:00" });
   });
 
+  it("does not propose an event telegram-alert already reported under another title, but does for another chat", async () => {
+    for (const [threadId, events] of [["g1", 0], ["g2", 1]] as const) {
+      const w = world();
+      w.gateway.state.tasks.push({ ...w.gateway.state.tasks[0]!, id: "900", kind: "event", thread_id: threadId, text: "Gặp khách xem mặt bằng", status: "dismissed", fingerprint: "alert-1", event_start: "2026-12-17T02:00:00.000Z", event_end: "2026-12-17T03:00:00.000Z" });
+      expect((await runTelegramDigest(deps(w, fakeClaude(DEFAULT_REPLIES)))).events).toBe(events);
+    }
+  });
+
   it("a second run the same day creates no duplicates and proposes no event twice", async () => {
     const w = world();
     await runTelegramDigest(deps(w, fakeClaude(DEFAULT_REPLIES)));

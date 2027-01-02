@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import { isValidIsoDay, parseVnLocal, toVnIso } from "../lib/vnTime.js";
 import { truncateCodePoints } from "../lib/format.js";
+import type { GatewayTask } from "../lib/gateway.js";
 
 export const MAX_TASKS = 5;
 export const MAX_EVENTS = 3;
@@ -21,9 +22,10 @@ export type Extraction = Readonly<{
 }>;
 
 // Cấu trúc sai kiểu ⇒ cả khối bị bỏ (parse chặt). Quá số lượng, quá dài, hạn/giờ hỏng ⇒ chỉnh từng phần tử.
+const eventsSchema = z.array(z.object({ title: z.string(), start: z.string(), end: z.string().nullable().optional() }));
 const extractionSchema = z.object({
   tasks: z.array(z.object({ text: z.string(), due_date: z.string().nullable().optional() })),
-  events: z.array(z.object({ title: z.string(), start: z.string(), end: z.string().nullable().optional() })),
+  events: eventsSchema,
   done: z.array(z.string()),
 });
 
@@ -66,8 +68,12 @@ export function parseExtraction(result: string | null): Extraction | null {
     if (tasks.length === MAX_TASKS) break;
   }
 
+  return { tasks, events: cleanEvents(parsed.data.events), done: [...new Set(parsed.data.done.map((id) => id.trim()).filter((id) => id !== ""))] };
+}
+
+function cleanEvents(items: z.infer<typeof eventsSchema>): ExtractedEvent[] {
   const events: ExtractedEvent[] = [];
-  for (const item of parsed.data.events) {
+  for (const item of items) {
     const start = parseVnLocal(item.start);
     const title = truncateCodePoints(collapse(item.title), EVENT_TITLE_LIMIT).trimEnd();
     if (start === null || title === "") continue;
@@ -77,7 +83,27 @@ export function parseExtraction(result: string | null): Extraction | null {
     if (events.length === MAX_EVENTS) break;
   }
 
-  return { tasks, events, done: [...new Set(parsed.data.done.map((id) => id.trim()).filter((id) => id !== ""))] };
+  return events;
+}
+
+/** `{"events":[…]}` ⇒ các hẹn, cùng luật với parseExtraction; không đọc được ⇒ null. */
+export function parseEvents(result: string | null): ExtractedEvent[] | null {
+  if (result === null) return null;
+  try {
+    const parsed = z.object({ events: eventsSchema }).safeParse(JSON.parse(unfence(result)));
+    return parsed.success ? cleanEvents(parsed.data.events) : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Hẹn này đã có chưa: cùng cuộc chat, cùng giờ bắt đầu, dù tên viết khác (mỗi lần Claude đặt tên một kiểu) và dù đã bỏ.
+ * `exceptSameText`: hẹn trùng cả chữ thì để `createTasks` tự nhận ra bằng fingerprint.
+ */
+export function isKnownEvent(known: readonly Pick<GatewayTask, "thread_id" | "event_start" | "text">[], threadId: string, event: ExtractedEvent, exceptSameText = false): boolean {
+  return known.some((task) => task.thread_id === threadId && task.event_start !== null && Date.parse(task.event_start) === event.start.getTime()
+    && !(exceptSameText && normalizeForFingerprint(task.text) === normalizeForFingerprint(event.title)));
 }
 
 /** NFC, chữ thường, gộp khoảng trắng, bỏ dấu câu và khoảng trắng ở cuối. */

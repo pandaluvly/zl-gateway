@@ -99,6 +99,7 @@ export const EVENT_TYPES = [
   "alert.quote",
   "alert.mention",
   "alert.waiting",
+  "alert.appointment",
   "reply.draft",
   "digest.morning",
   "digest.evening",

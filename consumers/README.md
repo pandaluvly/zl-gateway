@@ -45,6 +45,7 @@ Sau mỗi tin Telegram đã gửi (riêng `telegram-digest` có thể tắt ph�
 |---|---|---|
 | `telegram-alert` | `alert.urgent`, `alert.mention` (tag tên, lý do 1 và 4), `alert.waiting`: mỗi thread, mỗi loại một sự kiện | `<loại>:<thread_id>:<msg_id đầu>`; gọi nhỡ và tin thoại báo ngay thì thêm `:now` |
 | `telegram-alert` | `alert.quote` (brief báo giá, kèm `data.task_id`) | `alert.quote:<thread_id>:<msg_id đầu>` |
+| `telegram-alert` | `alert.appointment` (hẹn vừa chốt, kèm `data.task_id`, `data.start`, `data.end`) | `alert.appointment:<id việc>` |
 | `telegram-alert`, `telegram-bot` | `reply.draft` (kèm `draft_id`) | `draft:<draft_id>` |
 | `telegram-digest`, `telegram-evening`, `telegram-weekly` | `digest.morning`, `digest.evening`, `digest.weekly` (không gắn thread) | `<loại>:<ngày VN>` |
 
@@ -177,7 +178,7 @@ Zalo · việc cần làm · CN, 13/12/2026 (24 giờ qua)
 - Mỗi việc có số liền nhau (việc tồn trước, việc mới sau) và một hàng nút `[Xong n] [Mai n]`, `callback_data` là `t:<id>:done` hoặc `t:<id>:snooze` (≤ 27 byte; Telegram cho 64). Bấm nút do job `telegram-bot` xử lý.
 - Tin dài tách ở ranh giới dòng; mỗi tin chỉ mang nút của các số nằm trong nó, tối đa 100 nút (50 việc) mỗi tin.
 - Thread không có việc mới và không chờ trả lời gom thành một dòng `Không có việc: …`. Chat riêng mà tin cuối không phải của chủ hộp thư gắn `CHỜ ANH TRẢ LỜI`. Không có tin mới, không việc tồn, không việc tự xong thì vẫn gửi một tin ngắn để chủ hộp thư biết job còn chạy.
-- Mỗi hẹn mới là một tin riêng: `Tạo lịch T5, 17/12/2026 09:00 – 10:00: <tiêu đề> · <tên thread>?` kèm nút `[Tạo lịch] [Bỏ]` (`e:<id>:create`, `e:<id>:dismiss`). Nút `Bỏ` chạy; nút `Tạo lịch` mới chỉ trả lời "chưa bật tạo lịch" (nối Google Calendar ở đợt sau).
+- Mỗi hẹn mới là một tin riêng: `Tạo lịch T5, 17/12/2026 09:00 – 10:00: <tiêu đề> · <tên thread>?` kèm nút `[Tạo lịch] [Bỏ]` (`e:<id>:create`, `e:<id>:dismiss`). Hẹn `telegram-alert` đã báo trong ngày thì không nhắc lại. Nút xem mục "Nút Tạo lịch".
 
 Tin gửi dạng plain text, không `parse_mode`, nên tên thread hay lời Claude không thể tiêm Markdown/HTML.
 
@@ -254,7 +255,7 @@ Coolify Scheduled Task mỗi phút, `timeout` 180 giây (một lượt có câu 
 | Xong n | `t:<id>:done` | `PATCH {status: "done", done_by: "panda"}` | Đã xong |
 | Mai n | `t:<id>:snooze` | chỉ khi việc còn `open` hoặc `snoozed` (đọc danh sách trước): `PATCH {status: "snoozed", snooze_until: <ngày mai theo lịch VN>}`; việc đã đóng thì không đổi gì | Hẹn mai, hoặc "Việc này đã đóng hoặc không còn" |
 | Bỏ | `e:<id>:dismiss` | `PATCH {status: "dismissed"}` | Đã bỏ |
-| Tạo lịch | `e:<id>:create` | tạo sự kiện ở Google Calendar rồi `PATCH {status: "done", done_by: "panda", calendar_event_id}` (chi tiết ở mục "Nút Tạo lịch"); thiếu cấu hình Calendar thì không đổi gì | Đã tạo lịch, "Hẹn này đã qua", "Chưa tạo được lịch, anh bấm lại sau", hoặc (thiếu cấu hình) Chưa bật tạo lịch, đợt sau em nối Google Calendar. |
+| Tạo lịch | `e:<id>:create` | tạo sự kiện ở Google Calendar rồi `PATCH {status: "done", done_by: "panda", calendar_event_id}` (chi tiết ở mục "Nút Tạo lịch"); chưa nối Google Calendar thì gửi file `lich-hen.ics` rồi `PATCH {status: "done", done_by: "panda"}` | Đã tạo lịch, "Hẹn này đã qua", "Chưa tạo được lịch, anh bấm lại sau", hoặc (chưa nối Google Calendar) Đã gửi file lịch |
 
 - `callback_data` parse chặt bằng `^(t|e):(\d{1,18}):(done|snooze|create|dismiss)$` và đúng cặp (`t` chỉ `done|snooze`, `e` chỉ `create|dismiss`). Sai dạng thì trả lời "Nút không hợp lệ" và không chạm gateway.
 - Gateway trả 404 (việc không còn, hoặc ngoài phạm vi key) thì trả lời "Việc này không còn". Gateway lỗi khác thì trả lời "Chưa làm được, anh bấm lại sau", đi tiếp các nút còn lại, và cuối lượt Kuma `down`.
@@ -302,7 +303,7 @@ Key `BOT_GATEWAY_API_KEY` cần đọc được `/v1/people`, chat riêng và ti
 
 ### Nút Tạo lịch
 
-Chạy khi đủ 4 biến Calendar (bảng Env). Thiếu một biến thì nút vẫn trả lời "Chưa bật tạo lịch…" như trước và không gọi gì.
+Đủ 4 biến Calendar (bảng Env) thì ghi thẳng vào Google Calendar như dưới đây. Thiếu một biến thì bot gửi file `lich-hen.ics`: bấm vào là mở được bằng Apple Calendar, Google Calendar hay Outlook, không cần nối tài khoản. Gửi file hỏng thì hẹn vẫn mở, bấm lại được.
 
 1. Liệt kê hẹn `kind=event status=open`, tìm đúng id. Không thấy (đã `done`, `dismissed`, hoặc không còn) thì trả lời "Việc này đã đóng hoặc không còn", không gọi Google.
 2. `event_start` đã qua thì trả lời "Hẹn này đã qua" và `PATCH {status: "dismissed"}`; không tạo lịch. Hẹn không có giờ bắt đầu thì trả lời "Hẹn này không có giờ, chưa tạo lịch được" và không đổi gì.
@@ -340,7 +341,7 @@ Không đặt webhook cho bot này: `getUpdates` và webhook không dùng chung 
 | `CALENDAR_ID` | không bắt buộc; id lịch của chủ hộp thư (lịch chính đã share cho SA với quyền "Thay đổi sự kiện") |
 | `NODE_OPTIONS` | dùng chung, như ở `telegram-digest` |
 
-Bốn biến Google/Calendar phải có đủ thì nút Tạo lịch mới chạy; thiếu một biến là nút chưa bật (không lỗi). Giá trị sai dạng (khoá không phải PEM, email không phải service account) chỉ lộ ra lúc bấm nút, như một lỗi Calendar. Mọi biến là secret của Coolify, không đưa vào git, không in ra log hay chat.
+Đủ bốn biến Google/Calendar thì nút Tạo lịch ghi vào Google Calendar; thiếu một biến thì bot gửi file lịch (không lỗi). Giá trị sai dạng (khoá không phải PEM, email không phải service account) chỉ lộ ra lúc bấm nút, như một lỗi Calendar. Mọi biến là secret của Coolify, không đưa vào git, không in ra log hay chat.
 
 ### Chạy tay
 
@@ -578,6 +579,7 @@ App Coolify dùng chung env với `sheet-daily` và `telegram-digest`, nên bi�
 | `OWNER_MENTION_NAMES` | tên hiển thị Zalo của chủ hộp thư, cách nhau bằng dấu phẩy |
 | `ALERT_KUMA_PUSH_URL` | không bắt buộc; URL push của monitor riêng job này |
 | `ALERT_DRAFTS_OFF` | không bắt buộc. `1` ⇒ không tự soạn nháp; tin báo và sự kiện vẫn như thường, msg của Kuma có thêm `auto_draft=off`. Không đặt hoặc `0` ⇒ tự soạn; giá trị khác ⇒ job dừng ở stage `env` |
+| `ALERT_EVENTS_OFF` | không bắt buộc. `1` ⇒ không nhặt hẹn trong ngày, hẹn chỉ có ở bản tin sáng. Không đặt hoặc `0` ⇒ nhặt |
 | `NODE_OPTIONS` | dùng chung, như ở `telegram-digest` (cờ IPv4 cho `api.telegram.org`) |
 
 Mọi biến là secret của Coolify, không đưa vào git, không in ra log hay chat.
@@ -610,6 +612,17 @@ Chạy xong, job push Kuma `status=up` kèm `alerts=<thread được báo> msgs=
 - Ảnh/PDF của ứng viên báo giá chỉ đi tới Claude (qua stdin, không ghi đĩa); link tệp, tên tệp không vào log hay Telegram.
 - Log chỉ có số đếm. Không ghi nội dung tin, tên người, tên thread, token, raw. Lỗi Telegram không chứa token hay URL gọi.
 - Brief chỉ gửi khi việc mới tạo. Nếu gửi Telegram lỗi sau khi đã tạo việc, lượt sau không gửi lại brief (tránh gửi trùng); việc vẫn hiện ở bản tin sáng.
+
+### Hẹn vừa chốt
+
+Spec [2027-01-02](../docs/specs/2027-01-02-hen-trong-ngay.md), code ở `consumers/telegram-alert/appointment.ts`. Cuộc chat có tin ghi giờ trong ô, hoặc có lời đồng ý mà 2 giờ trước đó có tin ghi giờ, thì hỏi Claude xem hai bên đã chốt hẹn chưa (tối đa 5 cuộc chat mỗi lượt). Chốt rồi thì tạo việc `event` và gửi một tin:
+
+```
+Tạo lịch T7, 02/01/2027 15:00 – 16:00: Gặp chị Hoa ở quán · Chị Hoa?
+[Tạo lịch] [Bỏ]
+```
+
+Cùng cuộc chat, cùng giờ bắt đầu thì chỉ báo một lần, kể cả sau khi bấm Bỏ; bản tin sáng cũng không nhắc lại. Kuma có thêm `appt=<hẹn mới> appt_fail=<Claude lỗi>`.
 
 ## telegram-evening
 

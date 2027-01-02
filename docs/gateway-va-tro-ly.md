@@ -17,11 +17,12 @@ Cột cuối ghi cho Coolify. Cài bằng Docker Compose thì bỏ một job b�
 | Lưu, tìm, gửi tin; phân quyền; xác nhận việc nặng | gateway | gateway | không tắt |
 | Báo gấp, chờ trả lời, tag tên, gọi nhỡ | gateway báo | gateway báo, trợ lý nhận xét thêm nếu cần | bỏ Scheduled Task `telegram-alert` |
 | Soạn nháp trả lời | `telegram-alert` tự soạn câu ngắn; `/tl` của `telegram-bot` | trợ lý, khi chủ nhờ | `ALERT_DRAFTS_OFF=1` |
+| Hẹn vừa chốt trong chat | gateway nhắn kèm nút [Tạo lịch]; `telegram-bot` gửi file lịch, hoặc ghi vào Google Calendar nếu đã nối | gateway nhắn, trợ lý xử lý nút và kiểm trùng giờ | `ALERT_EVENTS_OFF=1` |
 | Khách hỏi giá | gateway phát hiện, tạo việc | trợ lý tính giá, làm file | `quote: null` trong profile |
 | Hỏi đáp, nút bấm trên Telegram | `telegram-bot` | trợ lý | bỏ Scheduled Task `telegram-bot` (một bot Telegram chỉ một nơi đọc được) |
 | Bản tin sáng | gateway | trợ lý gộp với nguồn khác, dựng lại từ `digest.morning` | `DIGEST_TELEGRAM_OFF=1` (job vẫn chạy và phát sự kiện) |
 | Chốt tối, tổng kết tuần | gateway | gateway, hoặc trợ lý gộp với nguồn khác | bỏ Scheduled Task của job đó |
-| Mail, lịch, CRM, báo giá, file | không có | trợ lý | |
+| Mail, xem và sắp lịch, CRM, báo giá, file | không có | trợ lý | |
 
 Trợ lý nối vào theo [tài liệu sự kiện](tich-hop-su-kien.md). Khi tắt tự soạn nháp, trợ lý dựa vào `alert.waiting` và `alert.mention` để biết ai đang chờ.
 
